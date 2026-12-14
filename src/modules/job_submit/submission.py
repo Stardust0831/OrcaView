@@ -1,0 +1,100 @@
+"""Materialize and persist validated job chains."""
+from __future__ import annotations
+
+import copy
+from .builder import build_geometry, build_multi_job_input, parity_ok, split_post_geometry_blocks
+from .data import basis_covers, method_is_composite
+from .memory import save_file_job_memory
+from .templates import render_raw_template, strip_geometry_from_inp
+from modules.job_submit.form_rules import _GEOM_PLACEHOLDER_RE
+
+
+class SubmissionMixin:
+    def _final_text(self) -> str:
+        self._sync_active_job()
+        if self._active_raw_template is not None and self._summary_user_edited:
+            return render_raw_template(
+                self.summary_edit.toPlainText(), self._jobs[0], self.structure
+            )
+        if len(self._jobs) <= 1:
+            summary = self.summary_edit.toPlainText().rstrip("\n")
+            if "# <<< TEMPLATE_GEOMETRY >>>" in summary:
+                return render_raw_template(summary, self._jobs[0], self.structure)
+            geom = build_geometry(self._jobs[0], self.structure)
+            pre_s, post_s = split_post_geometry_blocks(summary)
+            assembled = pre_s + "\n\n" + "\n".join(geom)
+            if post_s:
+                assembled += "\n\n" + post_s
+            return assembled + "\n"
+        if not self._summary_user_edited:
+            return build_multi_job_input(self._jobs, self.structure)
+        text = self.summary_edit.toPlainText()
+        replaced = False
+
+        def _repl(match: re.Match[str]) -> str:
+            nonlocal replaced
+            j_idx = int(match.group(1)) - 1
+            cfg = self._jobs[j_idx] if 0 <= j_idx < len(self._jobs) else self._jobs[0]
+            replaced = True
+            return "\n".join(build_geometry(cfg, self.structure))
+
+        expanded = _GEOM_PLACEHOLDER_RE.sub(_repl, text).rstrip("\n")
+        if not replaced and "* xyz" not in expanded.lower() and "* int" not in expanded.lower():
+            geom0 = "\n".join(build_geometry(self._jobs[0], self.structure))
+            pos = expanded.find("$new_job")
+            if pos >= 0:
+                expanded = expanded[:pos].rstrip("\n") + "\n\n" + geom0 + "\n\n" + expanded[pos:]
+            else:
+                expanded = expanded + "\n\n" + geom0
+        return expanded + "\n"
+
+    def _validate_all_jobs(self) -> bool:
+        self._sync_active_job()
+        for idx, cfg in enumerate(self._jobs):
+            q = int(cfg.get("charge") or 0)
+            m = int(cfg.get("mult") or 1)
+            if not parity_ok(self.structure["symbols"], q, m):
+                if idx != self._active_job_idx:
+                    self._active_job_idx = idx
+                    self._rebuild_job_selector()
+                    self._load_job_into_controls(cfg)
+                self._validate_charge_mult()
+                return False
+            basis = cfg.get("basis") or ""
+            if basis and not method_is_composite(str(cfg.get("method") or "")) and not cfg.get("custom_basis"):
+                ok, _missing = basis_covers(basis, self.structure["symbols"])
+                if not ok:
+                    if idx != self._active_job_idx:
+                        self._active_job_idx = idx
+                        self._rebuild_job_selector()
+                        self._load_job_into_controls(cfg)
+                    self._validate_basis_covers()
+                    return False
+        return True
+
+    def export_memory_state(self) -> dict:
+        """导出当前输入构建器完整配置快照，供同一文件下次打开时原样恢复。"""
+        self._sync_active_job()
+        return {
+            "n_atoms": self.n_atoms,
+            "orca_version": self.current_orca_version(),
+            "jobs": copy.deepcopy(self._jobs),
+            "active_job_idx": self._active_job_idx,
+            "summary_user_edited": bool(self._summary_user_edited),
+            "raw_summary": (
+                strip_geometry_from_inp(self.summary_edit.toPlainText())
+                if self._summary_user_edited else ""
+            ),
+        }
+
+    def _persist_job_memory(self, *, extra_paths: list[str] | None = None) -> dict:
+        state = self.export_memory_state()
+        targets: list[str] = []
+        if self._memory_source_path:
+            targets.append(self._memory_source_path)
+        for p in (extra_paths or ()):
+            if p:
+                targets.append(p)
+        for p in targets:
+            save_file_job_memory(p, state, store_path=self._memory_store_path)
+        return state

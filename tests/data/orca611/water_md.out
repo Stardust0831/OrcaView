@@ -1,0 +1,365 @@
+Program Version 6.1.1  -  RELEASE
+
+INPUT FILE
+================================================================================
+NAME = water_md.inp
+|  1> ! HF STO-3G MD
+
+|  2> %md
+
+|  3>  Timestep 0.5_fs
+
+|  4>  Initvel 280_K
+
+|  5>  Run 5
+
+|  6> end
+
+|  7> * xyz 0 1
+
+|  8> O 0 0 0
+
+|  9> H 0.96 0 0
+
+| 10> H -0.24 0.93 0
+
+| 11> *
+
+| 12>
+| 13>                          ****END OF INPUT****
+================================================================================
+
+-------------------------------------------------------------------------------------------
+
+  Initialized SAN language:
+    97 operators, 57 keywords, 4 namespaces, 35 types, 183 flags
+Done.
+
+
+>>> Reading Input File >>>
+
+Reading input file "water_md.mdinput" ...
+  43 bytes read.
+  4 lines.
+Tokenizing input...
+Found 8 tokens in file.
+  ( 5 identifiers,  3 numeric literals )
+
+Warning: Line endings are non-uniform: 1 x \n, 3 x \r\n
+
+<<< Finished Reading Input File (took 0.002 seconds) <<<
+
+
+Using the following settings:
+  Interpret:              true
+  Execution:              SAN-VM
+  Parser verbose level:   1
+  Execute verbose level:  2
+  Syntax highlighting:    0
+  Static vars:            false
+  Dynamic types:          true
+  Max. recursion depth:   200
+  Max. nesting depth:     1000
+  Max. argument count:    100
+  Only parse:             false
+
+
+>>> Parsing Input Script >>>
+
+Handled 2 underscore identifiers.
+Handling module imports...
+  Importing module "Math" to global namespace.
+  Importing module "MD" to global namespace.
+Handled 2 module imports.
+Handled 3 variable occurrences.
+Assigned 3 identifiers.
+Handling functions,      iteration  1...
+                         iteration  2...
+                         iteration  3...
+Handling "FOR" loops...
+Handling AutoDecl,       iteration  1...
+No auto declarations.
+Handling functions, final pass...
+Function handling done (0.000 seconds).
+Handling keywords,       iteration  1...
+Prepared 3 argument lists.
+Assigned 3 read-only flags.
+Assigned 8 simple VP flags.
+Assigned 7 tree IDs.
+
+<<< Finished Parsing Input Script (took 0.002 seconds) <<<
+
+
+SAN-VM: Compiling...
+  Optimization level: Not specified. Using default ("-O2").
+Done (took 0.000 seconds).
+
+
+  Part              # Tokens    # Registers    # Shortcuts    # Optimizations
+  ---------------------------------------------------------------------------
+  Main Program            36              0              0                  0
+
+
+-------------------------------------------------------------------------------------------
+
+>>> Initializing MD engine with interface "ORCA" >>>
+
+
+
+>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+>>>   Output of System Information (from ORCA)   >>>
+>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+
+---------------------------------
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  O      0.000000    0.000000    0.000000
+  H      0.960000    0.000000    0.000000
+  H     -0.240000    0.930000    0.000000
+
+----------------------------
+CARTESIAN COORDINATES (A.U.)
+----------------------------
+  NO LB      ZA    FRAG     MASS         X           Y           Z
+   0 O     8.0000    0    15.999    0.000000    0.000000    0.000000
+   1 H     1.0000    0     1.008    1.814137    0.000000    0.000000
+   2 H     1.0000    0     1.008   -0.453534    1.757445    0.000000
+
+---------------------
+BASIS SET INFORMATION
+---------------------
+There are 2 groups of distinct atoms
+
+ Group   1 Type O   : 6s3p contracted to 2s1p pattern {33/3}
+ Group   2 Type H   : 3s contracted to 1s pattern {3}
+
+Atom   0O    basis set group =>   1
+Atom   1H    basis set group =>   2
+Atom   2H    basis set group =>   2
+
+############################################
+   Total Atom Count:               3
+   Total System Mass:         18.015 a.m.u.
+   Total Basis Dimension:          7
+   Total Electron Number:         10
+   Total Charge:                   0
+   Total Multiplicity:             1
+   Spin Treatment:        Restricted
+  ------------------------------------------
+   ReducePrint:                 true
+   Print Mulliken Pop:             1
+   Print Loewdin Pop:              1
+   Print Mayer Pop:                1
+   Print Orbital Energies:         1
+############################################
+
+<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+<<<          End of System Information           <<<
+<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+
+
+Initializing regions...
+
+Defined regions:
+         All:     3 atoms,     18.015 a.m.u.
+          QM:   All
+      Active:   All
+
+
+
+### System Geometry ###
+
+  * Region "All" = "Active" = "QM":
+      Bounding box: from (   -0.240 |    0.000 |    0.000 )
+                      to (    0.960 |    0.930 |    0.000 ) Angstrom
+      System extent:     (    1.200 |    0.930 |    0.000 ) Angstrom
+      Center of mass:    (    0.040 |    0.052 |    0.000 ) Angstrom
+      Total mass:            18.015 a.m.u.
+
+      Moment of inertia: (         0.82 |         0.26 |         0.00 )
+                         (         0.26 |         0.96 |         0.00 ) a.m.u. Angstrom^2
+                         (         0.00 |         0.00 |         1.78 )
+      Singular values:   (         0.62 |         1.16 |         1.78 ) a.m.u. Angstrom^2
+
+
+
+Smallest interatomic distance from active region: 0.960000 Angstrom (atoms 0 - 1).
+
+
+<<< MD engine initialization done (took 1.147 seconds) <<<
+
+
+###############################################################
+########        Executing Input Script (SAN-VM)        ########
+###############################################################
+
+Execution verbose level is 2.
+
+-------------------------------------------------------------------------------------------
+
+
+
+>>>>>> Timestep( 0.5_fs )
+
+Setting integration time step to 0.50 fs.
+
+The lightest element in the active region has an atomic mass of 1.008 a.m.u.
+Recommending time step not larger than 0.50 .. 1.00 fs.
+  --> choice seems reasonable
+
+
+>>>>>> Initvel( 280_K )
+
+Old temperature of the total system is     0.000 K.
+
+Initializing atom velocities for region "all" to 280.000 K:
+  Creating Maxwell-Boltzmann distribution...
+  Temperature after random initialization is 714.902 K.
+  Rescaling velocities to match desired initial temperature (factor 0.625829)...
+  Removing initial center of mass movement...
+  Temperature after center of mass movement removal is 219.743 K.
+  Removing initial angular velocity...
+    Angular momentum before:  (  -0.00156019 |  -0.02548392 |   0.01554097 ) a.m.u. Angstrom^2 fs^-1
+    Angular velocity before:  (   0.00723185 |  -0.02859076 |   0.00872680 ) fs^-1
+    Angular momentum after:   (   0.00000000 |  -0.00000000 |   0.00000000 ) a.m.u. Angstrom^2 fs^-1
+    Angular velocity after:   (   0.00000000 |  -0.00000000 |   0.00000000 ) fs^-1
+  Temperature after angular velocity removal is 105.759 K.
+  Rescaling velocities to match desired initial temperature (factor 1.627126)...
+Done.
+
+New temperature of the total system is   280.000 K.
+
+
+>>>>>> Run( 5 )
+
+
+***************************************************
+****    Starting MD loop for        5 steps    ****
+***************************************************
+
+
+Defined regions:
+         All:     3 atoms,     18.015 a.m.u.
+          QM:   All
+      Active:   All
+
+
+Dump: Will write Position data of region "All" in XYZ format with stride 1 to "water_md-postrj-all.xyz" (append).
+
+Hint: To compute properties (dipole, etc.) in each step, specify "dump properties" before run.
+
+Will write restart file to "water_md.mdrestart" after each step.
+Will write energy statistics to "water_md-md-ener.csv" after each step.
+
+The system contains 9 active degrees of freedom (3 active atoms * 3).
+
+Smallest interatomic distance from active region: 0.960000 Angstrom (atoms 0 - 1).
+
+
+
+       Step |  Sim. Time | Iter |  t_Ener |  t_Grad |     Temp |     E_Kin |         E_Pot |         E_Tot |      Cons.Qty | E.Drift
+            |       [fs] |      |     [s] |     [s] |      [K] | [Hartree] |     [Hartree] |     [Hartree] |     [Hartree] |     [K]
+------------|------------|------|---------|---------|----------|-----------|---------------|---------------|---------------|-----------
+          0          0.0      8      0.59               280.00    0.003990      -74.963359      -74.959368
+          1          0.5      4      0.47      3.51     277.44    0.003954      -74.963277      -74.959323      -74.959323      0.00
+          2          1.0      5      0.49      0.63     303.73    0.004328      -74.963660      -74.959332      -74.959332     -0.30
+          3          1.5      6      0.48      0.62     351.63    0.005011      -74.964379      -74.959368      -74.959368     -1.57
+          4          2.0      6      0.47      2.13     385.31    0.005491      -74.964894      -74.959403      -74.959403     -2.79
+          5          2.5      7      0.49      0.62     369.23    0.005262      -74.964673      -74.959411      -74.959411     -3.07
+------------|------------|------|---------|---------|----------|-----------|---------------|---------------|---------------|-----------
+       Step |  Sim. Time | Iter |  t_Ener |  t_Grad |     Temp |     E_Kin |         E_Pot |         E_Tot |      Cons.Qty | E.Drift
+            |       [fs] |      |     [s] |     [s] |      [K] | [Hartree] |     [Hartree] |     [Hartree] |     [Hartree] |     [K]
+
+
+Finished MD run of 5 steps.
+
+
+The average temperature during this run was 327.88963 K.
+
+
+Smallest interatomic distance from active region: 0.988932 Angstrom (atoms 0 - 1).
+
+
+>>> Invariance Statistics >>>
+
+    The maximal deviation of the gradient from translational invariance was 3.413e-11 kJ mol^-1 Angstrom^-1.
+    This would introduce a center of mass drift of 0.000 Kelvin within 1.0 ps.
+
+    The maximal deviation of the gradient from rotational invariance (torque) was 1.427e-03 kJ mol^-1 rad^-1.
+    This would introduce an overall rotation of 0.001 Kelvin within 1.0 ps.
+
+<<< Invariance Statistics <<<
+
+
+### System Geometry ###
+
+  * Region "All" = "Active" = "QM":
+      Bounding box: from (   -0.173 |   -0.007 |   -0.000 )
+                      to (    0.980 |    0.972 |    0.000 ) Angstrom
+      System extent:     (    1.153 |    0.980 |    0.000 ) Angstrom
+      Center of mass:    (    0.040 |    0.052 |   -0.000 ) Angstrom
+
+      Angular momentum:  (   0.00000000 |   0.00000000 |   0.00000023 ) a.m.u. Angstrom^2 fs^-1
+      Angular velocity:  (   0.00000000 |   0.00000000 |   0.00000012 ) fs^-1
+      Moment of inertia: (         0.91 |         0.13 |         0.00 )
+                         (         0.13 |         0.97 |        -0.00 ) a.m.u. Angstrom^2
+                         (         0.00 |        -0.00 |         1.88 )
+      Singular values:   (         0.80 |         1.07 |         1.88 ) a.m.u. Angstrom^2
+
+
+
+>>> Timing data >>>
+    MD loop was running for 10.517 seconds
+    Performance: 2.103 seconds/step, 855.757 fs/hour.
+    Average SCF iterations/step: 6.000
+    Time spent within the MD module (overhead): 0.011 seconds (0.1046 % of total time).
+<<< Timing data <<<
+
+
+Finished MD loop.
+
+-------------------------------------------------------------------------------------------
+
+#######################################################################
+########        Finished Executing Input Script (SAN-VM)       ########
+#######################################################################
+
+    Total execution time: 10.519 seconds
+
+            18 instructions executed
+             3 function calls
+
+
+Timings for individual modules during the MD run:
+
+Startup calculation               ...        0.944 sec (=   0.016 min)   8.1 %
+SCF iterations                    ...        1.988 sec (=   0.033 min)  17.1 %
+SCF gradient evaluation           ...        7.500 sec (=   0.125 min)  64.7 %
+ORCA initialization               ...        1.145 sec (=   0.019 min)   9.9 %
+Self time inside of MD module     ...        0.016 sec (=   0.000 min)   0.1 %
+------------------------------------------------------------------------------
+Sum of individual times           ...       11.593 sec (=   0.193 min) 100.0 %
+
+Total wall time of MD module      ...       11.666 sec (=   0.194 min)
+             --> "dark time"      ...        0.073 sec (=   0.001 min)   0.6 %
+
+( The "dark time" is spent in the ORCA-internal routines for energy and gradient calculation,
+  but not inside of the sub-programs which do so. It contains operating system overhead for
+  spawning new processes in each MD step and some file I/O time. )
+
+
+
+    ###########################################################
+    ####     ORCA ab initio Molecular Dynamics leaving     ####
+    ####     Scriptable Nuclear Dynamics (SANdy) + ORCA    ####
+    ####           (c) Martin Brehm, 2016 - 2025           ####
+    ####           https://sanscript.org/orcamd            ####
+    ###########################################################
+
+
+-------------------------------------------------------------------------------------------
+
+
+--------------------------------
+                             ****ORCA TERMINATED NORMALLY****
+TOTAL RUN TIME: 0 days 0 hours 0 minutes 20 seconds 339 msec

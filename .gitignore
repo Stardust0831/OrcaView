@@ -1,0 +1,113 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+
+.venv/
+venv/
+build/
+dist/
+*.spec
+build-*.log
+
+.mplcache*/
+_tmp*/
+.pip-tmp/
+piptmp/
+vendor-cache/wheels/
+.pytmp*/
+.tmp*/
+
+*.pdf
+ORCA_6.1.1_操作手册*
+ORCA_6.1.1_*
+orca_fulltext.txt
+orca_toc.txt
+/orca.pdf
+/chunks/
+/notes/
+/pdfwork/
+/coverage_checklist.md
+campus-net-fix/
+cleanup_edge.ps1
+uninstall_edge.ps1
+edge-*.txt
+sdk_uninstall.*
+vs_uninstall.*
+make_orca_summary.py
+ORCA任务汇总.xlsx
+
+/web/
+/src-tauri/
+/package.json
+
+# ---- 日志 ----
+*.log
+debug.log
+exe_*.txt
+
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+.workbuddy/
+_commit_msg.txt
+assemble.py
+extract_pdf.py
+install_pypdf.py
+make_checklist.py
+md2html.py
+split_chunks.py
+tests/data/paclitaxel_convergence.png
+
+_enum_tmp.py
+_t_measure.py
+_plot_*.png
+distill.py
+# 老板给的测试文件与本地参考资料（大文件，不入库）
+/不同服务器的paclitaxel任务计算输出文件/
+docs/archive/references/不同服务器的paclitaxel任务计算输出文件/
+docs/archive/references/orca.pdf
+docs/archive/references/ORCA_6.1.1_*
+docs/archive/references/ORCA任务汇总.xlsx
+
+# 本地里程碑与发版归档目录（不入库）
+/releases/
+/0.0.1/
+/0.0.2/
+/0.0.3/
+/0.0.4/
+
+# C++20/Qt6 线（orca-view-v2）已迁至分支「C++静态编译重构QT6」，main 不再跟踪，整体忽略本地目录
+/orca-view-v2/
+
+# 构建/运行产物（不入库）
+*.obj
+
+# 本地工具链暂存（xtb/cpx 独立力场支线，不入库）
+/tools/stage/
+/tools/xtb.zip
+
+# 轨道等值面本地持久化缓存
+.orcaview_cache/
+
+# 本地力场 QM 评估基准数据集（海量结构文件，不入库）
+/qm_benchmark/
+
+# 发布压缩包归档（releases/ 本地留存，不入库）
+/OrcaView*.rar
+
+# Office 临时锁文件（不入库）
+~$*
+
+# 交接包暂存（不入库）
+/_handover/
+
+# 本地外部回归数据集（第三方许可未逐一核实，不入库；见 tests/README）
+tests/data/external/
+
+# 本地参考资料集（ORCA 手册/任务输出等，不入库；归档于 docs/archive/references）
+/docs/references/

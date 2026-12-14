@@ -1,0 +1,687 @@
+"""Molecular and orbital surface layers."""
+from __future__ import annotations
+
+import numpy as np
+from vispy.scene import visuals
+from vendor.orcaview.colormap import ESP_COLORMAPS, get_esp_lut, map_esp_range
+from vendor.orcaview.lighting import IndexedOrbitalVisual, SURFACE_STYLE_PRESETS, apply_glass_surface, apply_matcap, compute_orbital_ao, compute_surface_ao, create_depth_prepass_mesh, extract_wireframe_edges
+from core import settings
+from core.i18n import tr
+from core.logs import swallowed
+from core.elements import lookup
+from modules.structure_viewer.geometry import atom_radius, icosphere
+
+
+class SurfaceLayerMixin:
+    def set_surface_context(self, source_path: str | None = None,
+                            charges: dict | None = None) -> None:
+        """注入当前文档路径与解析电荷，供 ESP 表面计算并同步写出 `<stem>_esp.cube`。"""
+        self._surface_source_path = source_path
+        self._surface_charges = charges
+        self._surface_result = None
+
+    def set_surface(self, kind):
+        if kind == "none":
+            kind = None
+        if kind is not None and self.has_orbitals:
+            self.clear_orbital_surfaces()
+            if self.orbitals_cleared_by_surface is not None:
+                try:
+                    self.orbitals_cleared_by_surface()
+                except Exception:  # noqa: BLE001
+                    swallowed("structure_viewer.set_surface")
+        # 避免参数微调时重复销毁与重算同一 3D 表面网格
+        if kind == self._surface_kind and (
+            kind is None
+            or self._surface_mesh is not None
+            or self._surface_wire is not None
+            or self._surface_timer.isActive()
+        ):
+            return
+        self._surface_kind = kind
+        # 若缓存结果仍匹配当前表面类型且几何未变，则直接零重算恢复显示
+        if (kind is not None and self._surface_result is not None
+                and self._surface_result.get("_kind") == kind
+                and self._surface_result.get("_quality") == self._surface_quality
+                and abs(float(self._surface_result.get("_probe", 1.4)) - self._surface_probe_radius) < 1e-4):
+            self._apply_surface_visual()
+            return
+        self._schedule_surface()
+
+    def set_surface_mode(self, kind):
+        """兼容 surface_viewer 统一表面模式切换接口。"""
+        self.set_surface(None if not kind or kind == "none" else kind)
+
+    def set_surface_probe_radius(self, radius: float) -> None:
+        """调节 SAS / SES 溶剂探针半径（Å），若当前处于 SAS/SES 自动重建。"""
+        r = float(np.clip(radius, 0.5, 4.0))
+        if abs(r - self._surface_probe_radius) < 1e-4:
+            return
+        self._surface_probe_radius = r
+        self._surface_result = None
+        self.appearance["surface_probe_radius"] = r
+        if self._surface_kind in ("sas", "ses"):
+            self._schedule_surface()
+
+    @property
+    def has_orbitals(self) -> bool:
+        slots = getattr(self, "_orbital_slots", None)
+        if slots and any(getattr(s, "is_phase_active", False) for s in slots):
+            return True
+        return bool(getattr(self, "_orbital_meshes", None) or getattr(self, "_orbital_wire_lines", None))
+
+    def _ensure_orbital_slots(self) -> list:
+        if len(self._orbital_slots) == 2 and all(s.parent is not None for s in self._orbital_slots):
+            return self._orbital_slots
+        for s in list(self._orbital_slots):
+            try:
+                s.parent = None
+            except Exception:  # noqa: BLE001
+                pass
+        style_key = self._orbital_style if self._orbital_style in SURFACE_STYLE_PRESETS else "vmd_semi_rb"
+        slot_pos = IndexedOrbitalVisual(
+            base_color=self._orbital_pos_col,
+            opacity=self._orbital_opacity,
+            style=style_key,
+            order=5,
+        )
+        slot_neg = IndexedOrbitalVisual(
+            base_color=self._orbital_neg_col,
+            opacity=self._orbital_opacity,
+            style=style_key,
+            order=7,
+        )
+        self.view.add(slot_pos)
+        self.view.add(slot_neg)
+        self._orbital_slots = [slot_pos, slot_neg]
+        self._orbital_filters = [slot_pos, slot_neg]
+        return self._orbital_slots
+
+    def show_atoms(self, on: bool) -> None:
+        """控制分子球棍显隐（显示分子轨道时可单独隐藏骨架）。"""
+        self._atoms_visible = bool(on)
+        for vis in (self._mesh_atoms, self._mesh_bonds,
+                    self._mesh_atoms_ghost, self._mesh_bonds_ghost):
+            if vis is not None:
+                vis.visible = self._atoms_visible
+        self.update()
+
+    def clear_orbital_surfaces(self) -> None:
+        """清除当前画布上的分子轨道等值面（持久保留双相槽位，仅切换为不可见以实现 0 重编译恢复）。"""
+        for slot in getattr(self, "_orbital_slots", ()):
+            try:
+                slot.set_phase_visible(False)
+            except Exception:  # noqa: BLE001
+                swallowed("structure_viewer.clear_orbital_surfaces")
+        for m in (list(self._orbital_meshes) + list(self._orbital_depth_meshes)
+                  + list(self._orbital_wire_lines)):
+            try:
+                m.parent = None
+            except Exception:  # noqa: BLE001
+                swallowed("structure_viewer.clear_orbital_surfaces")
+        self._orbital_meshes = []
+        self._orbital_depth_meshes = []
+        self._orbital_wire_lines = []
+        self._last_orbital_surfaces = []
+        self.update()
+
+    def set_orbital_surfaces(
+        self,
+        surfaces: list,
+        *,
+        pos_color: tuple[float, float, float, float] | None = None,
+        neg_color: tuple[float, float, float, float] | None = None,
+        opacity: float | None = None,
+        style: str | None = None,
+        fast_preview: bool = False,
+    ) -> None:
+        """在主画布原位渲染正负相位分子轨道等值面（IndexedOrbitalVisual 持久双槽位：0 次 GLSL 重编译，9.2× 带宽缩减）。"""
+        self._hibernated_secondary = False
+        if pos_color is not None:
+            self._orbital_pos_col = tuple(float(x) for x in pos_color)
+        if neg_color is not None:
+            self._orbital_neg_col = tuple(float(x) for x in neg_color)
+        if opacity is not None:
+            self._orbital_opacity = max(0.15, min(1.0, float(opacity)))
+        if style is not None and (style in SURFACE_STYLE_PRESETS or style == "wireframe"):
+            self._orbital_style = str(style)
+
+        non_empty = [s for s in (surfaces or ()) if not getattr(s, "is_empty", False) and len(getattr(s, "faces", ())) > 0]
+        if non_empty and (self._surface_kind is not None or self._surface_mesh is not None or self._surface_wire is not None):
+            self.set_surface(None)
+
+        for m in list(self._orbital_wire_lines):
+            try:
+                m.parent = None
+            except Exception:  # noqa: BLE001
+                swallowed("structure_viewer.set_orbital_surfaces")
+        self._orbital_wire_lines = []
+        self._last_orbital_surfaces = list(non_empty)
+
+        if not non_empty:
+            for slot in getattr(self, "_orbital_slots", ()):
+                slot.set_phase_visible(False)
+            self.update()
+            return
+
+        is_wire = (self._orbital_style == "wireframe")
+        if is_wire:
+            for slot in getattr(self, "_orbital_slots", ()):
+                slot.set_phase_visible(False)
+            for surf in non_empty:
+                color = self._orbital_pos_col if surf.sign > 0 else self._orbital_neg_col
+                seg_pos, _ = extract_wireframe_edges(surf.vertices, surf.faces, max_segments=22_000)
+                if len(seg_pos):
+                    line_col = (color[0], color[1], color[2], min(1.0, max(0.25, self._orbital_opacity)))
+                    line = visuals.Line(
+                        pos=seg_pos, color=line_col, width=1.25,
+                        connect="segments", antialias=True,
+                    )
+                    line.set_gl_state(
+                        "translucent", depth_test=True, depth_mask=False,
+                        blend_func=("src_alpha", "one_minus_src_alpha", "one", "one_minus_src_alpha"),
+                    )
+                    line.order = 5
+                    self.view.add(line)
+                    self._orbital_wire_lines.append(line)
+            self.update()
+            return
+
+        is_fast = bool(fast_preview or any(getattr(s, "_fast_preview", False) for s in non_empty))
+        style_cfg = SURFACE_STYLE_PRESETS.get(self._orbital_style, SURFACE_STYLE_PRESETS["vmd_semi_rb"])
+        base_ao = float(style_cfg.get("ao_strength", 0.34))
+        eff_ao = float(self._orbital_ao_override) if self._orbital_ao_override is not None else base_ao
+        ao_strength = 0.0 if is_fast else max(0.0, min(1.0, eff_ao))
+
+        ao_map: dict[int, np.ndarray | None] = {}
+        if ao_strength > 0.0:
+            need_compute = any(
+                getattr(s, "_occ_cache", None) is None
+                or len(getattr(s, "_occ_cache", ())) != len(s.vertices)
+                for s in non_empty
+            )
+            if need_compute:
+                radii = (np.array([atom_radius(s) * float(self.appearance.get("atom_scale", 1.0))
+                                   for s in self.symbols], dtype=np.float32)
+                         if len(self.symbols) == len(self.coords) else None)
+                raw_ao = compute_orbital_ao(
+                    non_empty,
+                    self.coords,
+                    radii,
+                    bond_pairs=self._cached_bonds,
+                    bond_radius=float(self.appearance.get("bond_radius", 0.14)),
+                    strength=0.75,
+                )
+                for s, a in zip(non_empty, raw_ao):
+                    try:
+                        s._occ_cache = ((1.0 - a) / np.float32(0.75)).astype(np.float32)
+                        s._occ_cache_n = len(self.coords)
+                    except Exception:  # noqa: BLE001
+                        swallowed("structure_viewer.set_orbital_surfaces")
+            for s in non_empty:
+                occ = getattr(s, "_occ_cache", None)
+                if occ is not None and len(occ) == len(s.vertices):
+                    ao_map[id(s)] = np.clip(1.0 - np.float32(ao_strength) * occ, 0.24, 1.0).astype(np.float32)
+
+        slot_pos, slot_neg = self._ensure_orbital_slots()
+        pos_surf = next((s for s in non_empty if s.sign > 0), None)
+        neg_surf = next((s for s in non_empty if s.sign < 0), None)
+
+        for slot, surf, col in (
+            (slot_pos, pos_surf, self._orbital_pos_col),
+            (slot_neg, neg_surf, self._orbital_neg_col),
+        ):
+            if surf is not None:
+                slot.set_surface_data(
+                    surf.vertices,
+                    getattr(surf, "vert_normals", None),
+                    surf.faces,
+                    ao_map.get(id(surf)),
+                    base_color=col,
+                    style=self._orbital_style,
+                    opacity=self._orbital_opacity,
+                )
+            else:
+                slot.set_phase_visible(False)
+
+        self._sync_orbital_filter_states()
+        self._sort_orbital_phase_orders()
+        self.update()
+
+    def set_orbital_style(self, style: str) -> None:
+        """切换分子轨道等值面材质（即时应用对应 VMD 光照方程与 AO 强度，并重置单项材质覆盖）。"""
+        if style not in SURFACE_STYLE_PRESETS and style != "wireframe":
+            return
+        self._orbital_style = str(style)
+        self._orbital_ao_override = None
+        self._orbital_mat_overrides = {"shininess": None, "transmode": None, "outline": None}
+        try:
+            settings.set("orbital_style", self._orbital_style)
+        except Exception:  # noqa: BLE001
+            swallowed("structure_viewer.set_orbital_style")
+        if not self._last_orbital_surfaces:
+            return
+        self.set_orbital_surfaces(
+            self._last_orbital_surfaces,
+            pos_color=self._orbital_pos_col,
+            neg_color=self._orbital_neg_col,
+            opacity=self._orbital_opacity,
+            style=self._orbital_style,
+        )
+
+    def set_orbital_opacity(self, opacity: float) -> None:
+        self._orbital_opacity = max(0.15, min(1.0, float(opacity)))
+        if self._orbital_style == "wireframe" and self._last_orbital_surfaces:
+            self.set_orbital_surfaces(
+                self._last_orbital_surfaces,
+                pos_color=self._orbital_pos_col,
+                neg_color=self._orbital_neg_col,
+                opacity=self._orbital_opacity,
+                style="wireframe",
+            )
+            return
+        if self._orbital_filters:
+            for flt in self._orbital_filters:
+                if hasattr(flt, "set_opacity"):
+                    flt.set_opacity(self._orbital_opacity)
+            self.update()
+
+    def set_orbital_colors(
+        self,
+        pos_color: tuple[float, float, float, float],
+        neg_color: tuple[float, float, float, float],
+    ) -> None:
+        self._orbital_pos_col = tuple(float(x) for x in pos_color)
+        self._orbital_neg_col = tuple(float(x) for x in neg_color)
+        if self._orbital_style != "wireframe" and len(self._orbital_slots) == 2:
+            self._orbital_slots[0].set_base_color(self._orbital_pos_col)
+            self._orbital_slots[1].set_base_color(self._orbital_neg_col)
+            self.update()
+            return
+        if self._last_orbital_surfaces:
+            self.set_orbital_surfaces(
+                self._last_orbital_surfaces,
+                pos_color=self._orbital_pos_col,
+                neg_color=self._orbital_neg_col,
+                opacity=self._orbital_opacity,
+                style=self._orbital_style,
+            )
+
+    def set_surface_color(self, rgb: tuple[float, float, float]) -> None:
+        """即时修改 VDW/SAS/SES 表面颜色（零重算网格）。"""
+        col = tuple(float(c) for c in rgb[:3])
+        self._surface_color = col
+        self.appearance["surface_color"] = col
+        try:
+            settings.set("appearance", dict(self.appearance))
+        except Exception:  # noqa: BLE001
+            swallowed("structure_viewer.set_surface_color")
+        if self._surface_result is not None and self._surface_kind not in (None, "esp"):
+            self._apply_surface_visual()
+        elif self._surface_mesh is not None and self._surface_kind != "esp":
+            self._surface_mesh.color = (*col, 1.0)
+            self.update()
+
+    def set_surface_opacity(self, opacity: float) -> None:
+        """即时调节表面不透明度（0.05~1.0，零重算网格；半透明自动启用深度预通玻璃菲涅尔质感）。"""
+        op = float(np.clip(opacity, 0.05, 1.0))
+        self._surface_opacity = op
+        self.appearance["surface_opacity"] = op
+        try:
+            settings.set("appearance", dict(self.appearance))
+        except Exception:  # noqa: BLE001
+            swallowed("structure_viewer.set_surface_opacity")
+        if self._surface_style == "wireframe" and self._surface_result is not None:
+            self._apply_surface_visual()
+            return
+        if self._surface_mesh is not None:
+            f = self._surface_mesh.shading_filter
+            if f is not None and hasattr(f, "set_opacity"):
+                f.set_opacity(op)
+            elif op >= 0.99:
+                self._surface_mesh.set_gl_state("opaque", depth_test=True, depth_mask=True)
+                self._surface_mesh.order = 6
+            else:
+                self._surface_mesh.set_gl_state("translucent", depth_test=True, depth_mask=False)
+                self._surface_mesh.order = 6
+            self.update()
+
+    def set_surface_style(self, style: str) -> None:
+        """零网格重算切换分子表面光学材质（支持 7 套 GLSL 材质 + Wireframe 网格线框）。"""
+        if style not in SURFACE_STYLE_PRESETS and style != "wireframe":
+            return
+        prev = self._surface_style
+        self._surface_style = str(style)
+        self.appearance["surface_style"] = self._surface_style
+        try:
+            settings.set("appearance", dict(self.appearance))
+        except Exception:  # noqa: BLE001
+            swallowed("structure_viewer.set_surface_style")
+        if self._surface_result is None or self._surface_kind is None:
+            return
+        # 若从玻璃材质切到另一套玻璃材质且 AO 状态不变，可直接秒改 Uniform
+        ao_prev = prev not in ("wireframe", "glass_bubble")
+        ao_now = self._surface_style not in ("wireframe", "glass_bubble")
+        if (prev != "wireframe" and self._surface_style != "wireframe"
+                and ao_prev == ao_now and self._surface_mesh is not None):
+            f = self._surface_mesh.shading_filter
+            if f is not None and hasattr(f, "set_style"):
+                f.set_style(self._surface_style)
+                self.update()
+                return
+        self._apply_surface_visual()
+
+    def set_esp_colormap(self, cmap_key: str) -> None:
+        """零网格重算切换 ESP 静电势色带（bwr / turbo / rdbu）。"""
+        if cmap_key not in ESP_COLORMAPS:
+            return
+        if cmap_key == self._esp_colormap:
+            return
+        self._esp_colormap = str(cmap_key)
+        self.appearance["esp_colormap"] = self._esp_colormap
+        try:
+            settings.set("appearance", dict(self.appearance))
+        except Exception:  # noqa: BLE001
+            swallowed("structure_viewer.set_esp_colormap")
+        if self._surface_kind == "esp" and self._surface_result is not None:
+            self._apply_surface_visual()
+
+    def set_esp_vmax(self, vmax: float) -> None:
+        """零网格重算调节 ESP 色标范围 ±vmax（0 表示自动 98% 分位）。"""
+        v = max(0.0, float(vmax))
+        if abs(v - self._esp_vmax_override) < 1e-6:
+            return
+        self._esp_vmax_override = v
+        if self._surface_kind == "esp" and self._surface_result is not None:
+            self._apply_surface_visual()
+
+    def set_esp_extrema_visible(self, on: bool) -> None:
+        """显隐 ESP 表面全局正/负极值点标记球（蓝=最大正电势，红=最小负电势）。"""
+        flag = bool(on)
+        if flag == self._esp_show_extrema:
+            return
+        self._esp_show_extrema = flag
+        if self._surface_kind == "esp" and self._surface_result is not None:
+            self._rebuild_esp_extrema()
+            self.update()
+
+    def esp_extrema_summary(self) -> tuple[float, float] | None:
+        """返回当前 ESP 表面 (min_au, max_au)，无 ESP 数据返回 None。"""
+        return self._esp_extrema_info
+
+    def set_surface_quality(self, quality: str) -> None:
+        """切换表面精细度（coarse / medium / fine / ultra）；若表面开启则后台重建。"""
+        if quality == self._surface_quality:
+            return
+        self._surface_quality = str(quality)
+        self._surface_result = None
+        self.appearance["surface_quality"] = self._surface_quality
+        try:
+            settings.set("appearance", dict(self.appearance))
+        except Exception:  # noqa: BLE001
+            swallowed("structure_viewer.set_surface_quality")
+        if self._surface_kind:
+            self._schedule_surface()
+
+    def _clear_surface_visuals(self) -> None:
+        for attr in ("_surface_depth_mesh", "_surface_mesh", "_surface_wire"):
+            vis = getattr(self, attr, None)
+            if vis is not None:
+                try:
+                    vis.parent = None
+                except Exception:  # noqa: BLE001
+                    swallowed("structure_viewer._clear_surface_visuals")
+                setattr(self, attr, None)
+        for vis in self._surface_extrema_meshes:
+            try:
+                vis.parent = None
+            except Exception:  # noqa: BLE001
+                swallowed("structure_viewer._clear_surface_visuals")
+        self._surface_extrema_meshes = []
+
+    def _schedule_surface(self, delay=0):
+        if (self._surface_kind is None and self._surface_mesh is None
+                and self._surface_wire is None and not self._surface_timer.isActive()):
+            if self.surface_colorbar_changed:
+                self.surface_colorbar_changed(None)
+            return
+        self._surface_generation += 1
+        self._surface_timer.stop()
+        if self._surface_kind is None:
+            self._esp_extrema_info = None
+        else:
+            self._surface_result = None
+        self._clear_surface_visuals()
+        self.update()
+        if self._surface_kind != "esp" and self.surface_colorbar_changed:
+            self.surface_colorbar_changed(None)
+        if self._surface_kind and not self._anim_mode and len(self.coords):
+            self._surface_timer.start(delay)
+
+    def _rebuild_esp_extrema(self) -> None:
+        for vis in self._surface_extrema_meshes:
+            try:
+                vis.parent = None
+            except Exception:  # noqa: BLE001
+                swallowed("structure_viewer._rebuild_esp_extrema")
+        self._surface_extrema_meshes = []
+        res = self._surface_result
+        if (not self._esp_show_extrema or res is None or self._surface_kind != "esp"
+                or "esp_values" not in res or not len(res["esp_values"])):
+            return
+        vals = np.asarray(res["esp_values"], dtype=np.float64)
+        verts = np.asarray(res["vertices"], dtype=np.float32)
+        if len(vals) != len(verts):
+            return
+        idx_min = int(np.argmin(vals))
+        idx_max = int(np.argmax(vals))
+        tv, tf = icosphere(2)
+        rad = np.float32(0.18)
+        for idx, col in ((idx_min, (0.92, 0.16, 0.16, 1.0)), (idx_max, (0.10, 0.42, 0.96, 1.0))):
+            center = verts[idx]
+            sv = (tv.astype(np.float32) * rad + center[None, :])
+            m = visuals.Mesh(vertices=sv, faces=tf.astype(np.uint32), color=col, shading=None)
+            apply_matcap(m, self.view.camera, spec_scale=0.9, material="ceramic")
+            m.set_gl_state("opaque", depth_test=True, depth_mask=True)
+            m.order = 7
+            self.view.add(m)
+            self._surface_extrema_meshes.append(m)
+
+    def _apply_surface_visual(self) -> None:
+        """按当前 style / colormap / ±vmax / opacity / extrema 零重算渲染缓存的分子表面网格。"""
+        res = self._surface_result
+        kind = self._surface_kind
+        self._clear_surface_visuals()
+        if res is None or not kind or not len(res.get("faces", ())):
+            self.update()
+            return
+
+        verts = np.asarray(res["vertices"], dtype=np.float32)
+        faces = res["faces"]
+        use_ao = self._surface_style not in ("wireframe", "glass_bubble")
+        ao = None
+        if use_ao and res.get("vertex_normals") is not None and len(self.coords):
+            ao = res.get("_ao_factor")
+            if ao is None:
+                radii = np.array([lookup(s)["rvdw"] for s in self.symbols], dtype=np.float32)
+                ao = compute_surface_ao(
+                    verts, res["vertex_normals"], self.coords, radii, strength=0.22,
+                )
+                res["_ao_factor"] = ao
+
+        if kind == "esp" and "esp_values" in res:
+            esp_vals = np.asarray(res["esp_values"], dtype=np.float64)
+            auto_vmax = float(res.get("esp_vmax", 0.05))
+            vmax = self._esp_vmax_override if self._esp_vmax_override > 1e-6 else auto_vmax
+            lut = get_esp_lut(self._esp_colormap)
+            vcols = map_esp_range(esp_vals, -vmax, vmax, lut).astype(np.float32)
+            self._surface_esp_vmax = vmax
+            self._surface_cube_path = res.get("cube_path")
+            self._esp_extrema_info = (float(esp_vals.min()), float(esp_vals.max())) if len(esp_vals) else None
+        else:
+            vcols = np.tile(np.array(self._surface_color, dtype=np.float32), (len(verts), 1))
+            self._surface_esp_vmax = None
+            self._surface_cube_path = None
+            self._esp_extrema_info = None
+
+        if ao is not None and len(ao) == len(vcols):
+            vcols = np.clip(vcols * ao[:, None], 0.0, 1.0).astype(np.float32)
+
+        if self._surface_style == "wireframe":
+            seg_pos, seg_col = extract_wireframe_edges(verts, faces, vcols, max_segments=28_000)
+            if len(seg_pos):
+                if seg_col is not None:
+                    seg_col = seg_col.copy()
+                    seg_col[:, 3] = min(1.0, max(0.25, self._surface_opacity))
+                line = visuals.Line(
+                    pos=seg_pos, color=seg_col, width=1.15,
+                    connect="segments", antialias=True,
+                )
+                line.set_gl_state(
+                    "translucent", depth_test=True, depth_mask=False,
+                    blend_func=("src_alpha", "one_minus_src_alpha", "one", "one_minus_src_alpha"),
+                )
+                line.order = 5
+                self.view.add(line)
+                self._surface_wire = line
+        else:
+            self._surface_mesh = visuals.Mesh(
+                vertices=verts, faces=faces,
+                vertex_colors=vcols, shading=None,
+            )
+            self._surface_depth_mesh = create_depth_prepass_mesh(self._surface_mesh, order=5)
+            shading = apply_glass_surface(
+                self._surface_mesh, self.view.camera,
+                opacity=self._surface_opacity,
+                style=self._surface_style,
+                depth_prepass_mesh=self._surface_depth_mesh, order=5,
+            )
+            shading._skip_auto_normals = True
+            shading.set_normals_fast(res["normals"])
+            self._apply_global_render_to_glass_filter(shading)
+            self.view.add(self._surface_depth_mesh)
+            self.view.add(self._surface_mesh)
+
+        self._rebuild_esp_extrema()
+        self.update()
+        if self.surface_colorbar_changed:
+            if kind == "esp" and self._surface_esp_vmax is not None:
+                self.surface_colorbar_changed((self._surface_esp_vmax, "ESP", "a.u.", self._esp_colormap))
+            else:
+                self.surface_colorbar_changed(None)
+
+    def _build_surface(self):
+        from pathlib import Path as _Path
+        from core.tasks import run_in_background
+        from .surfaces import SURFACE_LABELS, SURFACE_QUALITIES, molecular_surface
+
+        kind = self._surface_kind
+        quality = self._surface_quality
+        generation = self._surface_generation
+        visible = [i for i in range(len(self.symbols)) if i not in self._hidden]
+        if not kind or not visible:
+            return
+        q_label = SURFACE_QUALITIES.get(quality, SURFACE_QUALITIES["medium"])["label"]
+        if self.surface_status_changed:
+            if kind == "esp":
+                self.surface_status_changed(tr("正在计算静电势表面（ESP · {q}）…").format(q=q_label))
+            else:
+                self.surface_status_changed(tr("正在生成 {lbl} 表面（{q}）…").format(lbl=SURFACE_LABELS[kind], q=q_label))
+
+        # 过滤出可见原子对应的电荷子集
+        charges_arg = None
+        if kind == "esp" and isinstance(self._surface_charges, dict):
+            n_all = len(self.symbols)
+            if len(visible) == n_all:
+                charges_arg = self._surface_charges
+            else:
+                charges_arg = {}
+                for ck, entries in self._surface_charges.items():
+                    if entries and len(entries) == n_all:
+                        charges_arg[ck] = [entries[i] for i in visible]
+
+        probe_r = float(getattr(self, "_surface_probe_radius", 1.40))
+
+        from core.cancellation import cancellation_scope
+        syms = [self.symbols[i] for i in visible]
+        coords = self.coords[visible].copy()
+        source = self._surface_source_path
+
+        def _compute():
+            with cancellation_scope(lambda: generation != self._surface_generation):
+                return molecular_surface(
+                    syms, coords, kind, quality=quality, charges=charges_arg,
+                    source_path=source, probe_radius=probe_r,
+                )
+
+        def ready(result, error):
+            if generation != self._surface_generation:
+                return
+            if error is not None or not result or not len(result["faces"]):
+                self._surface_result = None
+                if self.surface_colorbar_changed:
+                    self.surface_colorbar_changed(None)
+                if self.surface_status_changed:
+                    self.surface_status_changed(f"未生成分子表面：{error or '网格为空'}")
+                return
+            result["_kind"] = kind
+            result["_quality"] = quality
+            result["_probe"] = probe_r
+            self._surface_result = result
+            self._apply_surface_visual()
+            if self.surface_status_changed:
+                if kind == "esp":
+                    src_tag = result.get("esp_source", "")
+                    cpath = result.get("cube_path") or self._surface_cube_path
+                    cube_suffix = f" · {_Path(cpath).name}" if cpath else ""
+                    ext = ""
+                    if self._esp_extrema_info is not None:
+                        mn, mx = self._esp_extrema_info
+                        ext = f" · 极值 [{mn * 627.509:+.1f}, {mx * 627.509:+.1f}] kcal/mol"
+                    self.surface_status_changed(
+                        f"静电势 (ESP · {q_label} · {src_tag}){ext}{cube_suffix}")
+                else:
+                    suffix = f"，探针 {probe_r:.2f} Å" if kind != "vdw" else ""
+                    self.surface_status_changed(f"{SURFACE_LABELS[kind]} 表面（{q_label}{suffix}）")
+
+        run_in_background(_compute, (), on_done=ready)
+
+    # ------------------------------------------------------------ 振动模式
+
+    def set_vibration(self, vectors) -> None:
+        """准备振动动画：``vectors`` 为每原子 [dx,dy,dz]（已按质量校正/归一）。"""
+        if not len(self.coords):
+            return
+        vec = np.asarray(vectors, dtype=np.float64)
+        if vec.shape != self.coords.shape:
+            return
+        self._vib_vectors = vec
+        self._vib_base = self.coords.copy()
+        if self._vib_arrows_on:
+            self._rebuild_vib_arrows()
+
+    def set_vibration_vectors_visible(self, on: bool, *, scale: float | None = None,
+                                      vectors=None) -> None:
+        """显隐 GaussView 6 风格三维振动位移箭头（静态呈现当前模式的各原子振动方向与相对幅度）。"""
+        self._vib_arrows_on = bool(on)
+        if scale is not None:
+            self._vib_arrow_scale = float(np.clip(scale, 0.2, 6.0))
+        if vectors is not None:
+            vec = np.asarray(vectors, dtype=np.float64)
+            if len(self.coords) and vec.shape == self.coords.shape:
+                self._vib_vectors = vec
+                if self._vib_base is None:
+                    self._vib_base = self.coords.copy()
+        if self._vib_arrows_on:
+            self._rebuild_vib_arrows()
+        else:
+            self._clear_vib_arrows()
+            self.update()
+
+    def _clear_vib_arrows(self) -> None:
+        if self._vib_arrows_vis is not None:
+            try:
+                self._vib_arrows_vis.parent = None
+            except Exception:  # noqa: BLE001
+                swallowed("structure_viewer._clear_vib_arrows")
+            self._vib_arrows_vis = None
