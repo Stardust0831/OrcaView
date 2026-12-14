@@ -12,6 +12,8 @@
 """
 from __future__ import annotations
 
+from core.cancellation import checkpoint
+
 import re
 from pathlib import Path
 from typing import Callable
@@ -31,7 +33,7 @@ from .orca_extras import (
     parse_xas_xps,
 )
 from .thermochemistry import parse_thermochemistry, parse_thermochemistry_mmap
-from .orca_states import JOB_MARKER_RE, parse_all as parse_states, split_jobs
+from .orca_states import JOB_MARKER_RE, job_bounds, parse_all as parse_states, split_jobs
 from .versions import rule_for, sniff_version
 
 SCHEMA_VERSION = 2
@@ -826,12 +828,18 @@ def _parse_geometry_block(block: str, bohr: bool) -> list[dict]:
 def _find_all(mm, needle: bytes) -> list[int]:
     positions: list[int] = []
     start = 0
-    while True:
-        pos = mm.find(needle, start)
+    # Bound each scan even for missing markers in multi-GB outputs. Search an
+    # overlap so a UTF-16 or ASCII marker crossing a window is still found once.
+    while start < len(mm):
+        checkpoint()
+        end = min(len(mm), start + 8 * 1024 * 1024)
+        pos = mm.find(needle, start, min(len(mm), end + len(needle) - 1))
         if pos == -1:
-            return positions
-        positions.append(pos)
-        start = pos + 1
+            start = end
+        else:
+            positions.append(pos)
+            start = pos + 1
+    return positions
 
 
 def _frames_from_mmap(mm, enc: str) -> list[dict]:
@@ -844,6 +852,7 @@ def _frames_from_mmap(mm, enc: str) -> list[dict]:
     frames: list[dict] = []
     parsed_positions = []
     for i, pos in enumerate(positions):
+        checkpoint()
         end = (positions[i + 1] if i + 1 < len(positions)
                else min(len(mm), pos + 4 * 1024 * 1024))
         atoms = _parse_geometry_block(mm[pos:end].decode(enc, errors="replace"), bohr)
@@ -857,6 +866,7 @@ def _frames_from_mmap(mm, enc: str) -> list[dict]:
 
 def _parse_text(text: str, encoding: str, path: Path,
                 progress: Callable[[int, str], None] | None = None) -> dict:
+    checkpoint()
     if progress:
         progress(25, "嗅探 ORCA 版本与基本元信息")
     head = text[:65536]
@@ -877,6 +887,7 @@ def _parse_text(text: str, encoding: str, path: Path,
     if marker_positions:
         atoms = _parse_geometry_block(text[marker_positions[-1]:], bohr)
 
+    checkpoint()
     if progress:
         progress(50, "解析几何帧、电荷与光谱数据")
     meta = _meta_from_head(text[:200_000])
@@ -896,6 +907,7 @@ def _parse_text(text: str, encoding: str, path: Path,
     bo_extra = parse_bond_orders_extra(text)
     bond_orders_by_type = {"mayer": mayer, "loewdin": bo_extra["loewdin"], "wiberg": bo_extra["wiberg"]}
 
+    checkpoint()
     if progress:
         progress(75, "解析热化学、资源与扩展性质")
     memory = _memory_from_text(text)
@@ -919,9 +931,17 @@ def _parse_text(text: str, encoding: str, path: Path,
         if any(f.get("opt_cycle") is not None for f in frames) or _OPT_CYCLE_BODY_RE.search(text):
             meta["is_opt"] = True
 
+    states = parse_states(text)
     inferred_task = meta["task"]
     if inferred_task == "sp" and meta["is_opt"]:
         inferred_task = "opt"
+    if inferred_task in (None, "sp", "tddft") and not meta["is_opt"]:
+        if states.get("nevpt2"):
+            inferred_task = "nevpt2"
+        elif states.get("phosphorescence"):
+            inferred_task = "phosphorescence"
+        elif states.get("casscf") and not inferred_task:
+            inferred_task = "casscf"
     if not inferred_task:
         if is_md:
             inferred_task = "md"
@@ -1005,7 +1025,7 @@ def _parse_text(text: str, encoding: str, path: Path,
         "total_seconds": res["total_seconds"],
         "orbital_energies": parse_orbital_energies(text),
         "jobs": split_jobs(text),
-        **parse_states(text),
+        **states,
     }
 
 
@@ -1043,6 +1063,7 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
         return n * cw
 
     with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+        checkpoint()
         if progress:
             progress(20, "大文件 mmap 扫描头部与版本")
         head = mm[:W(65536)].decode(enc, errors="replace")
@@ -1080,6 +1101,7 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
         head200 = mm[:W(200_000)].decode(enc, errors="replace")
         meta = _meta_from_head(head200)
         input_echo = _input_echo_from_text(head200)
+        checkpoint()
         if progress:
             progress(45, "提取轨迹帧与光谱块")
         frames = _frames_from_mmap(mm, search_enc)
@@ -1194,6 +1216,7 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
                 md_chunks.append(mm[md_loop_pos:min(len(mm), md_loop_pos + W(2_000_000))].decode(search_enc, errors="replace"))
             elif md_step_hits:
                 for pos_s in md_step_hits[:5000]:
+                    checkpoint()
                     md_chunks.append(mm[pos_s:min(len(mm), pos_s + W(1200))].decode(search_enc, errors="replace"))
             is_md, md_steps, md_frames = parse_md_out("\n".join(md_chunks), path)
             if md_frames and len(md_frames) > len(frames):
@@ -1251,6 +1274,7 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
         if p != -1:
             irc_pts = parse_irc_summary(mm[p:p + W(40_000)].decode(search_enc, errors="replace"))
 
+        checkpoint()
         if progress:
             progress(80, "解析内存与热化学")
         memory = _memory_from_mmap(mm, search_enc)
@@ -1267,6 +1291,7 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
         res_chunks = []
         start, end = 0, 0
         for left, right in sorted(ranges):
+            checkpoint()
             if left > end:
                 res_chunks.append(mm[start:end].decode(search_enc, errors="replace"))
                 start = left
@@ -1289,6 +1314,13 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
         inferred_task = meta["task"]
         if inferred_task == "sp" and meta["is_opt"]:
             inferred_task = "opt"
+        if inferred_task in (None, "sp", "tddft") and not meta["is_opt"]:
+            if states.get("nevpt2"):
+                inferred_task = "nevpt2"
+            elif states.get("phosphorescence"):
+                inferred_task = "phosphorescence"
+            elif states.get("casscf") and not inferred_task:
+                inferred_task = "casscf"
         if not inferred_task:
             if is_md:
                 inferred_task = "md"
@@ -1403,11 +1435,10 @@ def _states_from_mmap(mm, enc: str, search_enc: str, cw: int) -> tuple[dict, lis
         ls = line_start + len(nl) if line_start != -1 else p
         parts.append(dec(ls - 4000 * cw, ls))
         parts.append(dec(ls, p + 400_000 * cw))
-    for mk, win in (("NEVPT2 Results", 200_000), ("NEVPT2 RESULTS", 200_000),
-                    ("PHOSPHORESCENCE", 200_000)):
-        p = mm.rfind(eb(mk)) if "PHOSP" not in mk else mm.find(eb(mk))
+    for mk in ("NEVPT2 Results", "NEVPT2 RESULTS"):
+        p = mm.rfind(eb(mk))
         if p != -1:
-            parts.append(dec(p, p + win * cw))
+            parts.append(dec(p, p + 200_000 * cw))
     # SOC：先定位电偶极吸收谱的完整标题（速度规范表共享前缀，不能用前缀 rfind）
     p = mm.rfind(eb("SOC CORRECTED ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS"))
     if p == -1:
@@ -1415,6 +1446,16 @@ def _states_from_mmap(mm, enc: str, search_enc: str, cw: int) -> tuple[dict, lis
     if p != -1:
         parts.append(dec(p, p + 80_000 * cw))
     states = parse_states("\n".join(parts)) if parts else parse_states("")
+    # Read ESD once. Nearby SOC and CASSCF windows can repeat the same rate.
+    from .orca_states import parse_phosphorescence
+    header = mm.find(eb("PHOSPHORESCENCE"))
+    if header != -1:
+        esd = dec(header, header + 200_000 * cw)
+    else:
+        # 6.1.1 prints lowercase rates without an uppercase heading.
+        esd = "\n".join(dec(pos, pos + 120 * cw).splitlines()[0]
+                        for pos in _find_all(mm, eb("phosphorescence rate constant"))[:100])
+    states["phosphorescence"] = parse_phosphorescence(esd)
 
     jobs: list[dict] = []
     marks = []
@@ -1426,7 +1467,7 @@ def _states_from_mmap(mm, enc: str, search_enc: str, cw: int) -> tuple[dict, lis
     if marks:
         from .orca_states import JOB_FLAGS
         e_pos = _find_all(mm, eb("FINAL SINGLE POINT ENERGY"))
-        bounds = [(0, 1)] + marks
+        bounds = job_bounds(marks)
         for k, (start, num) in enumerate(bounds):
             end = bounds[k + 1][0] if k + 1 < len(bounds) else len(mm)
             inside = [q for q in e_pos if start <= q < end]
@@ -1546,6 +1587,7 @@ def parse_orca_out(path: str | Path, *,
     p = Path(path)
     if p.stat().st_size > 5 * 1024 * 1024:
         return _parse_large(p, progress=progress)
+    checkpoint()
     if progress:
         progress(10, "读取 ORCA 输出文件")
     text, encoding = _read_text(p)

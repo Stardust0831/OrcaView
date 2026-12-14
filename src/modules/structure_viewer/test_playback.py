@@ -19,6 +19,15 @@ class PlaybackTests(unittest.TestCase):
             if n > 500:
                 self.assertEqual(moving, (1, 8))
 
+    def test_screen_detail_hysteresis_and_projection(self):
+        from .instances import detail_level
+        self.assertEqual(detail_level(2, 1, 1, True, False), 0)
+        self.assertEqual(detail_level(4, 1, 0, True, True), 0)
+        self.assertEqual(detail_level(4, 1, 1, True, True), 1)
+        self.assertEqual(detail_level(2, 1, 0, False, False), 1)
+        self.assertEqual(detail_level(30, 1, 1, True, False), 2)
+        self.assertEqual(detail_level(30, 1, 1, True, True), 1)
+
     def test_bond_vertices_follow_static_face_order(self):
         orders = [1, 1.5, 2, 3, .5, 2.5]
         coords = np.random.default_rng(18).normal(size=(len(orders) + 1, 3))

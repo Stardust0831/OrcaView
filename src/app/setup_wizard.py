@@ -4,7 +4,7 @@
 向导流程（共 5 步）：
 1. 法律免责与开源协议（滚动至底部解锁勾选框 + 开源性质二选一确认题）；
 2. 安装路径（默认 C:\\Program Files\\ORCA View）与快捷方式 / PATH 选项；
-3. ORCA 程序路径（可选，支持自动检测或点击「暂时跳过」直接进入下一步）；
+3. ORCA 路径、SSH 集群监控与默认计算资源（可选，可暂时跳过）；
 4. 文件类型默认关联（列出全部支持的量子化学与分子结构格式，写入 HKCU 用户类）；
 5. 安装进度、自动提权复制（若目标目录需管理员权限）、卸载入口注册与启动。
 """
@@ -35,6 +35,8 @@ from app import theme
 from app.theme import app_icon
 from core import get_version, settings, ui_tokens as T
 from core.i18n import tr
+from core.tasks import run_in_background
+from shiboken6 import isValid
 
 __version__ = get_version()
 
@@ -442,22 +444,16 @@ def _create_shortcut(lnk_path: Path, target_exe: Path, description: str) -> None
     subprocess.run(["powershell", "-NoProfile", "-Command", ps], creationflags=_NO_WIN, timeout=10, check=False)
 
 
-def _register_uninstall_entry(install_dir: Path, exe_path: Path) -> None:
+def _register_uninstall_entry(install_dir: Path, exe_path: Path, exe_src: Path,
+                              internal_src: Path, *, created: bool) -> None:
     if os.name != "nt":
         return
     import winreg
 
-    uninst_dir = Path(settings.data_root())
-    uninst_dir.mkdir(parents=True, exist_ok=True)
-    uninst_cmd = uninst_dir / "uninstall_orcaview.cmd"
+    from app.installed_files import write_uninstaller
     inst_str = str(install_dir.resolve())
-    uninst_body = (
-        "@echo off\r\n"
-        "chcp 65001 >nul\r\n"
-        f'powershell -NoProfile -Command "Remove-Item -LiteralPath {_ps_quote(inst_str)} -Recurse -Force -ErrorAction SilentlyContinue; '
-        "Remove-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ORCAView' -Force -ErrorAction SilentlyContinue\"\r\n"
-    )
-    uninst_cmd.write_text(uninst_body, encoding="utf-8")
+    command = write_uninstaller(Path(settings.data_root()), install_dir, exe_src,
+                                internal_src, created=created)
 
     with winreg.CreateKey(
         winreg.HKEY_CURRENT_USER,
@@ -468,7 +464,7 @@ def _register_uninstall_entry(install_dir: Path, exe_path: Path) -> None:
         winreg.SetValueEx(k, "Publisher", 0, winreg.REG_SZ, "OrcaView Open Source Contributors")
         winreg.SetValueEx(k, "InstallLocation", 0, winreg.REG_SZ, inst_str)
         winreg.SetValueEx(k, "DisplayIcon", 0, winreg.REG_SZ, f'"{exe_path.resolve()}",0')
-        winreg.SetValueEx(k, "UninstallString", 0, winreg.REG_SZ, f'"{uninst_cmd}"')
+        winreg.SetValueEx(k, "UninstallString", 0, winreg.REG_SZ, command)
         winreg.SetValueEx(k, "NoModify", 0, winreg.REG_DWORD, 1)
         winreg.SetValueEx(k, "NoRepair", 0, winreg.REG_DWORD, 1)
 
@@ -487,6 +483,11 @@ class SetupWizard(QtWidgets.QDialog):
         self._scrolled_to_bottom = False
         self._installing = False
         self._installed_exe = ""
+        self._probe_generation = 0
+        self._probe_timer = QtCore.QTimer(self)
+        self._probe_timer.setSingleShot(True)
+        self._probe_timer.setInterval(200)
+        self._probe_timer.timeout.connect(self._check_orca_path)
         self._signals = _InstallSignals(self)
         self._signals.progress.connect(self._on_install_progress)
         self._signals.finished.connect(self._on_install_finished)
@@ -923,12 +924,12 @@ class SetupWizard(QtWidgets.QDialog):
         )
         row_orca = QtWidgets.QHBoxLayout()
         row_orca.setSpacing(8)
-        self.edit_orca_dir = QtWidgets.QLineEdit(detect_orca_installation(), c_orca)
+        self.edit_orca_dir = QtWidgets.QLineEdit(str(settings.get("orca_dir") or ""), c_orca)
         self.edit_orca_dir.setPlaceholderText(tr("例如 C:\\ORCA 或 D:\\ORCA（可留空）"))
         self.edit_orca_dir.textChanged.connect(self._refresh_orca_status)
         btn_pick = QtWidgets.QPushButton(tr("浏览…"), c_orca)
         btn_pick.clicked.connect(self._browse_orca_dir)
-        btn_auto = QtWidgets.QPushButton(tr("自动检测"), c_orca)
+        self._detect_button = btn_auto = QtWidgets.QPushButton(tr("自动检测"), c_orca)
         btn_auto.clicked.connect(self._auto_detect_orca)
         row_orca.addWidget(self.edit_orca_dir, 1)
         row_orca.addWidget(btn_pick)
@@ -950,7 +951,7 @@ class SetupWizard(QtWidgets.QDialog):
             str(settings.get("wsl_orca_dir", "") or "").strip(), c_wsl
         )
         self.edit_wsl_orca_dir.setPlaceholderText(tr("例如 /opt/orca 或 /home/user/orca_6_0_0（可留空）"))
-        btn_wsl_detect = QtWidgets.QPushButton(tr("探测 WSL"), c_wsl)
+        self._wsl_button = btn_wsl_detect = QtWidgets.QPushButton(tr("探测 WSL"), c_wsl)
         btn_wsl_detect.clicked.connect(self._auto_detect_wsl_orca)
         row_wsl.addWidget(self.edit_wsl_orca_dir, 1)
         row_wsl.addWidget(btn_wsl_detect)
@@ -960,23 +961,14 @@ class SetupWizard(QtWidgets.QDialog):
         l_wsl.addWidget(self.lbl_wsl_status)
         slay.addWidget(c_wsl)
 
-        # 3. 外部 NBO 可执行程序路径
-        c_nbo, l_nbo = _make_cfg_card(
-            tr("外部 NBO 程序路径"),
-            tr("配置本机 NBO 可执行程序（如 nbo7.exe / gennbo.exe）后，可直接提交自然布居（NPA）与 Wiberg 键级计算。"),
+        from display.ssh_profile import SSHProfileEditor
+        c_ssh, l_ssh = _make_cfg_card(
+            tr("超算集群 · SSH（可选）"),
+            tr("用于远程计算监控。只保存连接信息和密钥路径，提交脚本可稍后在设置中配置。"),
         )
-        row_nbo = QtWidgets.QHBoxLayout()
-        row_nbo.setSpacing(8)
-        self.edit_nbo_path = QtWidgets.QLineEdit(
-            str(settings.get("nbo_exe_path", "") or "").strip(), c_nbo
-        )
-        self.edit_nbo_path.setPlaceholderText(tr("例如 D:\\NBO7\\bin\\nbo7.exe（可留空）"))
-        btn_nbo_pick = QtWidgets.QPushButton(tr("浏览…"), c_nbo)
-        btn_nbo_pick.clicked.connect(self._browse_nbo_exe)
-        row_nbo.addWidget(self.edit_nbo_path, 1)
-        row_nbo.addWidget(btn_nbo_pick)
-        l_nbo.addLayout(row_nbo)
-        slay.addWidget(c_nbo)
+        self.ssh_editor = SSHProfileEditor(c_ssh)
+        l_ssh.addWidget(self.ssh_editor)
+        slay.addWidget(c_ssh)
 
         # 4. 默认计算资源配额与轨道自动生成
         c_res, l_res = _make_cfg_card(
@@ -1216,8 +1208,25 @@ class SetupWizard(QtWidgets.QDialog):
         if picked:
             self.edit_orca_dir.setText(picked)
 
+    def _detect_async(self, button, editor, probe, apply):
+        previous = editor.text()
+        generation = self._probe_generation
+        button.setEnabled(False)
+
+        def done(found, _err):
+            if not isValid(self) or not isValid(button):
+                return
+            button.setEnabled(True)
+            if (generation == self._probe_generation and self.stack.currentIndex() == 2
+                    and previous == editor.text()):
+                apply(found)
+        run_in_background(probe, on_done=done)
+
     def _auto_detect_orca(self) -> None:
-        found = detect_orca_installation()
+        self._detect_async(self._detect_button, self.edit_orca_dir, detect_orca_installation,
+                           self._show_detected_orca)
+
+    def _show_detected_orca(self, found) -> None:
         if found:
             self.edit_orca_dir.setText(found)
         else:
@@ -1227,7 +1236,10 @@ class SetupWizard(QtWidgets.QDialog):
             self.lbl_orca_status.setStyleSheet(f"font-size: 12px; color: {T.WARNING};")
 
     def _auto_detect_wsl_orca(self) -> None:
-        found = detect_wsl_orca_installation()
+        self._detect_async(self._wsl_button, self.edit_wsl_orca_dir, detect_wsl_orca_installation,
+                           self._show_detected_wsl)
+
+    def _show_detected_wsl(self, found) -> None:
         if found:
             self.edit_wsl_orca_dir.setText(found)
             self.lbl_wsl_status.setText(tr("已探测到 WSL ORCA 目录：{path}").format(path=found))
@@ -1236,16 +1248,6 @@ class SetupWizard(QtWidgets.QDialog):
             self.lbl_wsl_status.setText(tr("未在默认 WSL 发行版中探测到 ORCA，可手动填写 Linux 路径或留空。"))
             self.lbl_wsl_status.setStyleSheet(f"font-size: 12px; color: {T.TEXT_3};")
         self.lbl_wsl_status.show()
-
-    def _browse_nbo_exe(self) -> None:
-        picked, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self,
-            tr("选择外部 NBO 可执行程序"),
-            self.edit_nbo_path.text().strip() or r"C:\\",
-            tr("可执行程序 (*.exe);;所有文件 (*)"),
-        )
-        if picked:
-            self.edit_nbo_path.setText(picked)
 
     def _update_assoc_count_label(self) -> None:
         if hasattr(self, "lbl_assoc_count") and hasattr(self, "_assoc_checks"):
@@ -1260,7 +1262,19 @@ class SetupWizard(QtWidgets.QDialog):
             self.lbl_orca_status.setText(tr("未填写（可留空跳过，安装后随时在设置中配置）。"))
             self.lbl_orca_status.setStyleSheet(f"font-size: 12px; color: {T.TEXT_3};")
             return
-        st = _orca_tool_status(d)
+        self._probe_timer.start()
+
+    def _check_orca_path(self):
+        directory = self.edit_orca_dir.text().strip()
+        if not directory:
+            return
+
+        def done(status, _err):
+            if isValid(self) and directory == self.edit_orca_dir.text().strip() and status:
+                self._show_tool_status(status)
+        run_in_background(_orca_tool_status, (directory,), on_done=done)
+
+    def _show_tool_status(self, st):
         found_cnt = sum(1 for _, ok in st if ok)
         badges = " · ".join(f"{'✓' if ok else '✗'} {name}" for name, ok in st)
         if found_cnt > 0:
@@ -1288,7 +1302,12 @@ class SetupWizard(QtWidgets.QDialog):
         return [ext for ext, cb in self._assoc_checks.items() if cb.isChecked()]
 
     def _go_to(self, idx: int) -> None:
+        self._probe_generation += 1
         self.stack.setCurrentIndex(idx)
+        if idx == 2 and not getattr(self, "_probed_once", False):
+            self._probed_once = True
+            if not self.edit_orca_dir.text():
+                self._auto_detect_orca()
         for i, pill in enumerate(self._step_pills):
             if i == idx:
                 pill.setStyleSheet(
@@ -1331,8 +1350,7 @@ class SetupWizard(QtWidgets.QDialog):
         self.edit_orca_dir.clear()
         if hasattr(self, "edit_wsl_orca_dir"):
             self.edit_wsl_orca_dir.clear()
-        if hasattr(self, "edit_nbo_path"):
-            self.edit_nbo_path.clear()
+        self.ssh_editor.set_data({})
         self._go_to(3)
 
     def _on_next(self) -> None:
@@ -1342,11 +1360,18 @@ class SetupWizard(QtWidgets.QDialog):
                 return
             self._go_to(1)
         elif cur == 1:
-            if not self.edit_install_dir.text().strip():
+            target = Path(self.edit_install_dir.text().strip())
+            if not target.is_absolute() or target.resolve().parent == target.resolve() or target.is_file():
                 QtWidgets.QMessageBox.warning(self, tr("提示"), tr("请指定有效的安装目录。"))
                 return
             self._go_to(2)
         elif cur == 2:
+            from core.ssh_monitor import SSHError
+            try:
+                self.ssh_editor.payload()
+            except SSHError as exc:
+                QtWidgets.QMessageBox.warning(self, tr("提示"), str(exc))
+                return
             self._go_to(3)
         elif cur == 3:
             self._start_install()
@@ -1363,7 +1388,7 @@ class SetupWizard(QtWidgets.QDialog):
         target_dir = Path(self.edit_install_dir.text().strip())
         orca_dir = self.edit_orca_dir.text().strip()
         wsl_orca_dir = self.edit_wsl_orca_dir.text().strip()
-        nbo_exe_path = self.edit_nbo_path.text().strip()
+        ssh_profile = self.ssh_editor.payload()
         def_nprocs = int(self.spin_setup_nprocs.value())
         def_maxcore = int(self.spin_setup_maxcore.value())
         want_molden = "molden" if self.chk_setup_molden.isChecked() else ""
@@ -1379,6 +1404,7 @@ class SetupWizard(QtWidgets.QDialog):
                 if exe_src is None or internal_src is None:
                     raise FileNotFoundError(tr("未找到 ORCA-View.exe 安装载荷，请确认安装包完整。"))
 
+                created = not target_dir.exists()
                 _copy_payload_files(
                     exe_src,
                     internal_src,
@@ -1388,18 +1414,16 @@ class SetupWizard(QtWidgets.QDialog):
                 installed_exe = target_dir / "ORCA-View.exe"
 
                 self._signals.progress.emit(78, tr("正在写入配置参数…"))
+                prefs = dict(default_nprocs=def_nprocs, default_maxcore_mb=def_maxcore,
+                             auto_molden=want_molden, auto_detect_file_changes=True,
+                             auto_show_results_on_open=True, setup_completed_version=__version__)
                 if orca_dir:
-                    settings.set("orca_dir", orca_dir)
+                    prefs["orca_dir"] = orca_dir
                 if wsl_orca_dir:
-                    settings.set("wsl_orca_dir", wsl_orca_dir)
-                if nbo_exe_path:
-                    settings.set("nbo_exe_path", nbo_exe_path)
-                settings.set("default_nprocs", def_nprocs)
-                settings.set("default_maxcore_mb", def_maxcore)
-                settings.set("auto_molden", want_molden)
-                settings.set("auto_detect_file_changes", True)
-                settings.set("auto_show_results_on_open", True)
-                settings.set("setup_completed_version", __version__)
+                    prefs["wsl_orca_dir"] = wsl_orca_dir
+                if ssh_profile:
+                    prefs["ssh_profile"] = ssh_profile
+                settings.update(prefs)
 
                 if exts:
                     self._signals.progress.emit(84, tr("正在绑定 {n} 项文件类型关联…").format(n=len(exts)))
@@ -1422,7 +1446,7 @@ class SetupWizard(QtWidgets.QDialog):
                         / "ORCA View.lnk"
                     )
                     _create_shortcut(sm, installed_exe, "OrcaView Quantum Chemistry Visualizer")
-                    _register_uninstall_entry(target_dir, installed_exe)
+                    _register_uninstall_entry(target_dir, installed_exe, exe_src, internal_src, created=created)
 
                 summary = tr(
                     "安装目录：{dir}\n"

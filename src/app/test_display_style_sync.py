@@ -153,6 +153,7 @@ class DisplayStyleUnifiedTests(unittest.TestCase):
 
             cv.set_appearance = Mock(side_effect=_set_app)
             cv.set_mesh_quality = Mock()
+            cv.set_view_options = Mock()
             cv.set_show_axes = Mock(side_effect=lambda on: setattr(cv, "_show_axes", bool(on)))
             cv.set_show_nonbonded = Mock(side_effect=lambda on: setattr(cv, "_show_nonbonded", bool(on)))
             return cv
@@ -195,6 +196,7 @@ class DisplayStyleUnifiedTests(unittest.TestCase):
         dlg._select_combo(dlg.combo_mesh_quality, "ultra")
         dlg.chk_axes.setChecked(False)
         dlg.chk_nonbonded.setChecked(True)
+        dlg._view_options["view_ssao"].setChecked(True)
         dlg._apply_changes()
 
         # 1) 持久化写入完整解析参数（供新打开文件继承）
@@ -211,6 +213,8 @@ class DisplayStyleUnifiedTests(unittest.TestCase):
             self.assertFalse(cv._show_axes)
             self.assertTrue(cv._show_nonbonded)
             cv.set_mesh_quality.assert_called_with("ultra")
+            cv.set_view_options.assert_called_once_with(
+                {"view_detail": False, "view_oit": False, "view_ssao": True}, rebuild=False)
             cv.load_structure.assert_not_called()
 
         # 3) 编辑态画布即时同步
@@ -237,6 +241,8 @@ class DisplayStyleUnifiedTests(unittest.TestCase):
         settings.set("appearance", custom)
         dlg.sync_from_settings()
         dlg._select_combo(dlg.combo_lang, "en_US")
+        dlg._apply_changes()
+        self.assertAlmostEqual(settings.get("appearance", {})["atom_scale"], 1.42)
         dlg._apply_changes()
         self.assertAlmostEqual(settings.get("appearance", {})["atom_scale"], 1.42)
 

@@ -40,6 +40,8 @@ class DialogMixin:
         )
 
         def _apply(sym: str, frag: str, fill: str) -> None:
+            from .wheel_tools import remember_element
+            remember_element(sym, frag)
             self._active_element = sym
             self._active_fragment = frag
             self._placement_fill = fill
@@ -81,6 +83,8 @@ class DialogMixin:
             if replacing:
                 self._replace_elements(replace_ids, sym, frag_key=frag)
                 return
+            from .wheel_tools import remember_element
+            remember_element(sym, frag)
             self._active_element = sym
             if frag:
                 self._active_fragment = frag
@@ -96,7 +100,7 @@ class DialogMixin:
         pop.picked.connect(_apply)
         self._active_popover = pop
 
-    def _fragment_dialog(self, anchor: int | None = None):
+    def _fragment_dialog(self, anchor: int | None = None, *, entry_key=None):
         """片段库窗口（库列表、键线式预览与三维连接位点选择）；anchor 为直接接入的目标原子。"""
         from .fragment_picker import FragmentPickerPopover
 
@@ -131,6 +135,13 @@ class DialogMixin:
             selection_provider=_selection,
         )
 
+        if entry_key is not None:
+            pop.wheel_entry = entry_key
+            entry = pop.lib.entry(entry_key)
+            if entry is not None:
+                pop.search_edit.setText(entry.name)
+                pop._select_key(entry_key)
+
         def _on_selected(name: str, smi: str, site=None) -> None:
             self._fragment_library_tab = pop.current_tab_index()
             target = anchor
@@ -141,6 +152,8 @@ class DialogMixin:
                 if not valid:
                     target = None
                     self._status("目标原子已在编辑中改变，请在画布中单击要接入的原子")
+            if getattr(pop, "_current", None) is not None:
+                self._active_ring_key = pop._current.key
             self._select_fragment_template(name, smi, target, site)
 
         pop.selected.connect(_on_selected)

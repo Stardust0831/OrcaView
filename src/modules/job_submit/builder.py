@@ -10,6 +10,7 @@ import re
 import numpy as np
 
 from core.elements import ELEMENTS
+from .keyword_parameters import BLOCK_KEYS, FLAGS, inline_parameters, parameter_lines
 from .data import METHODS, OPT_PRESET_THRESHOLDS, method_is_composite
 
 DISPERSION_KEYWORDS = ("D3BJ", "D4", "D3ZERO", "NL", "SCNL")
@@ -127,29 +128,17 @@ def build_bang_line(s: dict) -> str:
     if s.get("mass2016"):
         parts.append("Mass2016")
 
-    if s.get("stability_check"):
-        parts.append("StabilityAnalysis")
-
     if s.get("print_level"):
         parts.append(str(s["print_level"]))
 
-    for flag_key, kw in (
-        ("print_basis", "PrintBasis"),
-        ("print_mos", "PrintMOs"),
-        ("keep_dens", "KeepDens"),
-        ("output_aim", "AIM"),
-        ("pop_hirshfeld", "Hirshfeld"),
-        ("pop_chelpg", "CHELPG"),
-        ("pop_mayer", "Mayer"),
-        ("pop_npa", "NPA"),
-    ):
+    for flag_key, kw in FLAGS.items():
         if s.get(flag_key):
             parts.append(kw)
 
-    extra_kw = (s.get("extra_keywords") or "").strip()
-    if extra_kw:
+    extra_kw, _, valid = inline_parameters(s.get("extra_keywords") or "")
+    if extra_kw and valid:
         for tok in extra_kw.split():
-            if tok not in parts:
+            if tok.lower() not in BLOCK_KEYS and tok.lower() not in {p.lower() for p in parts}:
                 parts.append(tok)
 
     return "! " + " ".join(parts)
@@ -276,6 +265,7 @@ def build_scf_block(v: dict, s: dict | None = None) -> str:
     bs = (s.get("broken_sym") or "").strip()
     if bs:
         lines.append(f"  BrokenSym {bs}")
+    lines.extend(parameter_lines(s))
     if len(lines) == 1:
         return ""
     lines.append("end")

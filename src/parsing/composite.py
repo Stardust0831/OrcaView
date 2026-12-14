@@ -14,6 +14,8 @@
 """
 from __future__ import annotations
 
+from core.cancellation import checkpoint
+
 from functools import lru_cache
 from collections import Counter
 
@@ -217,6 +219,7 @@ def detect_composite_pairs(docs: list[dict], *, rmsd_tol: float = 0.35,
     used_high: set[int] = set()
 
     for low in low_cands:
+        checkpoint()
         low_formula = _doc_formula(low)
         low_charge = low.get("charge")
         low_mult = low.get("multiplicity")
@@ -224,6 +227,8 @@ def detect_composite_pairs(docs: list[dict], *, rmsd_tol: float = 0.35,
 
         best_match: tuple[float, int, dict, float] | None = None
         for hi_idx, high in enumerate(sp_cands):
+            if hi_idx % 64 == 0:
+                checkpoint()
             if high is low or hi_idx in used_high:
                 continue
             # 粗筛：同一分子基本特征（原子数/化学式/电荷/多重度）

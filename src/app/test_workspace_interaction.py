@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import QPoint, Qt
+import numpy as np
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
@@ -38,6 +39,257 @@ class WorkspaceInteractionTest(unittest.TestCase):
             if (window._doc_by_path(None) or {}).get("loaded"):
                 return window._doc_by_path(None)
         self.fail(f"文件加载超时 {name} / {window.lbl_status.text()}")
+
+    def wait_point_group(self, panel, pg):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            QTest.qWait(15)
+            if panel._last is not None and panel._last.point_group == pg:
+                return
+        self.fail(f"识别 {pg} 超时，显示 {panel.lbl_detected.text()} / {panel.lbl_status.text()}")
+
+    def test_editor_toolbar_first_use_live_settings_and_reentry(self):
+        from display.editor_toolbar import CHOSEN, LAYOUT_KEY
+
+        w = self.window
+        self.open_file("water_raman.out")
+        w._sidebar._buttons["editor"].click()
+        chooser = w._toolbar_chooser
+        self.assertTrue(chooser.isVisible())
+        self.assertTrue(chooser.options.cards["classic"].isChecked())
+        self.assertEqual(chooser.options.mode.currentData(), "normal")
+        chooser.options.cards["horizontal"].click()
+        chooser.options.side.setCurrentIndex(1)
+        chooser.options.mode.setCurrentIndex(1)
+        chooser.confirm.click()
+        QTest.qWait(60)
+        self.assertTrue(settings.get(CHOSEN))
+        editor = w._editor_vc
+        self.addCleanup(setattr, editor, "_dirty", False)
+        palette = editor.builder_dock()
+        self.assertEqual((palette.kind, palette.side), ("horizontal", "bottom"))
+        self.assertTrue(palette.wheel.installed)
+        editor._enter_place_mode("element")
+        before = editor.struct.to_xyz()
+        pos = palette.parameters.mapTo(editor.canvas.native, QPoint(3, 3))
+        QTest.mouseClick(editor.canvas.native, Qt.LeftButton, pos=pos)
+        self.assertEqual(before, editor.struct.to_xyz())
+
+        w._open_settings("interaction")
+        dlg = w._settings_dlg
+        self.assertIsNotNone(dlg.wheel_dialog)
+        options = dlg.toolbar_options
+        options.cards["vertical"].click()
+        options.side.setCurrentIndex(1)
+        options.mode.setCurrentIndex(0)
+        self.assertEqual(palette.kind, "horizontal")
+        dlg._apply_changes()
+        self.assertEqual((palette.kind, palette.side), ("vertical", "right"))
+        self.assertFalse(palette.wheel.installed)
+        self.assertEqual(editor._place_mode, "element")
+        options.cards["double"].click()
+        dlg.reject()
+        self.assertEqual(settings.get(LAYOUT_KEY)["layout"], "vertical")
+        w._exit_edit_mode()
+        w._sidebar._buttons["editor"].click()
+        self.assertIsNone(w._toolbar_chooser)
+        self.assertEqual(w._editor_vc.builder_dock().kind, "vertical")
+
+    def test_common_element_preferences_inline_and_from_settings(self):
+        from modules.structure_editor.element_bar import ElementPreferences
+        from display.editor_toolbar import CHOSEN, LAYOUT_KEY
+
+        settings.set(CHOSEN, True)
+        self.open_file("methane.xyz")
+        w = self.window
+        w._sidebar._buttons["editor"].click()
+        vc = w._editor_vc
+        self.addCleanup(setattr, vc, "_dirty", False)
+        vc._enter_place_mode("element")
+        palette = vc.builder_dock()
+        quick = palette.parameters.quick
+        before = vc.struct.to_xyz()
+        self.assertTrue(quick.isVisible())
+        w._open_settings("interaction")
+        settings_dlg = w._settings_dlg
+        opts = settings_dlg.toolbar_options
+
+        def edit_from(button, change=None, *, accept=True):
+            # Exercise the actual nested event loop and Qt signal connections.
+            opened = []
+
+            def edit_modal():
+                dialog = self.app.activeModalWidget()
+                if isinstance(dialog, ElementPreferences):
+                    try:
+                        if change:
+                            change(dialog)
+                        opened.append(True)
+                    finally:
+                        if accept and opened:
+                            dialog.accept()
+                        else:
+                            dialog.reject()
+
+            QTimer.singleShot(0, edit_modal)
+            button.click()
+            self.assertEqual(opened, [True])
+
+        def preset(dialog):
+            index = dialog.shape.findData("single_triple")
+            dialog.shape.setCurrentIndex(index)
+            dialog.shape.activated.emit(index)
+
+        edit_from(opts.elements, preset)
+        self.assertEqual(quick.buttons[0].shape, "tetrahedral")
+        settings_dlg._apply_changes()
+        self.assertEqual(quick.buttons[0].shape, "single_triple")
+        edit_from(quick.edit, lambda dlg: dlg.down.click(), accept=False)
+        self.assertEqual(quick.buttons[0].symbol, "C")
+        self.assertEqual(quick.buttons[0].shape, "single_triple")
+
+        edit_from(quick.edit, lambda dlg: dlg.down.click())
+        self.assertEqual(quick.buttons[0].symbol, "H")
+        settings_dlg._apply_changes()
+        self.assertEqual(settings.get(LAYOUT_KEY)["quick_elements"][0], ["H", None])
+        settings_dlg.reject()
+        quick.buttons[1].click()
+        self.assertEqual(vc._active_fragment, "single_triple")
+        self.assertEqual(before, vc.struct.to_xyz())
+
+    def test_toolbar_preselected_in_settings_skips_first_use(self):
+        w = self.window
+        self.open_file("methane.xyz")
+        w._open_settings("interaction")
+        dlg = w._settings_dlg
+        dlg.toolbar_options.cards["double"].click()
+        dlg._accept_changes()
+        w._sidebar._buttons["editor"].click()
+        self.assertIsNone(getattr(w, "_toolbar_chooser", None))
+        self.assertEqual(w._editor_vc.builder_dock().kind, "double")
+
+    def test_editor_overlay_and_projection_after_geometry_change(self):
+        w = self.window
+        self.open_file("water_raman.out")
+        buttons = w._sidebar._buttons
+        buttons["editor"].click()
+        editor = w._editor_vc
+        self.addCleanup(setattr, editor, "_dirty", False)
+        editor._enter_place_mode("element")
+        native = editor.canvas.native
+        palette = editor.builder_dock()
+        QTest.qWait(100)
+        before = editor.struct.to_xyz()
+        for point in (QPoint(3, 3), QPoint(5, palette.height() // 2)):
+            QTest.mouseClick(palette, Qt.LeftButton, Qt.NoModifier, point)
+            on_canvas = palette.mapTo(native, point)
+            QTest.mouseClick(native, Qt.LeftButton, Qt.NoModifier, on_canvas)
+            QTest.mouseDClick(native, Qt.LeftButton, Qt.NoModifier, on_canvas)
+            QTest.mouseRelease(native, Qt.LeftButton, Qt.NoModifier, on_canvas)
+        self.assertEqual(editor.struct.to_xyz(), before)
+        self.assertEqual(editor._place_mode, "element")
+        with patch.object(editor, "_place_element_at") as place:
+            QTest.mouseClick(native, Qt.LeftButton, Qt.NoModifier, native.rect().center())
+            place.assert_called_once()
+
+        buttons["symmetry"].click()
+        card = w._structure_panels["symmetry"]
+        panel = card.widget()
+        editor._enter_place_mode("element")
+        QTest.mouseClick(panel, Qt.LeftButton, Qt.NoModifier, QPoint(4, 4))
+        QTest.mouseClick(card, Qt.LeftButton, Qt.NoModifier, QPoint(2, 2))
+        self.assertEqual(editor.struct.to_xyz(), before)
+        from modules.structure_editor.model import Atom, Structure
+        distorted = Structure([Atom("O", 0, 0, 0), Atom("H", .76, .58, 0), Atom("H", -.88, .58, 0)])
+        editor._mutate("修改水分子", lambda: setattr(editor, "struct", distorted))
+        self.wait_point_group(panel, "Cs")
+        idx = panel.combo_target.findData("C2v")
+        self.assertGreaterEqual(idx, 0)
+        panel.combo_target.setCurrentIndex(idx)
+        before_distortion = editor.struct.to_xyz()
+        panel.btn_sym.click()
+        self.wait_point_group(panel, "C2v")
+        self.assertAlmostEqual(editor.struct.distance(0, 1), editor.struct.distance(0, 2))
+        self.assertFalse(panel.session.is_constraining())
+        panel.btn_constrain.click()
+        self.assertTrue(panel.session.is_constraining())
+        editor._active_element = "C"
+        editor._active_fragment = "tetrahedral"
+        editor._placement_fill = "hydrogens"
+        editor._place_element_at(hit_idx=1)
+        self.wait_point_group(panel, "C2v")
+        self.assertEqual(editor.struct.n_atoms, 9)
+        self.assertEqual(len(editor.struct.connected_atoms([0])), 9)
+        editor._undo()
+        self.wait_point_group(panel, "C2v")
+        editor._undo()
+        self.wait_point_group(panel, "Cs")
+        self.assertFalse(panel.session.is_constraining())
+        self.assertEqual(editor.struct.to_xyz(), before_distortion)
+
+    def test_octahedral_substitution_preserves_constraint_and_bonds(self):
+        from modules.structure_editor.model import Atom, Structure
+
+        w = self.window
+        self.open_file("methane.xyz")
+        buttons = w._sidebar._buttons
+        buttons["editor"].click()
+        editor = w._editor_vc
+        self.addCleanup(setattr, editor, "_dirty", False)
+        # 把中心原子放在末尾，覆盖一次移除多个氢后连接索引改变的情况。
+        octahedron = Structure([Atom("H", *p) for p in 1.7 * np.vstack([np.eye(3), -np.eye(3)])]
+                               + [Atom("Tc", 0., 0., 0.)])
+        editor._mutate("八面体", lambda: setattr(editor, "struct", octahedron))
+        buttons["symmetry"].click()
+        panel = w._structure_panels["symmetry"].widget()
+        self.wait_point_group(panel, "Oh")
+        session = panel.session
+        panel.combo_constrain.setCurrentIndex(panel.combo_constrain.findData("D4h"))
+        panel.btn_constrain.click()
+        self.assertTrue(session.is_constraining())
+        frame = session.frame
+        idx = next(orbit[0] for orbit in frame.orbits if len(orbit) == 2)
+        editor._active_element = "C"
+        editor._active_fragment = "tetrahedral"
+        editor._placement_fill = "hydrogens"
+        before = editor.struct.to_xyz()
+        depth = len(editor._history)
+        editor._place_element_at(hit_idx=idx)
+        self.assertEqual(editor.struct.to_xyz(), before)
+        self.assertEqual(len(editor._history), depth)
+        self.assertTrue(session.is_constraining())
+        editor._placement_fill = "bare"
+        editor._place_element_at(hit_idx=idx)
+        self.wait_point_group(panel, "D4h")
+        self.assertEqual(editor.struct.n_atoms, 7)
+        self.assertEqual([a.symbol for a in editor.struct.atoms].count("C"), 2)
+        self.assertEqual(len(editor.struct.neighbors(4)), 6)
+        np.testing.assert_allclose(frame.principal_axis, session.frame.principal_axis)
+        editor._undo()
+        self.wait_point_group(panel, "Oh")
+        self.assertEqual(editor.struct.to_xyz(), before)
+        editor._placement_fill = "hydrogens"
+        editor._place_element_at(hit_idx=idx)
+        self.assertEqual(len(editor._future), 1)
+        panel.combo_constrain.setCurrentIndex(panel.combo_constrain.findData("Ci"))
+        panel.btn_constrain.click()
+        editor._place_element_at(hit_idx=idx)
+        self.wait_point_group(panel, "Ci")
+        self.assertEqual(editor.struct.n_atoms, 13)
+        self.assertEqual(len(editor.struct.connected_atoms([0])), 13)
+        for i, atom in enumerate(editor.struct.atoms):
+            neighbors = editor.struct.neighbors(i)
+            self.assertEqual(len(neighbors), {"Tc": 6, "C": 4, "H": 1}[atom.symbol])
+        editor._atom_tool = "delete_atom"
+        editor._apply_atom_tool([5])
+        self.wait_point_group(panel, "D4h")
+        self.assertEqual(editor.struct.n_atoms, 5)
+        editor._undo()
+        self.wait_point_group(panel, "Ci")
+        self.assertEqual(editor.struct.n_atoms, 13)
+        editor._redo()
+        self.wait_point_group(panel, "D4h")
+        self.assertEqual(editor.struct.n_atoms, 5)
 
     def test_groups_share_canvas_across_modes_and_docks(self):
         w = self.window

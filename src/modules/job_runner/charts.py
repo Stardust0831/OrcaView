@@ -25,20 +25,20 @@ from core.i18n import tr
 from .parser import KCAL
 
 # 极简出版级单色墨阶色板（纯炭墨为主，仅以鼠尾草绿标示收敛 YES、学术正红标示未收敛 NO）
-COL_INK = "#1F2328"
-COL_INK_SOFT = "#52525B"
-COL_BLUE = "#1F2328"
-COL_GRAPHITE = "#1F2328"
-COL_INDIGO = "#27272A"
-COL_TEAL = "#1F2328"
-COL_SKY = "#27272A"
-COL_EMERALD = "#15803D"
-COL_TOL_OK = "#4B947E"
-COL_TOL_NO = "#C85A5A"
-COL_AMBER = "#C53030"
-COL_VIOLET = "#52525B"
-COL_ROSE = "#C53030"
-COL_SLATE = "#71717A"
+COL_INK = T.CHART_INK
+COL_INK_SOFT = T.TEXT_2
+COL_BLUE = T.CHART_INK
+COL_GRAPHITE = T.CHART_INK
+COL_INDIGO = T.TEXT
+COL_TEAL = T.CHART_INK
+COL_SKY = T.TEXT
+COL_EMERALD = T.SUCCESS_HOVER
+COL_TOL_OK = T.CHART_TOL_OK
+COL_TOL_NO = T.CHART_TOL_NO
+COL_AMBER = T.DANGER_TEXT
+COL_VIOLET = T.TEXT_2
+COL_ROSE = T.DANGER_TEXT
+COL_SLATE = T.TEXT_MUTED
 _SUP = str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
 
 
@@ -46,7 +46,7 @@ def _log_sup(k: int) -> str:
     return "10" + str(k).translate(_SUP)
 
 
-def make_nav_icon(name: str, color: str = "#6B7280", size: int = 15) -> QIcon:
+def make_nav_icon(name: str, color: str = T.TEXT_MUTED, size: int = 15) -> QIcon:
     """绘制 2× 高 DPI 极细线性矢量图标（24×24 逻辑坐标系，空心极简工艺）。"""
     dpr = 2
     pm = QPixmap(size * dpr, size * dpr)
@@ -287,7 +287,7 @@ class _CanvasChart(QWidget):
 
         self._xlabel = ""
         self._ylabel = ""
-        self._empty_msg = "等待计算数据…"
+        self._empty_msg = tr("等待计算数据…")
         self._series: list[_LineSeries] = []
         self._bars: list[_BarItem] = []
         self._bar_width: float = 0.56
@@ -528,14 +528,14 @@ class _CanvasChart(QWidget):
     def paintEvent(self, _ev) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.fillRect(self.rect(), QColor("#FFFFFF"))
+        p.fillRect(self.rect(), QColor(T.SURFACE))
 
         r = self._plot_rect()
         if not self._has_data():
-            p.setPen(QPen(QColor("#E6ECF4"), 1.0))
-            p.setBrush(QColor("#F9FBFD"))
+            p.setPen(QPen(QColor(T.LINE), 1.0))
+            p.setBrush(QColor(T.SURFACE_ALT))
             p.drawRoundedRect(r, 5, 5)
-            p.setPen(QColor("#94A3B8"))
+            p.setPen(QColor(T.TEXT_3))
             p.setFont(_font(8.2))
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, self._empty_msg)
             p.end()
@@ -551,7 +551,7 @@ class _CanvasChart(QWidget):
         p.setClipRect(r)
 
         # 微浅蓝白科学画腔
-        p.fillRect(r, QColor("#FFFFFF"))
+        p.fillRect(r, QColor(T.SURFACE))
 
         # 极轻辅助网格（对数模式叠加 2/3/5/7 次级网格，与主界面优化曲线一致）
         if self._opt_box_style and self._y_mode == "log_sci":
@@ -564,7 +564,7 @@ class _CanvasChart(QWidget):
                         if self._ymin <= yv <= self._ymax:
                             sy_sub = self._to_screen(self._xmin, yv, r).y()
                             p.drawLine(QPointF(r.left(), sy_sub), QPointF(r.right(), sy_sub))
-        p.setPen(QPen(QColor("#F0F1F4"), 1.0, Qt.PenStyle.SolidLine))
+        p.setPen(QPen(QColor(T.BORDER_SUBTLE), 1.0, Qt.PenStyle.SolidLine))
         for yt in y_ticks:
             sy = self._to_screen(self._xmin, yt, r).y()
             p.drawLine(QPointF(r.left(), sy), QPointF(r.right(), sy))
@@ -619,7 +619,7 @@ class _CanvasChart(QWidget):
                 pill_r = max(candidates, key=_clearance)
                 placed_pills.append(pill_r)
                 p.setPen(QPen(_rgba(col, 62), 0.85))
-                p.setBrush(_rgba("#FFFFFF", 238))
+                p.setBrush(_rgba(T.SURFACE, 238))
                 p.drawRoundedRect(pill_r, 3.5, 3.5)
                 p.setPen(QColor(col))
                 p.drawText(pill_r, Qt.AlignmentFlag.AlignCenter, lbl)
@@ -637,7 +637,7 @@ class _CanvasChart(QWidget):
                 px = min(r.right() - tw - 4.0, sx + 4.0)
                 pill_r = QRectF(px, r.top() + 4.0, tw, th)
                 p.setPen(QPen(_rgba(col, 60), 0.85))
-                p.setBrush(_rgba("#FAFAFA", 240))
+                p.setBrush(_rgba(T.SURFACE_ALT, 240))
                 p.drawRoundedRect(pill_r, 3.5, 3.5)
                 p.setPen(QColor(col))
                 p.drawText(pill_r, Qt.AlignmentFlag.AlignCenter, lbl)
@@ -647,7 +647,7 @@ class _CanvasChart(QWidget):
         if callout is not None:
             sx_sel = self._to_screen(callout[0], self._ymin, r).x()
             if r.left() <= sx_sel <= r.right():
-                p.setPen(QPen(QColor("#A1A1AA"), 1.05, Qt.PenStyle.DashLine))
+                p.setPen(QPen(QColor(T.TEXT_3), 1.05, Qt.PenStyle.DashLine))
                 p.drawLine(QPointF(sx_sel, r.top()), QPointF(sx_sel, r.bottom()))
 
         # 柱状图（高级炭墨阶渐变）
@@ -707,18 +707,18 @@ class _CanvasChart(QWidget):
                     idx = indices[i]
                     pcol = s.point_colors[idx] if (s.point_colors and idx < len(s.point_colors)) else s.color
                     if s.point_colors is not None:
-                        p.setPen(QPen(QColor("#FFFFFF"), 1.15))
+                        p.setPen(QPen(QColor(T.SURFACE), 1.15))
                         p.setBrush(QColor(pcol))
                     else:
                         p.setPen(QPen(QColor(pcol), 1.45))
-                        p.setBrush(QColor("#FFFFFF"))
+                        p.setBrush(QColor(T.SURFACE))
                     p.drawEllipse(pt, rad, rad)
 
         # 全局最低点炭黑实心标记
         if self._highlight_pt is not None:
             hx, hy, hcol = self._highlight_pt
             hpt = self._to_screen(hx, hy, r)
-            p.setPen(QPen(QColor("#FFFFFF"), 1.3))
+            p.setPen(QPen(QColor(T.SURFACE), 1.3))
             p.setBrush(QColor(hcol))
             p.drawEllipse(hpt, 3.2, 3.2)
 
@@ -726,7 +726,7 @@ class _CanvasChart(QWidget):
         if self._hover_x is not None and (callout is None or abs(self._hover_x - callout[0]) > 1e-4):
             sx = self._to_screen(self._hover_x, self._ymin, r).x()
             if r.left() <= sx <= r.right():
-                p.setPen(QPen(QColor("#D4D4D8"), 1.0, Qt.PenStyle.DashLine))
+                p.setPen(QPen(QColor(T.LINE_STRONG), 1.0, Qt.PenStyle.DashLine))
                 p.drawLine(QPointF(sx, r.top()), QPointF(sx, r.bottom()))
                 for s in self._series:
                     if not s.xs:
@@ -747,7 +747,7 @@ class _CanvasChart(QWidget):
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(_rgba(ccol, 36))
                 p.drawEllipse(spt, 7.2, 7.2)
-                p.setPen(QPen(QColor("#FFFFFF"), 1.6))
+                p.setPen(QPen(QColor(T.SURFACE), 1.6))
                 p.setBrush(QColor(ccol))
                 p.drawEllipse(spt, 3.8, 3.8)
 
@@ -767,10 +767,10 @@ class _CanvasChart(QWidget):
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(QColor(24, 24, 27, 232))
                 p.drawRoundedRect(br, 4.5, 4.5)
-                dot_in = QColor("#E4E4E7") if ccol == COL_INK else QColor(ccol)
+                dot_in = QColor(T.LINE) if ccol == COL_INK else QColor(ccol)
                 p.setBrush(dot_in)
                 p.drawEllipse(QPointF(br.left() + 7.5, br.center().y()), 2.4, 2.4)
-                p.setPen(QColor("#FAFAFA"))
+                p.setPen(QColor(T.SURFACE_ALT))
                 p.drawText(
                     QRectF(br.left() + 12.5, br.top(), br.width() - 15.0, br.height()),
                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
@@ -823,7 +823,7 @@ class _CanvasChart(QWidget):
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRect(r)
         else:
-            p.setPen(QPen(QColor("#E5E7EB"), 1.0))
+            p.setPen(QPen(QColor(T.LINE), 1.0))
             p.drawLine(QPointF(r.left(), r.bottom()), QPointF(r.right(), r.bottom()))
             p.drawLine(QPointF(r.left(), r.top()), QPointF(r.left(), r.bottom()))
             if self._has_y2():
@@ -836,9 +836,9 @@ class _CanvasChart(QWidget):
             if not txt:
                 continue
             sy = self._to_screen(self._xmin, yt, r).y()
-            p.setPen(QPen(QColor("#94A3B8"), 1.0))
+            p.setPen(QPen(QColor(T.TEXT_3), 1.0))
             p.drawLine(QPointF(r.left() - 3.5, sy), QPointF(r.left(), sy))
-            p.setPen(QColor("#64748B"))
+            p.setPen(QColor(T.TEXT_MUTED))
             p.drawText(
                 QRectF(2, sy - 7, r.left() - 8, 14),
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
@@ -864,9 +864,9 @@ class _CanvasChart(QWidget):
             if not txt:
                 continue
             sx = self._to_screen(xt, self._ymin, r).x()
-            p.setPen(QPen(QColor("#94A3B8"), 1.0))
+            p.setPen(QPen(QColor(T.TEXT_3), 1.0))
             p.drawLine(QPointF(sx, r.bottom()), QPointF(sx, r.bottom() + 3.5))
-            p.setPen(QColor("#64748B"))
+            p.setPen(QColor(T.TEXT_MUTED))
             p.drawText(
                 QRectF(sx - 28, r.bottom() + 4, 56, 14),
                 Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
@@ -883,14 +883,14 @@ class _CanvasChart(QWidget):
                 box_w = max_w + 22.0
                 box_h = len(vis) * row_h + 6.0
                 lr = QRectF(r.right() - box_w - 5, r.top() + 5, box_w, box_h)
-                p.setPen(QPen(QColor("#DCE3EE"), 1.0))
-                p.setBrush(_rgba("#FFFFFF", 236))
+                p.setPen(QPen(QColor(T.LINE_STRONG), 1.0))
+                p.setBrush(_rgba(T.SURFACE, 236))
                 p.drawRoundedRect(lr, 5, 5)
                 for idx, s in enumerate(vis):
                     cy = lr.top() + 3 + idx * row_h + row_h / 2.0
                     p.setPen(QPen(QColor(s.color), 2.0, Qt.PenStyle.DashLine if s.dashed else Qt.PenStyle.SolidLine))
                     p.drawLine(QPointF(lr.left() + 5, cy), QPointF(lr.left() + 14, cy))
-                    p.setPen(QColor("#334155"))
+                    p.setPen(QColor(T.TEXT_2))
                     p.drawText(
                         QRectF(lr.left() + 18, cy - row_h / 2.0, max_w + 4, row_h),
                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
@@ -1007,7 +1007,7 @@ class EnergyPlot(_CanvasChart):
         self._x_integer = True
         self._selectable = True
         self._opt_box_style = True
-        self._empty_msg = "等待能量数据…"
+        self._empty_msg = tr("等待能量数据…")
         self._log_floor = 1e-6
 
     def set_unit(self, unit: str) -> None:
@@ -1053,7 +1053,7 @@ class EnergyPlot(_CanvasChart):
             pcols = [T.ACCENT for _ in xs]
             self._series = [
                 _LineSeries(
-                    "能量", xs, ys, T.ACCENT,
+                    tr("能量"), xs, ys, T.ACCENT,
                     width=1.65, fill=False, markers=True, point_colors=pcols,
                 )
             ]
@@ -1067,7 +1067,7 @@ class EnergyPlot(_CanvasChart):
         else:
             self._series = [
                 _LineSeries(
-                    "能量", xs, ys, T.ACCENT,
+                    tr("能量"), xs, ys, T.ACCENT,
                     width=1.65, fill=False, markers=True, point_colors=[T.ACCENT for _ in xs],
                 )
             ]
@@ -1116,8 +1116,9 @@ class EnergyPlot(_CanvasChart):
         cyc = self._cycles[best_i]
         self._hover_x = float(cyc)
         e = self.energies[best_i]
-        de_s = f" · 较上步 {(e - self.energies[best_i - 1]) * KCAL:+.3f} kcal/mol" if best_i > 0 else ""
-        self.hoverReadout.emit(f"Cycle {cyc} · E = {e:.8f} Eh{de_s}（点击锁定此步）")
+        de_s = (tr(" · 较上步 {de:+.3f} kcal/mol", de=(e - self.energies[best_i - 1]) * KCAL)
+                if best_i > 0 else "")
+        self.hoverReadout.emit(f"Cycle {cyc} · E = {e:.8f} Eh{de_s}" + tr("（点击锁定此步）"))
 
 
 class OptMetricPlot(_CanvasChart):
@@ -1132,7 +1133,7 @@ class OptMetricPlot(_CanvasChart):
         self._x_integer = True
         self._selectable = True
         self._opt_box_style = True
-        self._empty_msg = f"等待 {display_name}…"
+        self._empty_msg = tr("等待 {name}…", name=display_name)
         self._pts: list[tuple[int, float, float, bool]] = []
         self._ratio_floor = 1e-4
 
@@ -1226,7 +1227,8 @@ class OptMetricPlot(_CanvasChart):
         cyc, val, tol, ok = best
         tag = "YES" if ok else "NO"
         self.hoverReadout.emit(
-            f"Cycle {cyc} · {self.display_name} = {val:.3e}（阈值 {tol:.2e} · {tag} · 点击锁定此步）"
+            f"Cycle {cyc} · {self.display_name} = {val:.3e}"
+            + tr("（阈值 {tol:.2e} · {tag} · 点击锁定此步）", tol=tol, tag=tag)
         )
 
 
@@ -1243,7 +1245,7 @@ class ScfSinglePlot(_CanvasChart):
         self._x_integer = True
         self._y_mode = "log_sci"
         self._show_legend = kind in ("density", "residual")
-        self._empty_msg = "等待 SCF 迭代…"
+        self._empty_msg = tr("等待 SCF 迭代…")
 
     def update_scf(self, rows: list[dict], tols: dict[str, float] | None = None) -> None:
         self._rows = list(rows or [])
@@ -1397,7 +1399,7 @@ class ResourceLinePlot(_CanvasChart):
         self._s3: list[float] = []
         self._s4: list[float] = []
         self._budget_mb: float | None = None
-        self._empty_msg = "正在采集…"
+        self._empty_msg = tr("正在采集…")
 
     def reset_series(self) -> None:
         self._t.clear()
@@ -1459,7 +1461,7 @@ class ResourceLinePlot(_CanvasChart):
             self._show_legend = True
             self._y_fixed = (0.0, 102.0)
             self._series = [
-                _LineSeries("整机 CPU %", self._t, self._s1, COL_SLATE, width=1.6, dashed=True, markers=False),
+                _LineSeries(tr("整机 CPU %"), self._t, self._s1, COL_SLATE, width=1.6, dashed=True, markers=False),
                 _LineSeries("ORCA CPU %", self._t, self._s2, COL_INK, width=1.9, fill=True, markers=False),
             ]
         elif self._kind == "mem":
@@ -1488,7 +1490,7 @@ class ResourceLinePlot(_CanvasChart):
         else:
             self._show_legend = False
             self._series = [
-                _LineSeries("暂存 MB", self._t, self._s1, COL_INK, width=1.9, fill=True, markers=False)
+                _LineSeries(tr("暂存 MB"), self._t, self._s1, COL_INK, width=1.9, fill=True, markers=False)
             ]
             ymax = max(self._s1 or [1.0]) * 1.25 + 1.0
             self._y_fixed = (0.0, ymax)
@@ -1503,11 +1505,13 @@ class ResourceLinePlot(_CanvasChart):
         self._hover_x = self._t[idx]
         if self._kind == "cpu":
             self.hoverReadout.emit(
-                f"t = {self._t[idx]:.0f}s · 整机 CPU {self._s1[idx]:.0f}% · ORCA CPU {self._s2[idx]:.0f}%"
+                tr("t = {t:.0f}s · 整机 CPU {v:.0f}% · ORCA CPU {o:.0f}%",
+                   t=self._t[idx], v=self._s1[idx], o=self._s2[idx])
             )
         elif self._kind == "mem":
             self.hoverReadout.emit(
-                f"t = {self._t[idx]:.0f}s · 整机内存 {self._s1[idx]:.0f}% · ORCA 独占 {self._s2[idx]:.1f} MB"
+                tr("t = {t:.0f}s · 整机内存 {v:.0f}% · ORCA 独占 {o:.1f} MB",
+                   t=self._t[idx], v=self._s1[idx], o=self._s2[idx])
             )
         elif self._kind == "disk_io":
             rt = f"{self._s3[idx] / 1024.0:.2f} GB" if self._s3[idx] >= 1024.0 else f"{self._s3[idx]:.1f} MB"
@@ -1518,7 +1522,8 @@ class ResourceLinePlot(_CanvasChart):
                 )
             )
         else:
-            self.hoverReadout.emit(f"t = {self._t[idx]:.0f}s · 作业暂存 {self._s1[idx]:.1f} MB")
+            self.hoverReadout.emit(tr("t = {t:.0f}s · 作业暂存 {v:.1f} MB",
+                   t=self._t[idx], v=self._s1[idx]))
 
 
 class MemoryModulePlot(_CanvasChart):
@@ -1527,7 +1532,7 @@ class MemoryModulePlot(_CanvasChart):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._items: list[dict] = []
-        self._empty_msg = "暂无模块内存报告"
+        self._empty_msg = tr("暂无模块内存报告")
 
     def update_memory(self, memory: list[dict], maxcore_mb: float | None = None) -> None:
         agg: dict[str, float] = {}
@@ -1571,7 +1576,7 @@ class MemoryModulePlot(_CanvasChart):
         idx = max(0, min(len(self._items) - 1, int(round(x))))
         it = self._items[idx]
         self._hover_x = float(idx)
-        self.hoverReadout.emit(f"模块 {it['module']} · 峰值内存 {it['mb']:.1f} MB")
+        self.hoverReadout.emit(tr("模块 {module} · 峰值内存 {mb:.1f} MB", module=it["module"], mb=it["mb"]))
 
 
 # ---------------------------------------------------------------- 多任务通用 Swiss-Lab 图表

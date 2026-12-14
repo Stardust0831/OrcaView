@@ -1,9 +1,13 @@
 """Shared latest-request controller for both orbital views."""
 from __future__ import annotations
 
+from core.cancellation import cancellation_scope
+
 import numpy as np
 
+from core import settings
 from core.i18n import tr
+from .preview_grid import adapt_preview
 from core.tasks import run_in_background
 from .basis import MOEvaluator, make_grid
 from .cache import frontier_prefetch_targets
@@ -220,9 +224,11 @@ class OrbitalRenderQueue:
         grid_snap = self.grid
         iso_snap = self._iso
         eval_snap = self.evaluator
-        run_in_background(
-            lambda: _prefetch_frontier_worker(self, gen, targets, grid_snap, iso_snap, eval_snap)
-        )
+        def prefetch():
+            with cancellation_scope(lambda: self._closed or gen != self._prefetch_gen):
+                _prefetch_frontier_worker(self, gen, targets, grid_snap, iso_snap, eval_snap)
+
+        run_in_background(prefetch)
 
     def _invalidate_render(self, *, preview=False):
         if not preview:
@@ -283,6 +289,8 @@ class OrbitalRenderQueue:
         ram = self._get_ram_cache(idx, touch=True)
 
         epoch = self._preview_epoch
+        adaptive = (grid.size >= 1_200_000 and not preview and ram is None
+                    and settings.get("adaptive_preview", False) is True)
 
         def current():
             same_request = seq == self._eval_seq and iso == self._iso
@@ -310,6 +318,8 @@ class OrbitalRenderQueue:
                 if grid.size >= 1_200_000 and not preview:
                     coarse = make_grid(molecule.coords, padding=3.0,
                                        step=max(0.26, grid.step * 2.2), max_points=1_200_000)
+                    if adaptive:
+                        coarse = adapt_preview(coarse, molecule.coords)
                     cv = evaluator.values_on_grid(idx, coarse)
                     if not current():
                         return None
@@ -360,4 +370,8 @@ class OrbitalRenderQueue:
                 self.lbl_status.hide()
             self._end_progress()
 
-        run_in_background(work, on_done=done)
+        def render():
+            with cancellation_scope(lambda: not current()):
+                return work()
+
+        run_in_background(render, on_done=done)

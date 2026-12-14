@@ -11,10 +11,13 @@
 """
 from __future__ import annotations
 
+from core.cancellation import checkpoint, capture_checkpoint
+
 import math
 
 import numpy as np
 
+from .preview_grid import PreviewGrid
 from vendor.orcaview.grid import GRID_QUALITY, Grid, make_grid
 from modules.orbital_viewer.molden import (BOHR_TO_ANG, Molden, MoldenError,
                                            Shell)
@@ -220,6 +223,8 @@ class MOEvaluator:
         step_b = grid.step / BOHR_TO_ANG
         nx, ny, nz = grid.shape
         tasks = []
+        knots = ([grid.axis(i) / BOHR_TO_ANG for i in range(3)]
+                 if isinstance(grid, PreviewGrid) else None)
 
         for shell, comps, bf0, inv_k in self._entries:
             n_comp = len(comps)
@@ -251,12 +256,18 @@ class MOEvaluator:
                     continue
                 if rcut > max_rcut:
                     max_rcut = rcut
-                py0 = max(0, int(math.floor((center[1] - rcut - origin_f[1]) / step_b)))
-                py1 = min(ny, int(math.ceil((center[1] + rcut - origin_f[1]) / step_b)) + 1)
-                pz0 = max(0, int(math.floor((center[2] - rcut - origin_f[2]) / step_b)))
-                pz1 = min(nz, int(math.ceil((center[2] + rcut - origin_f[2]) / step_b)) + 1)
-                px0 = max(0, int(math.floor((center[0] - rcut - origin_f[0]) / step_b)))
-                px1 = min(nx, int(math.ceil((center[0] + rcut - origin_f[0]) / step_b)) + 1)
+                if knots is not None:
+                    (px0, px1), (py0, py1), (pz0, pz1) = [
+                        (max(0, int(axis.searchsorted(x - rcut)) - 1),
+                         min(len(axis), int(axis.searchsorted(x + rcut)) + 1))
+                        for axis, x in zip(knots, center)]
+                else:
+                    py0 = max(0, int(math.floor((center[1] - rcut - origin_f[1]) / step_b)))
+                    py1 = min(ny, int(math.ceil((center[1] + rcut - origin_f[1]) / step_b)) + 1)
+                    pz0 = max(0, int(math.floor((center[2] - rcut - origin_f[2]) / step_b)))
+                    pz1 = min(nz, int(math.ceil((center[2] + rcut - origin_f[2]) / step_b)) + 1)
+                    px0 = max(0, int(math.floor((center[0] - rcut - origin_f[0]) / step_b)))
+                    px1 = min(nx, int(math.ceil((center[0] + rcut - origin_f[0]) / step_b)) + 1)
                 if px0 < px1 and py0 < py1 and pz0 < pz1:
                     prims.append((np.float32(a_f), np.float32(c_l), px0, px1, py0, py1, pz0, pz1))
 
@@ -303,6 +314,13 @@ class MOEvaluator:
                 progress(100, "轨道求值完成")
             return np.zeros(grid.shape, dtype=np.float32)
 
+        from .gpu import evaluate
+        device_grid = evaluate(axes_f64, shell_tasks, grid.shape, 1)
+        if device_grid is not None:
+            if progress:
+                progress(100, "分子轨道格点计算完成")
+            return device_grid[0]
+
         # 优先走原生 C++20 可分离 GTO 网格求值引擎（提速 10–25×，支持大分子秒级切换）
         try:
             from vendor.orcaview.iso_native import eval_mo_grid_native
@@ -310,6 +328,7 @@ class MOEvaluator:
                 axes_f64, shell_tasks, grid.shape,
                 n_threads=int(n_threads or 0),
             )
+            checkpoint()
             if native_vals is not None:
                 if progress:
                     progress(100, "分子轨道格点计算完成")
@@ -317,12 +336,16 @@ class MOEvaluator:
         except Exception:  # noqa: BLE001
             pass
 
+        checkpoint()
         values = np.zeros(grid.shape, dtype=np.float32)
+
+        check = capture_checkpoint()
 
         def _eval_slab(slab: tuple[int, int]) -> None:
             sx0, sx1 = slab
             out_view = values[sx0:sx1]
             for l_val, center, gx0, gx1, gy0, gy1, gz0, gz1, prims, active_comps in shell_tasks:
+                check()
                 if gx1 <= sx0 or gx0 >= sx1:
                     continue
                 ix0 = max(sx0, gx0)
@@ -421,6 +444,11 @@ class MOEvaluator:
         if not shell_tasks:
             return {idx: np.zeros(grid.shape, dtype=np.float32) for idx in idxs}
 
+        from .gpu import evaluate
+        device_grid = evaluate(axes_f64, shell_tasks, grid.shape, n_mo)
+        if device_grid is not None:
+            return {idx: device_grid[m] for m, idx in enumerate(idxs)}
+
         # 优先走原生 C++20 单遍多轨道 GTO 引擎（每个 16×16 瓦片仅计算 1 次高斯径向收缩并同时累加 n_mo 条轨道）
         try:
             from vendor.orcaview.iso_native import eval_mo_grid_batch_native, available as _iso_native_ok
@@ -435,12 +463,16 @@ class MOEvaluator:
         except Exception:  # noqa: BLE001
             pass
 
+        checkpoint()
         out_batch = np.zeros((n_mo, nx, ny, nz), dtype=np.float32)
+
+        check = capture_checkpoint()
 
         def _eval_slab_batch(slab: tuple[int, int]) -> None:
             sx0, sx1 = slab
             out_view = out_batch[:, sx0:sx1, :, :]
             for l_val, center, gx0, gx1, gy0, gy1, gz0, gz1, prims, active_comps in shell_tasks:
+                check()
                 if gx1 <= sx0 or gx0 >= sx1:
                     continue
                 ix0 = max(sx0, gx0)
@@ -526,6 +558,7 @@ class MOEvaluator:
             active.append((shell.l, self._coords[shell.atom], prims, comp_list))
 
         for s0 in range(0, n_pts, tile):
+            checkpoint()
             s1 = min(n_pts, s0 + tile)
             p_tile = pts[s0:s1]
             acc = np.zeros(s1 - s0, dtype=np.float64)
@@ -606,6 +639,7 @@ class MOEvaluator:
             pass
 
         for s0 in range(0, n_pts, tile):
+            checkpoint()
             s1 = min(n_pts, s0 + tile)
             p_tile = pts[s0:s1]
             m_tile = s1 - s0
@@ -687,6 +721,8 @@ class MOEvaluator:
 
     def grid_integral(self, orbital_index: int, grid: Grid) -> float:
         """原子单位下的网格积分 ∫|ψ|²dV（float64 累加，粗检基组归一化）。"""
+        if isinstance(grid, PreviewGrid):
+            raise ValueError("Preview grids cannot be used for integration")
         vals = self.values_on_grid(orbital_index, grid)
         step_b = grid.step / BOHR_TO_ANG
         v64 = vals.astype(np.float64, copy=False)

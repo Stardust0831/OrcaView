@@ -615,6 +615,8 @@ def _parse_single_job_section(
 
     scf_body, work = _extract_block(work, "scf")
     if scf_body.strip():
+        from .keyword_parameters import read_parameters
+        read_parameters(scf_body, cfg, extra_kws)
         m_smi = re.search(r"\bMaxIter\s+(\d+)", scf_body, re.I)
         if m_smi:
             cfg["scf_maxiter"] = int(m_smi.group(1))

@@ -35,7 +35,7 @@ class UiKitTests(unittest.TestCase):
         self.assertIn("<span", out)
 
     def test_panel_header_and_close_signal(self):
-        hdr = ui.PanelHeader("建模", "3 原子 · C2v")
+        hdr = ui.PanelHeader("分子编辑", "3 原子 · C2v")
         closed = []
         hdr.close_requested.connect(lambda: closed.append(True))
         hdr.add_action(ui.IconButton(ui.draw_line_icon("more"), "更多"))

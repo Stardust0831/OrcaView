@@ -1,12 +1,5 @@
 # -*- coding: utf-8 -*-
-"""modules.structure_editor.builder —— GaussView 风格左侧中部悬浮纯图标建模盘。
-
-设计原则：
-- 极简紧凑（146 px 宽），悬浮于三维画布左侧垂直居中，不挤压视口，支持按住顶栏自由拖动；
-- 顶部保留 GaussView 经典 2D 活跃元素片段预览 + 环/片段库入口；
-- 下方 3×4 纯矢量图标网格，零按钮下文字、零底部说明条、单行简洁 Tooltip；
-- 测量/编辑卡片（MeasurePanel）紧贴工具盘右侧按需浮出并随拖动联动。
-"""
+"""Molecule editor palettes and placement controls shared across all layouts."""
 from __future__ import annotations
 
 from functools import lru_cache
@@ -14,14 +7,15 @@ from functools import lru_cache
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QToolButton,
-    QVBoxLayout, QWidget,
+    QAbstractButton, QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QToolButton,
+    QPushButton, QWidget,
 )
 
-from core import ui_tokens as T
+from core import settings, ui_tokens as T
+from display.editor_toolbar import LAYOUT_KEY, POSITIONS, preferences, saved_positions
+from core.i18n import tr
 from display.ui_kit import IconButton, draw_line_icon, make_font
 
-from .viewer import _chemistry
 
 
 def _fragment_template(ref: str):
@@ -168,7 +162,7 @@ class _SplitPreviewCard(QAbstractButton):
             p.setBrush(QColor(T.ACCENT_SOFT))
         elif self._hovered:
             p.setPen(QPen(QColor(T.LINE_STRONG), 1.0))
-            p.setBrush(QColor("#F1F5F9"))
+            p.setBrush(QColor(T.SURFACE_ALT))
         else:
             p.setPen(QPen(QColor(T.LINE), 1.0))
             p.setBrush(QColor(T.SURFACE_SUNKEN))
@@ -183,9 +177,9 @@ class _SplitPreviewCard(QAbstractButton):
         chip = ch.adjusted(1.0, 1.0, -1.5, -1.5)
         p.setPen(Qt.PenStyle.NoPen)
         if self._hover_chevron:
-            p.setBrush(QColor("#C7D7FE" if self._active else "#CBD5E1"))
+            p.setBrush(QColor(T.ACCENT_RING if self._active else T.LINE_STRONG))
         else:
-            p.setBrush(QColor("#DCE7FE" if self._active else "#E2E8F0"))
+            p.setBrush(QColor(T.ACCENT_BORDER if self._active else T.LINE))
         p.drawRoundedRect(chip, 4.0, 4.0)
 
         cx = chip.center().x()
@@ -205,7 +199,7 @@ _FragmentPreviewBtn = _SplitPreviewCard
 
 
 class _ToolIconBtn(QToolButton):
-    """38×38 圆角纯图标建模按钮（无文字标签，清晰悬停与激活态）。"""
+    """38×38 圆角纯图标分子编辑按钮（无文字标签，清晰悬停与激活态）。"""
 
     def __init__(
         self,
@@ -231,7 +225,7 @@ class _ToolIconBtn(QToolButton):
             f"  border-radius: {T.RADIUS_TILE}px; padding: 0px;"
             f"}}"
             f"QToolButton#builderIconBtn:hover:enabled {{"
-            f"  background: #F1F5F9; border-color: {T.LINE_STRONG};"
+            f"  background: {T.SURFACE_ALT}; border-color: {T.LINE_STRONG};"
             f"}}"
             f"QToolButton#builderIconBtn:pressed:enabled {{"
             f"  background: {T.ACCENT_SOFT}; border-color: {T.ACCENT_RING};"
@@ -245,147 +239,421 @@ class _ToolIconBtn(QToolButton):
         )
 
 
-class BuilderPalette(QFrame):
-    """左侧中部悬浮可拖动建模工具盘（不挤压 3D 画布，兼容 builder_dock 常用接口）。"""
+class _Grip(QWidget):
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(T.TEXT_3))
+        center = QPointF(11 if self.width() > 45 else self.width() / 2, self.height() / 2)
+        for x in (-2.5, 2.5):
+            for y in (-5, 0, 5):
+                p.drawEllipse(center + QPointF(x, y), 1.4, 1.4)
+        if self.width() > 45:
+            p.setPen(QColor(T.TEXT_2))
+            p.setFont(make_font(8.5, 600))
+            p.drawText(self.rect().adjusted(22, 0, -1, 0), Qt.AlignVCenter,
+                       p.fontMetrics().elidedText(tr("分子编辑"), Qt.ElideRight, self.width() - 23))
+        p.end()
 
+
+def position_parameter(widget, anchor):
+    parent = widget.parentWidget()
+    if parent is None or anchor.parentWidget() is not parent:
+        return
+    widget.adjustSize()
+    gap = 8
+    cx, cy = anchor.geometry().center().x(), anchor.geometry().center().y()
+    if anchor.kind == "horizontal":
+        x = cx - widget.width() // 2
+        y = anchor.y() + anchor.height() + gap if cy <= parent.height() / 2 else anchor.y() - widget.height() - gap
+    else:
+        x = anchor.x() + anchor.width() + gap if cx <= parent.width() / 2 else anchor.x() - widget.width() - gap
+        y = anchor.y()
+    widget.move(max(0, min(x, parent.width() - widget.width())),
+                max(0, min(y, parent.height() - widget.height())))
+    widget.raise_()
+
+
+class _Parameters(QFrame):
+    def __init__(self, owner, parent):
+        super().__init__(parent)
+        self.owner = owner
+        self.setObjectName("editorParameters")
+        self.setAttribute(Qt.WA_NoMousePropagation)
+        self.setStyleSheet(f"QFrame#editorParameters {{background:{T.SURFACE}; border:1px solid {T.LINE}; border-radius:9px;}}")
+        from .element_bar import ElementBar
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(6, 5, 6, 5)
+        self.grid.setSpacing(6)
+        self.quick = ElementBar(owner, self)
+        self.quick.editRequested.connect(owner._builder.edit_elements)
+        self.grid.addWidget(self.quick, 0, 0)
+        self.controls = QWidget(self)
+        row = QHBoxLayout(self.controls)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(5)
+        self.grid.addWidget(self.controls, 0, 1)
+        self._wrap = False
+        self.pick = QPushButton(self)
+        self.pick.clicked.connect(self._pick)
+        row.addWidget(self.pick)
+        self.fill = QComboBox(self)
+        for key, label in (("hydrogens", tr("补氢")), ("guides", tr("空键")), ("bare", tr("留空"))):
+            self.fill.addItem(label, key)
+        self.fill.activated.connect(self._fill)
+        row.addWidget(self.fill)
+        close = IconButton(draw_line_icon("close", 13), tr("退出放置"), self, size=22)
+        close.clicked.connect(owner._cancel_place_mode)
+        row.addWidget(close)
+
+    def _pick(self):
+        if self.owner._place_mode == "ring":
+            self.owner._open_ring_library()
+        else:
+            self.owner._builder_choose_element_and_place()
+
+    def _fill(self):
+        self.owner._placement_fill = self.fill.currentData()
+        self.owner._refresh_builder()
+
+    def refresh(self, palette):
+        from .chemistry import ELEMENT_FRAGMENTS
+
+        vc = self.owner
+        element = vc._place_mode == "element"
+        if element:
+            label = f"{vc._active_element} · {ELEMENT_FRAGMENTS[vc._active_fragment].label}"
+            self.fill.setCurrentIndex(self.fill.findData(vc._placement_fill))
+        else:
+            label = vc._active_ring + vc._ring_site_caption()
+        host_width = self.parentWidget().width()
+        if palette.kind != "horizontal":
+            host_width = max(palette.x(), host_width - palette.geometry().right())
+        available = max(200, host_width - 34)
+        self.quick.setVisible(element)
+        if element:
+            self.quick.refresh(palette.config.get("quick_elements"), available)
+        self.fill.setVisible(element)
+        self.pick.setToolTip(label)
+        fm = self.pick.fontMetrics()
+        text = fm.elidedText(label, Qt.ElideRight, max(36, min(175, available - 165))) + " ▾"
+        self.pick.setText(text)
+        self.pick.setFixedWidth(fm.horizontalAdvance(text) + 28)
+        self.controls.layout().activate()
+        wrap = element and self.quick.sizeHint().width() + self.controls.sizeHint().width() + 6 > available
+        if wrap != self._wrap:
+            self._wrap = wrap
+            self.grid.addWidget(self.controls, int(wrap), int(not wrap))
+        self.grid.activate()
+        self.show()
+        position_parameter(self, palette)
+
+
+class BuilderPalette(QFrame):
+    """One set of live buttons, rearranged without rebuilding the editor or its tools."""
     visibilityChanged = Signal(bool)
     moved = Signal()
+    elementsChanged = Signal(list)
 
-    _LEFT_MARGIN = 12
-
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(self, parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WA_NoMousePropagation)
         self.setObjectName("builderPalette")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedWidth(146)
-        self.setStyleSheet(
-            "QFrame#builderPalette { background: #FFFFFF; border-radius: 12px;"
-            " border: 1px solid #E5E7EB; border-bottom: 2px solid #D9DFE8; }"
-        )
-        self._host: QWidget | None = None
-        self._drag_origin: QPoint | None = None
-        self._user_pos: QPoint | None = None
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-
-        # 26px 极简拖动手柄栏
-        self._handle = QFrame(self)
-        self._handle.setObjectName("builderHandle")
-        self._handle.setFixedHeight(28)
-        self._handle.setCursor(Qt.CursorShape.OpenHandCursor)
-        self._handle.setStyleSheet(
-            f"QFrame#builderHandle {{ background: transparent; border: none;"
-            f" border-bottom: 1px solid {T.LINE}; }}"
-        )
-        hrow = QHBoxLayout(self._handle)
-        hrow.setContentsMargins(10, 0, 5, 0)
-        hrow.setSpacing(4)
-
-        lbl = QLabel("建模", self._handle)
-        lbl.setFont(make_font(8.5, 600))
-        lbl.setStyleSheet(f"color: {T.TEXT_2}; background: transparent; border: none;")
-        lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        hrow.addWidget(lbl, 1)
-
-        self.close_button = IconButton(
-            draw_line_icon("close", 12, T.TEXT_3), "隐藏建模盘", self._handle, size=20
-        )
-        self.close_button.clicked.connect(self.hide)
-        hrow.addWidget(self.close_button)
-        outer.addWidget(self._handle)
-
-        self.body = QVBoxLayout()
-        self.body.setContentsMargins(9, 8, 9, 9)
-        self.body.setSpacing(7)
-        outer.addLayout(self.body)
-
+        self.setAttribute(Qt.WA_StyledBackground)
+        self.setStyleSheet(f"QFrame#builderPalette {{background:{T.SURFACE}; border-radius:11px; border:1px solid {T.LINE_STRONG};}}")
+        self._host = self._drag_origin = self._user_pos = self.parameters = self.wheel = None
+        self._handle = _Grip(self)
+        self._handle.setCursor(Qt.OpenHandCursor)
+        self._handle.setToolTip(tr("拖动工具栏，双击归位"))
         self._handle.installEventFilter(self)
+        self.close_button = IconButton(draw_line_icon("close", 12, T.TEXT_3), tr("隐藏分子编辑面板"), self, size=20)
+        self.close_button.clicked.connect(self.hide)
+        self.home = IconButton(draw_line_icon("reset_view", 14), tr("当前布局归位"), self, size=20)
+        self.home.clicked.connect(self.reset_position)
+        self.more = IconButton(draw_line_icon("more", 16), tr("更多"), self, size=22)
+        self.more.clicked.connect(self._show_more)
+        self.kind = "classic"
+        self._size_key = None
+        self.lines = []
 
-    def widget(self) -> QWidget:
+    def bind(self, vc):
+        from .tool_wheel import WheelController
+        from .wheel_tools import group_for, remember
+        self.owner = vc
+        self.tools = {"element": vc._preview_btn, "ring": vc._ring_btn, **vc._builder_btns,
+                      **vc._sel_mode_btns, **vc._sel_action_btns}
+        self.labels = dict(zip(vc._builder_btns, (tr("补氢"), tr("删除"), tr("手性"), tr("键长"),
+                           tr("键角"), tr("二面角"), tr("优化"), tr("优化氢"), tr("导入"), tr("变换"),
+                           tr("撤销"), tr("重做"))))
+        for name, button in self.tools.items():
+            if name not in ("element", "ring"):
+                button.clicked.connect(lambda checked=False, k=name: remember(group_for(k), k))
+        self.wheel = WheelController(self, vc)
+        self.configure()
+
+    def configure(self):
+        self.cancel_gesture()
+        self.config = preferences()
+        self.kind = self.config["layout"]
+        self.side = self.config["sides"][self.kind]
+        pos = saved_positions().get(self.kind)
+        self._user_pos = QPoint(*pos) if pos is not None else None
+        self._size_key = None
+        self.reposition()
+        self.wheel.set_enabled(self.config["mode"] == "modern")
+        self.owner._refresh_builder()
+
+    def edit_elements(self):
+        from .element_bar import ElementPreferences
+
+        dlg = ElementPreferences(self.config.get("quick_elements"), self)
+        if dlg.exec():
+            config = preferences()
+            config["quick_elements"] = dlg.value()
+            settings.set(LAYOUT_KEY, config)
+            self.elementsChanged.emit(dlg.value())
+            self.configure()
+        dlg.deleteLater()
+
+    def _show_more(self):
+        from .wheel_tools import show_more_menu
+        show_more_menu(self)
+
+    def reset_position(self):
+        positions = saved_positions()
+        positions.pop(self.kind, None)
+        settings.set(POSITIONS, positions)
+        self._user_pos = None
+        self.reposition()
+
+    def _arrange(self, width, height):
+        key = self.kind, min(width, 900), min(height, 640)
+        if key == self._size_key:
+            return
+        self._size_key = key
+        self.lines = []
+        visible = set()
+        def place(widget, x, y, w, h):
+            widget.setFixedSize(w, h)
+            widget.move(x, y)
+            widget.show()
+        def tool(name, x, y, w, h, *, caption=False):
+            btn = self.tools[name]
+            visible.add(name)
+            if isinstance(btn, _ToolIconBtn):
+                btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if caption else Qt.ToolButtonIconOnly)
+                btn.setText(self.labels[name] if caption else "")
+                btn.setFont(make_font(8.5, 500))
+                size = 16 if caption or h < 32 else 20
+                btn.setIconSize(QSize(size, size))
+            place(btn, x, y, w, h)
+
+        actions = list(self.owner._builder_btns)
+        select = list(self.owner._sel_mode_btns)
+        contextual = list(self.owner._sel_action_btns)
+        if self.kind in ("classic", "double"):
+            double = self.kind == "double"
+            w = 182 if double else 148
+            place(self._handle, 2, 0, w - 71, 28)
+            for i, b in enumerate((self.more, self.home, self.close_button)):
+                place(b, w - 68 + i * 21, 4, 20, 20)
+            self.lines.append((8, 28, w - 8, 28))
+            y = 35
+            def row(names, size, text=False):
+                nonlocal y
+                bw = (w - 18 - 5 * (len(names) - 1)) // len(names)
+                for j, name in enumerate(names):
+                    tool(name, 9 + j * (bw + 5), y, bw, size, caption=text)
+                y += size + 5
+            if double:
+                for name in ("element", "ring"):
+                    row([name], 39)
+            else:
+                row(["element", "ring"], 46)
+            def divide():
+                nonlocal y
+                self.lines.append((10, y + 1, w - 10, y + 1))
+                y += 8
+            divide()
+            if double:
+                bh = max(26, min(34, (height - 280) // 6))
+                for pair in (("add_h", "delete_item"), ("chirality", "import_smiles"),
+                             ("bond_len", "bond_angle"), ("dihedral", "gimbal"),
+                             ("optimize", "clean_h")):
+                    row(pair, bh, True)
+                    if pair[0] in ("chirality", "dihedral"):
+                        divide()
+            else:
+                for i in range(0, 12, 3):
+                    row(actions[i:i+3], max(27, min(38, (height - 246) // 4)))
+            divide()
+            for i in (0, 2):
+                row(contextual[i:i+2], 24)
+            row(select, 28)
+            if double:
+                row(["undo", "redo"], bh, True)
+            h = y + 3
+        else:
+            horizontal = self.kind == "horizontal"
+            span = width if horizontal else height
+            groups = [["element", "ring"], ["bond_len", "bond_angle", "dihedral"],
+                      ["add_h", "delete_item", "gimbal", "optimize"], select, ["undo", "redo"]]
+            if horizontal and span > 740:
+                groups[2] += ["clean_h", "chirality", "import_smiles"]
+            if span < 540:
+                groups[3] = ["rotate"]
+                groups[2].remove("optimize")
+            if span < 415:
+                groups[1] = ["bond_len"]
+                groups[-1] = []
+            groups = [group for group in groups if group]
+            size = min(38, max(23, (span - 122 - 7 * len(groups)) // sum(map(len, groups)) - 3))
+            cross = 46
+            def box(x, length):
+                return (x, 4, length, cross - 8) if horizontal else (4, x, cross - 8, length)
+            place(self._handle, *box(1, 17))
+            x = 20
+            for gi, group in enumerate(groups):
+                if gi:
+                    self.lines.append((x+2, 9, x+2, cross-9) if horizontal else (9, x+2, cross-9, x+2))
+                    x += 7
+                for name in group:
+                    n = size + (9 if name in ("element", "ring") else 0)
+                    tool(name, *box(x, n))
+                    x += n + 3
+            for b in (self.more, self.home, self.close_button):
+                place(b, x, 12, 22, 22) if horizontal else place(b, 12, x, 22, 22)
+                x += 24
+            w, h = (x + 1, cross) if horizontal else (cross, x + 1)
+        for name in self.tools.keys() - visible:
+            self.tools[name].hide()
+        self.setFixedSize(w, h)
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setPen(QColor(T.LINE))
+        for line in self.lines:
+            p.drawLine(*line)
+        p.end()
+
+    def widget(self):
         return self
 
-    def isFloating(self) -> bool:
+    def isFloating(self):
         return True
 
-    def attach_to(self, host: QWidget) -> None:
+    def attach_to(self, host):
         if self._host is not None and self._host is not host:
-            try:
-                self._host.removeEventFilter(self)
-            except RuntimeError:
-                pass
+            self.detach()
         self._host = host
-        self.setParent(host)
+        if self.parentWidget() is not host:
+            self.setParent(host)
         host.installEventFilter(self)
         self.reposition()
 
-    def detach(self, fallback_parent: QWidget | None = None) -> None:
+    def detach(self, fallback_parent=None):
+        self.cancel_gesture()
         if self._host is not None:
-            try:
-                self._host.removeEventFilter(self)
-            except RuntimeError:
-                pass
+            self._host.removeEventFilter(self)
             self._host = None
         self.hide()
+        if self.parameters is not None:
+            self.parameters.deleteLater()
+            self.parameters = None
         self.setParent(fallback_parent)
 
-    def reposition(self) -> None:
+    def cancel_gesture(self):
+        self._drag_origin = None
+        self._handle.setCursor(Qt.OpenHandCursor)
+        if not self.wheel:
+            return
+        self.wheel.cancel()
+        for card in (self.owner._preview_btn, self.owner._ring_btn):
+            card._primary_timer.stop()
+
+    def refresh_parameters(self):
+        mode = getattr(getattr(self, "owner", None), "_place_mode", None)
+        if (self._host is not None and self.isVisible()
+                and (mode == "element" or mode == "ring" and self.kind in ("horizontal", "vertical"))):
+            if self.parameters is None:
+                self.parameters = _Parameters(self.owner, self._host)
+            self.parameters.refresh(self)
+        elif self.parameters is not None:
+            self.parameters.hide()
+
+    def _clamp(self, pos):
         host = self._host or self.parentWidget()
         if host is None:
+            return pos
+        return QPoint(max(4, min(pos.x(), host.width() - self.width() - 4)),
+                      max(4, min(pos.y(), host.height() - self.height() - 4)))
+
+    def reposition(self):
+        host = self._host or self.parentWidget()
+        w, h = (host.width(), host.height()) if host else (900, 640)
+        self._arrange(w, h)
+        if not host:
             return
-        self.adjustSize()
-        if self._user_pos is not None:
-            x = max(6, min(self._user_pos.x(), max(6, host.width() - self.width() - 6)))
-            y = max(6, min(self._user_pos.y(), max(6, host.height() - self.height() - 6)))
-        else:
-            x = self._LEFT_MARGIN
-            y = max(12, (host.height() - self.height()) // 2)
-        self.move(x, y)
+        x = {"left": 12, "right": w - self.width() - 12}.get(self.side, (w - self.width()) // 2)
+        y = {"top": 12, "bottom": h - self.height() - 12}.get(self.side, (h - self.height()) // 2)
+        self.move(self._clamp(self._user_pos if self._user_pos is not None else QPoint(x, y)))
         if not self.isHidden():
             self.raise_()
+        self.refresh_parameters()
         self.moved.emit()
 
-    def showEvent(self, event) -> None:
+    def showEvent(self, event):
         super().showEvent(event)
         self.reposition()
-        self.raise_()
+        if self.wheel:
+            self.wheel.set_enabled(self.config["mode"] == "modern")
         self.visibilityChanged.emit(True)
 
-    def hideEvent(self, event) -> None:
+    def hideEvent(self, event):
+        self.cancel_gesture()
+        if self.wheel:
+            self.wheel.set_enabled(False)
+        if self.parameters is not None:
+            self.parameters.hide()
         super().hideEvent(event)
         self.visibilityChanged.emit(False)
 
-    def eventFilter(self, obj, event) -> bool:
+    def eventFilter(self, obj, event):
         et = event.type()
-        if obj is self._host and et in (QEvent.Type.Resize, QEvent.Type.Show):
+        if obj is self._host and et in (QEvent.Resize, QEvent.Show):
             self.reposition()
         elif obj is self._handle:
-            if et == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
-                self._drag_origin = event.globalPosition().toPoint() - self.pos()
-                self._handle.setCursor(Qt.CursorShape.ClosedHandCursor)
+            if et == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton:
+                self._drag_origin = None
+                self._handle.setCursor(Qt.OpenHandCursor)
+                self.reset_position()
                 return True
-            if et == QEvent.Type.MouseMove and self._drag_origin is not None:
-                host = self._host or self.parentWidget()
-                pos = event.globalPosition().toPoint() - self._drag_origin
-                if host is not None:
-                    pos = QPoint(
-                        max(6, min(pos.x(), max(6, host.width() - self.width() - 6))),
-                        max(6, min(pos.y(), max(6, host.height() - self.height() - 6))),
-                    )
-                self._user_pos = pos
-                self.move(pos)
+            if et == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                self._drag_origin = event.globalPosition().toPoint() - self.pos()
+                self._handle.setCursor(Qt.ClosedHandCursor)
+                return True
+            if et == QEvent.MouseMove and self._drag_origin is not None:
+                self._user_pos = self._clamp(event.globalPosition().toPoint() - self._drag_origin)
+                self.move(self._user_pos)
+                self.refresh_parameters()
                 self.moved.emit()
                 return True
-            if et == QEvent.Type.MouseButtonRelease and self._drag_origin is not None:
+            if et == QEvent.MouseButtonRelease and self._drag_origin is not None:
                 self._drag_origin = None
-                self._handle.setCursor(Qt.CursorShape.OpenHandCursor)
+                self._handle.setCursor(Qt.OpenHandCursor)
+                if self._user_pos is not None:
+                    positions = saved_positions()
+                    positions[self.kind] = [self.x(), self.y()]
+                    settings.set(POSITIONS, positions)
                 return True
         return super().eventFilter(obj, event)
 
 
 class BuilderMixin:
-    """悬浮建模工具盘的装配、实时状态同步与交互调度。"""
+    """悬浮分子编辑工具盘的装配、实时状态同步与交互调度。"""
 
     _ATOM_TOOLS = {
         "element": ("改元素", 1),
@@ -395,7 +663,7 @@ class BuilderMixin:
     }
 
     def builder_dock(self) -> BuilderPalette:
-        """返回悬浮建模工具盘（缓存复用）。"""
+        """返回悬浮分子编辑工具盘（缓存复用）。"""
         if getattr(self, "_builder_dock", None) is not None:
             return self._builder_dock
         palette = self._build_palette()
@@ -436,97 +704,48 @@ class BuilderMixin:
         palette = BuilderPalette()
         self._builder_btns: dict[str, object] = {}
 
-        # 1. 顶部双区预览卡（元素卡 + 环/片段卡：点击主体立即放置，点击 ▾ 或右键直接切换库）
-        top_row = QHBoxLayout()
-        top_row.setContentsMargins(0, 0, 0, 0)
-        top_row.setSpacing(6)
-
         self._preview_btn = _SplitPreviewCard(palette, size=(61, 46))
-        self._preview_btn.setToolTip("当前元素与配位片段 (E)")
+        self._preview_btn.setToolTip(tr("当前元素与配位片段 (E)"))
         self._preview_btn.primaryClicked.connect(self._builder_pick_element)
         self._preview_btn.pickerRequested.connect(self._builder_choose_element_and_place)
-        top_row.addWidget(self._preview_btn)
 
         self._ring_btn = _SplitPreviewCard(palette, size=(61, 46))
-        self._ring_btn.setToolTip("当前片段 (F)")
+        self._ring_btn.setToolTip(tr("当前片段 (F)"))
         self._ring_btn.primaryClicked.connect(self._builder_ring_clicked)
         self._ring_btn.pickerRequested.connect(self._open_ring_library)
-        top_row.addWidget(self._ring_btn)
-        palette.body.addLayout(top_row)
-
-        div = QFrame(palette)
-        div.setFixedHeight(1)
-        div.setStyleSheet("background: #F1F5F9; border: none;")
-        palette.body.addWidget(div)
-
-        # 2. 语义分组 3×4 纯图标工具网格：
-        #    行1 拓扑增删（补氢/删原子/手性）
-        #    行2 几何测量三件套同排（键长/键角/二面角）
-        #    行3 优化与导入（力场优化/仅优化氢/2D 结构式导入）
-        #    行4 姿态与历史（万向节/撤销/重做）
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(5)
-
         specs = (
-            ("add_h", make_icon("add_h", 20), "一键补氢（有选区仅补选区） (H)", False, self._run_add_hydrogens),
-            ("delete_item", make_icon("delete_item", 20), "删除原子 / 引导空键 (X)", True, self._builder_delete_clicked),
-            ("chirality", make_icon("chirality", 20), "手性反转 (I)", True, lambda: self._start_atom_tool("chirality")),
-            ("bond_len", make_icon("bond_len", 20), "键长与键级 (B)", True, lambda: self._builder_measure("bond")),
-            ("bond_angle", make_icon("bond_angle", 20), "键角", True, lambda: self._builder_measure("angle")),
-            ("dihedral", make_icon("dihedral", 20), "二面角", True, lambda: self._builder_measure("dihedral")),
-            ("optimize", make_icon("optimize", 20), "力场优化 (G)", False, self._optimize),
-            ("clean_h", make_icon("clean_h", 20), "仅优化氢原子位置", False, self._clean_hydrogens),
-            ("import_smiles", make_icon("import_2d", 20), "从 2D 结构式导入", False, self._structure2d_import_dialog),
-            ("gimbal", make_icon("gimbal", 20), "三维万向节 (W)", True, self.toggle_gimbal),
-            ("undo", draw_line_icon("undo", 18, T.TEXT_2), "撤销 (Ctrl+Z)", False, self._undo),
-            ("redo", draw_line_icon("redo", 18, T.TEXT_2), "重做 (Ctrl+Y)", False, self._redo),
+            ("add_h", make_icon("add_h", 20), tr("一键补氢（有选区仅补选区） (H)"), False, self._run_add_hydrogens),
+            ("delete_item", make_icon("delete_item", 20), tr("删除原子 / 引导空键 (X)"), True, self._builder_delete_clicked),
+            ("chirality", make_icon("chirality", 20), tr("手性反转 (I)"), True, lambda: self._start_atom_tool("chirality")),
+            ("bond_len", make_icon("bond_len", 20), tr("键长与键级 (B)"), True, lambda: self._builder_measure("bond")),
+            ("bond_angle", make_icon("bond_angle", 20), tr("键角"), True, lambda: self._builder_measure("angle")),
+            ("dihedral", make_icon("dihedral", 20), tr("二面角"), True, lambda: self._builder_measure("dihedral")),
+            ("optimize", make_icon("optimize", 20), tr("力场优化 (G)"), False, self._optimize),
+            ("clean_h", make_icon("clean_h", 20), tr("仅优化氢原子位置"), False, self._clean_hydrogens),
+            ("import_smiles", make_icon("import_2d", 20), tr("从 2D 结构式导入"), False, self._structure2d_import_dialog),
+            ("gimbal", make_icon("gimbal", 20), tr("三维万向节 (W)"), True, self.toggle_gimbal),
+            ("undo", draw_line_icon("undo", 18, T.TEXT_2), tr("撤销 (Ctrl+Z)"), False, self._undo),
+            ("redo", draw_line_icon("redo", 18, T.TEXT_2), tr("重做 (Ctrl+Y)"), False, self._redo),
         )
-        for idx, (key, icon, tip, checkable, handler) in enumerate(specs):
+        for key, icon, tip, checkable, handler in specs:
             btn = _ToolIconBtn(icon, tip, palette, checkable=checkable)
             btn.clicked.connect(lambda _=False, f=handler: f())
-            grid.addWidget(btn, idx // 3, idx % 3)
             self._builder_btns[key] = btn
 
-        palette.body.addLayout(grid)
-
-        div2 = QFrame(palette)
-        div2.setFixedHeight(1)
-        div2.setStyleSheet("background: #F1F5F9; border: none;")
-        palette.body.addWidget(div2)
-
-        # 3. 精简选区模式底行（点选 / 框选 / 套索，替代冗余顶部浮条）
-        sel_row = QHBoxLayout()
-        sel_row.setContentsMargins(0, 0, 0, 0)
-        sel_row.setSpacing(5)
         self._sel_mode_btns: dict[str, _ToolIconBtn] = {}
         for mode, icon_name, tip in (
-            ("rotate", "cursor", "点选 / 旋转"),
-            ("box", "box_select", "框选原子"),
-            ("lasso", "lasso", "自由形状套索选择"),
+            ("rotate", "cursor", tr("点选 / 旋转")),
+            ("box", "box_select", tr("框选原子")),
+            ("lasso", "lasso", tr("自由形状套索选择")),
         ):
             sbtn = _ToolIconBtn(
                 draw_line_icon(icon_name, 16, T.TEXT_2), tip, palette, checkable=True, size=(38, 28)
             )
             sbtn.setIconSize(QSize(16, 16))
             sbtn.clicked.connect(lambda _=False, m=mode: self._set_tool_mode(m))
-            sel_row.addWidget(sbtn)
             self._sel_mode_btns[mode] = sbtn
-        palette.body.addLayout(sel_row)
         palette.sync_selection_mode = self._sync_palette_selection_mode  # type: ignore[attr-defined]
 
-        div3 = QFrame(palette)
-        div3.setFixedHeight(1)
-        div3.setStyleSheet(f"background: {T.LINE}; border: none;")
-        palette.body.addWidget(div3)
-
-        # 4. 选区常用操作常驻区（未满足选中原子数时呈灰色禁用态，消除仅右键可见的隐藏感）
-        from PySide6.QtWidgets import QPushButton
-        from core.i18n import tr
-
-        sel_act_grid = QGridLayout()
-        sel_act_grid.setContentsMargins(0, 0, 0, 0)
-        sel_act_grid.setSpacing(4)
         self._sel_action_btns: dict[str, QPushButton] = {}
         act_btn_style = (
             f"QPushButton {{ background: {T.SURFACE_ALT}; color: {T.TEXT_2};"
@@ -543,7 +762,7 @@ class BuilderMixin:
             ("fuse_sel", tr("并环合并"), tr("选中 ≥2 个原子后，执行并环或重叠片段焊合"), self._fuse_or_merge),
             ("freeze_sel", tr("冻结/解冻"), tr("选中原子后，切换所选原子的坐标冻结状态"), self._toggle_freeze_selected),
         )
-        for a_idx, (akey, albl, atip, ahandler) in enumerate(sel_actions):
+        for akey, albl, atip, ahandler in sel_actions:
             abtn = QPushButton(albl, palette)
             abtn.setFixedSize(61, 23)
             abtn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -551,9 +770,7 @@ class BuilderMixin:
             abtn.setStyleSheet(act_btn_style)
             abtn.setEnabled(False)
             abtn.clicked.connect(lambda _=False, f=ahandler: f())
-            sel_act_grid.addWidget(abtn, a_idx // 2, a_idx % 2)
             self._sel_action_btns[akey] = abtn
-        palette.body.addLayout(sel_act_grid)
 
         palette.moved.connect(self._sync_measure_position)
 
@@ -561,7 +778,7 @@ class BuilderMixin:
         self._builder_hint = QLabel(palette)
         self._builder_hint.hide()
         self._builder = palette
-        self._refresh_builder()
+        palette.bind(self)
         return palette
 
     def _sync_palette_selection_mode(self, mode: str, _count: int = 0) -> None:
@@ -580,7 +797,8 @@ class BuilderMixin:
     # ------------------------------------------------------------ 模式与动作调度
 
     def _builder_pick_element(self):
-        # 点击主体立即进入当前活跃元素的放置模式；切换元素请点右下角 ▾ 或右键（消除隐藏二次点击）
+        from .wheel_tools import remember_element
+        remember_element(self._active_element, self._active_fragment)
         self._enter_place_mode("element")
 
     def _builder_choose_element_and_place(self):
@@ -595,6 +813,9 @@ class BuilderMixin:
             self._active_ring = "苯"
             self._active_ring_smi = "c1ccccc1"
             self._active_ring_site = None
+        if getattr(self, "_active_ring_key", None):
+            from .wheel_tools import remember
+            remember("ring", self._active_ring_key, getattr(self, "_active_ring_site", None) or [0, None])
         if len(self._selected) == 1 and self._place_mode != "ring":
             anchor = self._selected[0]
             self._place_ring_at(anchor_idx=anchor)
@@ -616,7 +837,7 @@ class BuilderMixin:
             tpl = _fragment_template(smi)
             if tpl is None:
                 return ""
-            return f" · 连接位点 {site_caption(tpl, site)}"
+            return tr(" · 连接位点 {site}", site=site_caption(tpl, site))
         except Exception:  # noqa: BLE001
             return ""
 
@@ -720,7 +941,7 @@ class BuilderMixin:
     def _apply_atom_tool(self, picks):
         tool = self._atom_tool
         if tool == "delete_atom":
-            self._mutate("连续删除已启用", lambda: self._remove_atoms(picks), recenter=False)
+            self._mutate("连续删除已启用", lambda: self._delete_atoms(picks), recenter=False)
             return
         if tool == "delete_bond" and self.struct.bond_order(*picks) <= 0:
             self._selected = picks[:1]
@@ -734,9 +955,11 @@ class BuilderMixin:
         elif tool == "delete_bond":
             self._mutate("删除键", lambda: self.struct.remove_bond(*picks))
         elif tool == "chirality":
+            from .chemistry import invert_local_chirality
+
             result = self.struct.copy()
             try:
-                _chemistry().invert_local_chirality(result, picks[0])
+                invert_local_chirality(result, picks[0])
             except ValueError as exc:
                 self._status(str(exc))
                 return
@@ -762,14 +985,14 @@ class BuilderMixin:
         if hasattr(self, "_preview_btn"):
             self._preview_btn.setIcon(frag_icon)
             self._preview_btn.set_active(pmode == "element" or self._atom_tool == "element")
-            self._preview_btn.setToolTip(f"当前元素与配位片段：{el} · {frag_lbl} (E)")
+            self._preview_btn.setToolTip(tr("当前元素与配位片段 {element} · {shape} (E)", element=el, shape=frag_lbl))
 
         if hasattr(self, "_ring_btn"):
             rn = getattr(self, "_active_ring", "苯")
             smi = getattr(self, "_active_ring_smi", "c1ccccc1")
             self._ring_btn.setIcon(_ring_preview_icon(smi))
             self._ring_btn.setChecked(pmode == "ring")
-            self._ring_btn.setToolTip(f"当前片段：{rn}{self._ring_site_caption()} (F)")
+            self._ring_btn.setToolTip(tr("当前片段 {name}{site} (F)", name=rn, site=self._ring_site_caption()))
 
         for key, mode in (("bond_len", "bond"), ("bond_angle", "angle"), ("dihedral", "dihedral")):
             btns[key].setChecked(m_mode == mode)
@@ -803,6 +1026,8 @@ class BuilderMixin:
                     sel_ab[k_multi].setEnabled(n_sel >= 2)
             if "freeze_sel" in sel_ab:
                 sel_ab["freeze_sel"].setEnabled(n_sel >= 1)
+        self._builder.refresh_parameters()
+        self._sync_palette_selection_mode("" if pmode or m_mode or self._atom_tool or self.gimbal_active() else self._tool_mode)
         self._sync_measure_position()
 
     def _set_tool_mode(self, mode: str):

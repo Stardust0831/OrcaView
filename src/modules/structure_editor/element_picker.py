@@ -390,7 +390,8 @@ class ElementPickerPopover(Popover):
         self.btn_commit.setText(f"{verb} {symbol}")
         self.btn_commit.setEnabled(True)
         if changed or not self._frag_cards:
-            preferred = self._initial_fragment if symbol == self._initial_symbol else None
+            from .wheel_tools import element_default
+            preferred = self._initial_fragment if symbol == self._initial_symbol else element_default(symbol)
             self._selected_frag = self._resolve_fragment(symbol, preferred)
             self._rebuild_fragments(symbol)
 

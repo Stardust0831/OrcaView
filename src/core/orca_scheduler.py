@@ -43,6 +43,10 @@ class ScheduledJob:
 def _resource_peaks(inp_path: str | Path) -> tuple[int, int, int]:
     """Peak cores, per-core budget and simultaneous memory of sequential jobs."""
     text, _ = textio.read_text(inp_path)
+    return resource_peaks(text)
+
+
+def resource_peaks(text: str) -> tuple[int, int, int]:
     text = re.sub(r"#[^\r\n]*", "", text)
     cores, budget = 1, 1500
     peak_cores = peak_budget = peak_memory = 0
@@ -116,12 +120,24 @@ def find_orca_exe() -> str | None:
     cfg = settings.get("orca_exe", "")
     if cfg and os.path.isfile(cfg):
         return cfg
+    for key in ("ORCA_PATH", "ORCA_DIR"):
+        if os.environ.get(key):
+            for name in ("orca.exe", "orca"):
+                cand = os.path.join(os.environ[key], name)
+                if os.path.isfile(cand):
+                    return cand
     found = shutil.which("orca")
     if found:
         return found
     for cand in (r"D:\Apps\ORCA_6.1.1\orca.exe", r"C:\ORCA\orca.exe", r"C:\Program Files\ORCA\orca.exe"):
         if os.path.isfile(cand):
             return cand
+    if os.name == "nt":
+        import glob
+        for base in (r"D:\Apps", r"C:\Apps", r"E:\Apps", "C:/", "D:/", "E:/", r"C:\Program Files"):
+            for cand in sorted(glob.glob(os.path.join(base, "ORCA*", "orca.exe")), reverse=True):
+                if os.path.isfile(cand):
+                    return cand
     return None
 
 

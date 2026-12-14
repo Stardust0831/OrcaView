@@ -19,6 +19,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from core.i18n import tr
+
 
 _SUB_MAP = str.maketrans("0123456789vhdi∞", "₀₁₂₃₄₅₆₇₈₉ᵥₕ_ᵢ∞")
 
@@ -43,6 +45,14 @@ def symmetry_elements_summary(pg: str) -> str:
         return "∞ · C∞, ∞σv"
     if pg in ("D∞h", "Dinfh"):
         return "∞ · C∞, ∞C2, i, σh"
+    if pg in ("T", "Th", "O", "I", "Ih"):
+        return {
+            "T": "h = 12 · E, 8C3, 3C2",
+            "Th": "h = 24 · E, 8C3, 3C2, i, 3σ",
+            "O": "h = 24 · E, 8C3, 6C4, 9C2",
+            "I": "h = 60 · E, 24C5, 20C3, 15C2",
+            "Ih": "h = 120 · 24C5, 20C3, 15C2, i, 15σ",
+        }[pg]
     if pg == "Td":
         return "h = 24 · E, 8C3, 3C2, 6S4, 6σd"
     if pg == "Oh":
@@ -108,88 +118,67 @@ def _build_orbits(n_atoms: int, perms: list[np.ndarray]) -> tuple[list[list[int]
     return orbits, atom_orbit
 
 
+def frame_from_fit(parent, target_pg, fit) -> SymmetryFrame:
+    orbits, atom_orbit = _build_orbits(len(fit.positions), fit.perms)
+    return SymmetryFrame(target_pg, parent.com.copy(), fit.axis.copy(), fit.secondary.copy(),
+                         fit.ops, fit.perms, orbits, atom_orbit, parent.tolerance)
+
+
 def build_symmetry_frame(
     symbols: list[str],
     coords: np.ndarray,
     target_pg: str,
     tolerance: float = 0.05,
 ) -> SymmetryFrame | None:
-    """为 `(symbols, coords)` 构建指定点群（或子群）的精确对称参考架与轨道映射。"""
-    from . import (
-        _element_groups,
-        _group_operations,
-        _is_linear,
-        _match_operation,
-        _subgroup_frames,
-        detect_point_group,
-    )
+    """只按用户选定的容差建架。较松的候选不能直接用于编辑。"""
+    from . import _fit_target, detect_point_group
 
-    n = len(symbols)
     pts = np.asarray(coords, dtype=np.float64).reshape(-1, 3)
-    if len(pts) != n:
+    if len(pts) != len(symbols) or not np.isfinite(pts).all():
         return None
-    z = np.array([0.0, 0.0, 1.0], dtype=np.float64)
-    x = np.array([1.0, 0.0, 0.0], dtype=np.float64)
-    if n == 0 or target_pg == "C1":
-        com = pts.mean(axis=0) if n else np.zeros(3, dtype=np.float64)
-        ident = np.eye(3, dtype=np.float64)
-        perm = np.arange(n, dtype=int)
-        orbits = [[i] for i in range(n)]
-        return SymmetryFrame("C1", com, z, x, [ident], [perm], orbits, list(range(n)), float(tolerance))
-    if n == 1:
-        ident = np.eye(3, dtype=np.float64)
-        return SymmetryFrame("Kh", pts[0].copy(), z, x, [ident], [np.array([0], dtype=int)], [[0]], [0], float(tolerance))
+    if target_pg == "C1":
+        n = len(pts)
+        return SymmetryFrame("C1", pts.mean(axis=0) if n else np.zeros(3), np.eye(3)[2], np.eye(3)[0],
+                             [np.eye(3)], [np.arange(n)], [[i] for i in range(n)], list(range(n)), tolerance)
+    if not len(symbols):
+        return None
+    parent = detect_point_group(symbols, pts, tolerance=tolerance)
+    fit = _fit_target(symbols, pts, parent, target_pg)
+    return frame_from_fit(parent, target_pg, fit) if fit is not None else None
 
-    norm_syms = [s.strip().capitalize() for s in symbols]
-    groups = _element_groups(norm_syms)
 
-    # 先按当前容差检测母群；若目标点群不在候选子群内，再尝试放宽容差兜底寻找对称架
-    tols_to_try = [max(float(tolerance), 1e-6)]
-    if tols_to_try[0] < 0.35:
-        tols_to_try.append(0.35)
+def _matches_frame(frame, symbols, pts, tolerance):
+    """保留既有空间轴及等价关系。原子数相同也必须逐项验证。"""
+    if frame is None or len(symbols) != len(frame.atom_orbit) or not symbols:
+        return False
+    rel = np.asarray(pts) - frame.com
+    if rel.shape != (len(symbols), 3) or not np.isfinite(rel).all():
+        return False
+    labels = np.asarray(symbols)
+    for op, perm in zip(frame.ops, frame.perms):
+        if not np.array_equal(labels[perm], labels):
+            return False
+        if np.linalg.norm(rel @ op.T - rel[perm], axis=1).max() > max(1e-9, tolerance):
+            return False
+    return True
 
-    for tol in tols_to_try:
-        det = detect_point_group(norm_syms, pts, tolerance=tol)
-        rel = pts - det.com
-        tol_floor = max(tol, np.finfo(float).eps * max(1.0, float(np.abs(pts).max())) * 16)
-        for axis, secondary in _subgroup_frames(det, target_pg):
-            if target_pg in ("C∞v", "D∞h") and not _is_linear(rel, axis, tol_floor):
-                continue
-            try:
-                ops = _group_operations(target_pg, axis, secondary)
-            except ValueError:
-                return None
-            perms: list[np.ndarray] = [np.arange(n, dtype=int)]
-            ok = True
-            for op in ops[1:]:
-                p = _match_operation(groups, rel, op, tol_floor)
-                if p is None:
-                    ok = False
-                    break
-                perms.append(p)
-            if ok:
-                u = axis / max(1e-12, float(np.linalg.norm(axis)))
-                v = secondary - (secondary @ u) * u
-                v_norm = float(np.linalg.norm(v))
-                if v_norm > 1e-9:
-                    v = v / v_norm
-                else:
-                    ref = np.eye(3)[int(np.abs(u).argmin())]
-                    v = np.cross(u, ref)
-                    v = v / max(1e-12, float(np.linalg.norm(v)))
-                orbits, atom_orbit = _build_orbits(n, perms)
-                return SymmetryFrame(
-                    point_group=target_pg,
-                    com=det.com.copy(),
-                    principal_axis=u,
-                    secondary_axis=v,
-                    ops=ops,
-                    perms=perms,
-                    orbits=orbits,
-                    atom_orbit=atom_orbit,
-                    tolerance=float(tol),
-                )
-    return None
+
+def _remap_frame(frame, symbols, pts):
+    """仅重建同一空间参考系中的原子置换，防止拓扑变化时跳到另一根等价轴。"""
+    from . import _element_groups, _is_linear, _projection
+
+    if not symbols or not np.isfinite(pts).all():
+        return None
+    rel = np.asarray(pts) - frame.com
+    perms = []
+    projected = _projection(_element_groups(symbols), rel, frame.ops, 1e-6, permutations_out=perms)
+    if projected is None:
+        return None
+    if frame.point_group in ("C∞v", "D∞h") and not _is_linear(rel, frame.principal_axis, 1e-6):
+        return None
+    orbits, atom_orbit = _build_orbits(len(pts), perms)
+    return SymmetryFrame(frame.point_group, frame.com, frame.principal_axis, frame.secondary_axis,
+                         frame.ops, perms, orbits, atom_orbit, frame.tolerance)
 
 
 def _detect_rigid_transform(
@@ -253,38 +242,6 @@ def _detect_rigid_transform(
     return None
 
 
-def _close_subgroup(ops: list[np.ndarray], seed_indices: list[int], *, tol: float = 1e-4) -> list[int]:
-    """将有限点群中的元素下标集合在群乘法下求闭包，确保得到严格子群 H ≤ G。"""
-    if not ops or not seed_indices:
-        return []
-    m = len(ops)
-    closed = sorted(set(seed_indices))
-    closed_set = set(closed)
-    # 始终包含单位元
-    for k, op in enumerate(ops):
-        if float(np.max(np.abs(op - np.eye(3)))) < tol:
-            if k not in closed_set:
-                closed.append(k)
-                closed_set.add(k)
-            break
-
-    changed = True
-    while changed and len(closed_set) < m:
-        changed = False
-        cur = list(closed)
-        for a in cur:
-            op_a = ops[a]
-            for b in cur:
-                prod = op_a @ ops[b]
-                for k, cand in enumerate(ops):
-                    if k not in closed_set and float(np.max(np.abs(cand - prod))) < tol:
-                        closed.append(k)
-                        closed_set.add(k)
-                        changed = True
-                        break
-    return sorted(closed_set)
-
-
 def constrain_coords_edit(
     frame: SymmetryFrame,
     old_coords: np.ndarray,
@@ -305,6 +262,8 @@ def constrain_coords_edit(
     if frame.point_group in ("C1", "Kh") or n == 0 or n != len(frame.atom_orbit) or len(old) != n:
         return new.copy()
 
+    if not np.isfinite(new).all():
+        raise ValueError(tr("约束将导致原子重叠或破坏对称性，已取消编辑。"))
     deltas = new - old
     norms = np.linalg.norm(deltas, axis=1)
     if moved_indices is not None and len(moved_indices) > 0:
@@ -315,7 +274,8 @@ def constrain_coords_edit(
         return new.copy()
 
     # 若所有原子做精确刚体平移/旋转，整体随动并同步旋转对称参考架（R·op·R^T），绝不强拉回旧轴
-    if len(moved) == n and n > 1:
+    # 绕原子或固定轴旋转时，轴上的原子位移为零，仍可能是整个分子的刚体运动。
+    if n > 1 and (len(moved) == n or (moved_indices is None and len(moved) >= 2)):
         rigid = _detect_rigid_transform(old, new)
         if rigid is not None:
             R, c_old, c_new = rigid
@@ -358,7 +318,7 @@ def constrain_coords_edit(
                     h_vals.append(sign * float((new[i] - com) @ u))
                 h = float(np.mean(h_vals))
                 if abs(h) < 1e-4:
-                    continue
+                    raise ValueError(tr("约束将导致原子重叠或破坏对称性，已取消编辑。"))
                 for i in orbit:
                     sign = 1.0 if i == r else -1.0
                     out[i] = com + (sign * h) * u
@@ -402,7 +362,7 @@ def constrain_coords_edit(
             dists = np.linalg.norm(diffs, axis=2)
             np.fill_diagonal(dists, np.inf)
             if float(dists.min()) < 1e-4:
-                continue
+                raise ValueError(tr("约束将导致原子重叠或破坏对称性，已取消编辑。"))
 
         for j, pos in proposed.items():
             out[j] = pos
@@ -426,84 +386,62 @@ def orbit_closure(frame: SymmetryFrame | None, indices: list[int]) -> list[int]:
     return sorted(expanded)
 
 
+def fragment_images(frame, new_symbols, new_coords, existing_coords, min_dist=0.4):
+    """每个操作映射一个完整片段。相同位置允许整组重合，禁止跳过单个原子。"""
+    from . import _element_groups, _match_operation, has_collisions
+
+    pts = np.asarray(new_coords, dtype=float).reshape(-1, 3)
+    if len(pts) != len(new_symbols) or not np.isfinite(pts).all() or has_collisions(pts, min_dist):
+        raise ValueError(tr("新增片段坐标无效或存在重叠原子。"))
+    if not len(pts) or frame is None or frame.point_group in ("C1", "Kh"):
+        return pts.copy(), [np.arange(len(pts))]
+    rel = pts - frame.com
+    if len(rel) == 1:
+        # 只允许孤立点小幅吸附。靠近镜面、转轴时同时修正种子位置。
+        images = np.asarray(frame.ops) @ rel[0]
+        near = np.linalg.norm(images - rel[0], axis=1) < min_dist
+        snapped = images[near].mean(axis=0)
+        if np.linalg.norm(snapped - rel[0]) <= min(0.1, 2 * frame.tolerance):
+            rel[0] = snapped
+    if frame.point_group in ("C∞v", "D∞h"):
+        if np.linalg.norm(np.cross(rel, frame.principal_axis), axis=1).max() > 1e-7:
+            raise ValueError(tr("线性点群仅允许沿分子轴添加原子，请先降低或解除约束。"))
+
+    existing = np.asarray(existing_coords, dtype=float).reshape(-1, 3)
+    groups = _element_groups(new_symbols)
+    copies, mappings = [], []
+    for op in frame.ops:
+        for k, previous in enumerate(copies):
+            # 当前操作相对于已放置副本的操作。逐元素双射保证整组重合。
+            relative_op = previous.T @ op
+            perm = _match_operation(groups, rel, relative_op, 1e-6)
+            if perm is not None:
+                mappings.append(k * len(pts) + perm)
+                break
+        else:
+            mappings.append(len(copies) * len(pts) + np.arange(len(pts)))
+            copies.append(op)
+    result = np.vstack([rel @ op.T + frame.com for op in copies])
+    if has_collisions(np.vstack((existing, result)), min_dist):
+        raise ValueError(tr("片段与 {pg} 不相容或原子重叠，请改用裸原子或降低约束。", pg=frame.point_group))
+    return result, mappings
+
+
 def symmetry_images_for_additions(
     frame: SymmetryFrame | None,
     new_symbols: list[str],
     new_coords: np.ndarray,
     existing_coords: np.ndarray,
     *,
-    min_dist: float = 0.45,
+    min_dist: float = 0.4,
 ) -> tuple[list[str], np.ndarray]:
-    """为新放置的原子/片段生成去重后的完整对称等价副本。"""
-    syms = list(new_symbols)
-    pts = np.asarray(new_coords, dtype=np.float64).reshape(-1, 3)
-    if not syms or frame is None or frame.point_group in ("C1", "Kh"):
-        return syms, pts.copy()
-
-    existing = np.asarray(existing_coords, dtype=np.float64).reshape(-1, 3)
-    com = frame.com
-    out_syms: list[str] = []
-    out_pts: list[np.ndarray] = []
-
-    def _too_close(p: np.ndarray) -> bool:
-        if len(existing):
-            if float(np.linalg.norm(existing - p, axis=1).min()) < min_dist:
-                return True
-        for q in out_pts:
-            if float(np.linalg.norm(q - p)) < min_dist:
-                return True
-        return False
-
-    if frame.point_group in ("C∞v", "D∞h"):
-        u = frame.principal_axis
-        for sym, pos in zip(syms, pts):
-            rel = pos - com
-            axial = float(rel @ u) * u
-            radial = rel - axial
-            snapped = com + axial if float(np.linalg.norm(radial)) < min_dist else pos.copy()
-            cands = [snapped]
-            if frame.point_group == "D∞h":
-                cands.append(com - (snapped - com))
-            for cand in cands:
-                if not _too_close(cand):
-                    out_syms.append(sym)
-                    out_pts.append(cand)
-        return out_syms, (np.array(out_pts, dtype=np.float64) if out_pts else np.empty((0, 3), dtype=np.float64))
-
-    ops = frame.ops
-    for sym, pos in zip(syms, pts):
-        rel = pos - com
-        # 若新原子靠近某对称元素（自身像落在 min_dist 内），对稳定子做群乘法闭包后投影到严格子群不变子空间
-        near_idx = [k for k, op in enumerate(ops) if float(np.linalg.norm((op @ rel) - rel)) < min_dist]
-        if near_idx:
-            sub_idx = _close_subgroup(ops, near_idx)
-            snapped_rel = np.mean([ops[k] @ rel for k in sub_idx], axis=0)
-            # 若多元素闭包把非原点位置拉得过远（>1.5*min_dist），退化为最近单个非平凡对称元生成的子群
-            if float(np.linalg.norm(snapped_rel - rel)) > 1.5 * min_dist:
-                nontrivial = [
-                    (float(np.linalg.norm((ops[k] @ rel) - rel)), k)
-                    for k in near_idx
-                    if float(np.max(np.abs(ops[k] - np.eye(3)))) > 1e-4
-                ]
-                if nontrivial:
-                    nontrivial.sort(key=lambda t: t[0])
-                    sub_idx = _close_subgroup(ops, [nontrivial[0][1]])
-                    snapped_rel = np.mean([ops[k] @ rel for k in sub_idx], axis=0)
-                else:
-                    snapped_rel = rel
-        else:
-            snapped_rel = rel
-        for op in ops:
-            cand = com + (op @ snapped_rel)
-            if not _too_close(cand):
-                out_syms.append(sym)
-                out_pts.append(cand)
-
-    return out_syms, (np.array(out_pts, dtype=np.float64) if out_pts else np.empty((0, 3), dtype=np.float64))
+    """为不含键数据的调用方返回完整的对称等价片段。"""
+    pts, _ = fragment_images(frame, new_symbols, new_coords, existing_coords, min_dist)
+    return list(new_symbols) * (len(pts) // max(1, len(new_symbols))), pts
 
 
 class SymmetryConstraintSession:
-    """文档级点群对称性与建模约束会话（由主窗口桥接注入编辑器，零跨模块 import）。"""
+    """文档级点群对称性与分子编辑约束会话（由主窗口桥接注入编辑器，零跨模块 import）。"""
 
     def __init__(self):
         self.enabled: bool = False
@@ -523,23 +461,50 @@ class SymmetryConstraintSession:
             and self.constrained_pg != "C1"
         )
 
+    def matches_frame(self, symbols, coords):
+        return (self.frame is not None and self.frame.point_group == self.constrained_pg
+                and _matches_frame(self.frame, symbols, coords, min(self.tolerance, 1e-6)))
+
     def refresh_frame(self, symbols: list[str], coords: np.ndarray) -> SymmetryFrame | None:
         if not self.is_constraining():
             self.frame = None
             return None
+        if self.matches_frame(symbols, coords):
+            return self.frame
         self.frame = build_symmetry_frame(symbols, coords, self.constrained_pg, tolerance=self.tolerance)
+        if not _matches_frame(self.frame, symbols, coords, 1e-6):
+            self.frame = None
         return self.frame
 
     def ensure_frame(self, symbols: list[str], coords: np.ndarray) -> SymmetryFrame | None:
-        if not self.is_constraining():
-            return None
-        if (
-            self.frame is None
-            or self.frame.point_group != self.constrained_pg
-            or len(self.frame.atom_orbit) != len(symbols)
-        ):
-            self.frame = build_symmetry_frame(symbols, coords, self.constrained_pg, tolerance=self.tolerance)
-        return self.frame
+        return self.refresh_frame(symbols, coords)
+
+    def fragment_images(self, new_symbols, new_coords, existing_coords):
+        return fragment_images(self.frame, new_symbols, new_coords, existing_coords)
+
+    def remap_topology(self, symbols, coords):
+        frame = _remap_frame(self.frame, symbols, coords)
+        if frame is None:
+            raise ValueError(tr("编辑结果与当前点群不相容，请降低或解除约束。"))
+        self.frame = frame
+
+    def release(self):
+        self.constrained_pg = "C1"
+        self.scope = "none"
+        self.frame = None
+
+    def preview_coords(self, symbols, old_coords, new_coords):
+        """拖动中的每帧都从初始姿态计算，不累计旋转，也不修改实际约束。"""
+        from copy import copy
+
+        if not self.matches_frame(symbols, old_coords):
+            return old_coords
+        trial = copy(self)
+        trial.frame = copy(self.frame)
+        try:
+            return trial.constrain_coords(symbols, old_coords, new_coords)
+        except ValueError:
+            return old_coords
 
     def constrain_coords(
         self,
@@ -550,8 +515,15 @@ class SymmetryConstraintSession:
     ) -> np.ndarray:
         frame = self.ensure_frame(symbols, old_coords)
         if frame is None:
+            if self.is_constraining():
+                raise ValueError(tr("当前结构不满足约束，请先对称化或解除约束。"))
             return np.asarray(new_coords, dtype=np.float64).copy()
-        return constrain_coords_edit(frame, old_coords, new_coords, moved_indices=moved_indices)
+        from . import has_collisions
+
+        out = constrain_coords_edit(frame, old_coords, new_coords, moved_indices=moved_indices)
+        if not _matches_frame(frame, symbols, out, 1e-6) or has_collisions(out):
+            raise ValueError(tr("约束将导致原子重叠或破坏对称性，已取消编辑。"))
+        return out
 
     def expand_indices(self, symbols: list[str], coords: np.ndarray, indices: list[int]) -> list[int]:
         frame = self.ensure_frame(symbols, coords)
@@ -569,14 +541,14 @@ class SymmetryConstraintSession:
 
     def status_text(self) -> str:
         """GaussView 风格状态栏简明点群与约束状态指示。"""
-        if not self.enabled:
+        if not self.enabled or not self.current_pg:
             return ""
-        cur = self.current_pg or "C1"
+        cur = self.current_pg
         if not self.is_constraining():
-            return f"点群 {cur}（无约束）"
+            return tr("点群 {pg}（无约束）", pg=cur)
         if self.constrained_pg == cur:
-            return f"点群 {cur}（已约束）"
-        return f"点群 {cur} / 约束 {self.constrained_pg}"
+            return tr("点群 {pg}（已约束）", pg=cur)
+        return tr("点群 {pg} / 约束 {target}", pg=cur, target=self.constrained_pg)
 
     def orca_symmetry_keyword(self) -> str:
         """向 ORCA 输入生成器提供联动对称性建议。"""

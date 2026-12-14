@@ -6,11 +6,14 @@ on_done 回调自动回到主线程执行（Qt 信号桥），模块不需要懂
 """
 from __future__ import annotations
 
+from concurrent.futures import CancelledError
 from queue import SimpleQueue
 from threading import Lock, Thread
 from typing import Any, Callable
 
 from PySide6.QtCore import QObject, Signal
+
+from core.cancellation import CancellationToken, cancellation_scope
 
 
 class _Bridge(QObject):
@@ -47,12 +50,14 @@ class _WorkerPool:
 _BRIDGE = _Bridge()
 _POOL = _WorkerPool(4, "OrcaView")
 _CONTROL = _WorkerPool(2, "OrcaControl")
+_SSH = _WorkerPool(4, "OrcaSSH")
 
 
 def run_in_background(fn: Callable, args: tuple = (),
                       on_done: Callable[[Any, Exception | None], None] | None = None,
                       on_error: Callable[[Exception], None] | None = None, *,
-                      kwargs: dict | None = None, control: bool = False) -> None:
+                      kwargs: dict | None = None, control: bool = False,
+                      ssh: bool = False, token: CancellationToken | None = None) -> None:
     """在后台线程跑 fn(*args)，完成后在主线程调用 on_done(result, err)。
 
     模块永远不需要自己造线程 —— 用这一个就够（奥卡姆剃刀）。
@@ -60,25 +65,37 @@ def run_in_background(fn: Callable, args: tuple = (),
 
     def worker():
         try:
-            result = fn(*args, **(kwargs or {}))
+            if token is None:
+                result = fn(*args, **(kwargs or {}))
+            else:
+                with cancellation_scope(token.cancelled):
+                    result = fn(*args, **(kwargs or {}))
             err = None
+        except CancelledError:
+            if token is not None and token.cancelled():
+                return
+            result, err = None, None
         except Exception as exc:  # noqa: BLE001 —— 边界处就是要抓所有异常
             result, err = None, exc
             if on_done is None and on_error is None:
                 from core.logs import get_logger
                 get_logger("tasks").error("后台任务 %s 失败", getattr(fn, "__name__", fn),
                                           exc_info=(type(exc), exc, exc.__traceback__))
+        if token is not None and token.cancelled():
+            return
         if on_done is not None or on_error is not None:
             try:
-                _BRIDGE.done.emit((result, err, on_done, on_error))
+                _BRIDGE.done.emit((result, err, on_done, on_error, token))
             except RuntimeError:
                 pass
 
-    (_CONTROL if control else _POOL).submit(worker)
+    (_SSH if ssh else _CONTROL if control else _POOL).submit(worker)
 
 
 def _dispatch(payload):
-    result, err, on_done, on_error = payload
+    result, err, on_done, on_error, token = payload
+    if token is not None and token.cancelled():
+        return
     try:
         if err is not None:
             from core.logs import get_logger

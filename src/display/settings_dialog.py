@@ -13,7 +13,8 @@ import subprocess
 import sys
 import threading
 
-from PySide6.QtCore import QObject, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal
+from shiboken6 import isValid
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QColorDialog, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout,
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
 from core import get_version, i18n, settings, updater
 from core import ui_tokens as T
 from core.i18n import tr
+from core.tasks import run_in_background
 from .ui_kit import (
     DangerButton, FormGrid, PrimaryButton, SecondaryButton, Section,
     ToggleSwitch, draw_line_icon, make_font,
@@ -159,8 +161,17 @@ class SettingsDialog(QDialog):
         self._update_signals.download_progress.connect(self._on_update_download_progress)
         self._update_signals.download_finished.connect(self._on_update_download_done)
         self._update_signals.download_failed.connect(self._on_update_download_failed)
+        self._probe_timer = QTimer(self)
+        self._probe_timer.setSingleShot(True)
+        self._probe_timer.setInterval(200)
+        self._probe_timer.timeout.connect(self._run_probe)
+        self._cache_generation = 0
+        self._clearing_cache = False
         self._build_ui()
         self._load_from_settings()
+        self._applied = self._collect_payload(draft=True)
+        if not any(self._applied["ssh_profile"][key] for key in ("host", "user", "key_path")):
+            self._applied["ssh_profile"] = {}
         self.open_tab(initial_tab)
 
     def _build_ui(self) -> None:
@@ -321,7 +332,7 @@ class SettingsDialog(QDialog):
         fg.add_row(tr("默认窗口尺寸"), win_box)
 
         self.lbl_lang_hint = QLabel(
-            tr("主界面、设置中心与主要结果分析面板支持英文；建模器、作业监控与输入生成器暂仅提供中文"),
+            tr("主界面、设置中心与主要结果分析面板支持英文；分子编辑器、作业监控与输入生成器暂仅提供中文"),
             page,
         )
         self.lbl_lang_hint.setWordWrap(True)
@@ -383,7 +394,7 @@ class SettingsDialog(QDialog):
         from vendor.orcaview.molecule import SKELETON_PRESETS
         for key, spec in SKELETON_PRESETS.items():
             self.combo_preset.addItem(make_skeleton_icon(key, spec=spec), tr(spec["label"]), key)
-            self.combo_preset.setItemData(self.combo_preset.count() - 1, spec.get("tip", ""), Qt.ItemDataRole.ToolTipRole)
+            self.combo_preset.setItemData(self.combo_preset.count() - 1, tr(spec.get("tip", "")), Qt.ItemDataRole.ToolTipRole)
         self.combo_preset.activated.connect(lambda _i=0: setattr(self, "_preset_dirty", True))
         fg.add_row(tr("默认骨架样式"), self.combo_preset)
 
@@ -419,6 +430,7 @@ class SettingsDialog(QDialog):
         bg_row.addStretch(1)
         bg_row.addWidget(btn_white)
         bg_row.addWidget(btn_dark)
+        bg_row_w.setMinimumHeight(T.CONTROL_H + 6)
         fg.add_row(tr("画布背景色"), bg_row_w)
 
         self.chk_axes = ToggleSwitch(tr("显示左下角 XYZ 坐标轴"), page)
@@ -430,6 +442,16 @@ class SettingsDialog(QDialog):
             tr("对 IR/Raman/UV-Vis 强度、原子电荷、键级与化学位移等列表数值按化学惯例着色（如弱峰蓝→强峰红、负电荷红/正电荷蓝）")
         )
         fg.add_full(self.chk_table_coloring)
+        self._view_options = {
+            "view_detail": ToggleSwitch(tr("按缩放调整大分子球体细节（实验性）"), page),
+            "view_ssao": ToggleSwitch(tr("屏幕空间环境光遮蔽（实验性）"), page),
+        }
+        self._view_options["view_detail"].setToolTip(
+            tr("正交远景使用简化球体，放大后恢复网格。带预计算阴影的样式和高清导出保留网格。"))
+        self._view_options["view_ssao"].setToolTip(
+            tr("用深度信息增强相邻表面的阴影。显存不足时恢复标准绘制。"))
+        for switch in self._view_options.values():
+            fg.add_full(switch)
         self._sec_mol.addWidget(fg)
         lay.addWidget(self._sec_mol)
 
@@ -456,6 +478,17 @@ class SettingsDialog(QDialog):
         ):
             self.combo_orb_quality.addItem(lbl_txt, key)
         ofg.add_row(tr("默认轨道网格精度"), self.combo_orb_quality)
+        self.chk_orb_gpu = ToggleSwitch(tr("使用 OpenCL 求值和提取等值面（实验性）"), page)
+        self.chk_orb_gpu.setToolTip(tr("重启后生效。设备不支持或显存不足时自动使用 CPU。"))
+        ofg.add_full(self.chk_orb_gpu)
+        self._view_options["view_oit"] = ToggleSwitch(tr("轨道顺序无关透明（实验性）"), page)
+        self._view_options["view_oit"].setToolTip(
+            tr("混合相互遮挡的半透明轨道。剖切和高清导出沿用标准绘制。"))
+        self._view_options["adaptive_preview"] = ToggleSwitch(tr("自适应轨道预览网格（实验性）"), page)
+        self._view_options["adaptive_preview"].setToolTip(
+            tr("仅在大网格预览时减少远离原子的采样点，最终结果仍按指定步长计算。"))
+        ofg.add_full(self._view_options["view_oit"])
+        ofg.add_full(self._view_options["adaptive_preview"])
         self._sec_orb.addWidget(ofg)
         lay.addWidget(self._sec_orb)
 
@@ -475,7 +508,7 @@ class SettingsDialog(QDialog):
         self.edit_orca_dir.textChanged.connect(self._refresh_orca_probe)
         btn_browse = SecondaryButton(tr("浏览…"), page)
         btn_browse.clicked.connect(self._browse_orca_dir)
-        btn_detect = SecondaryButton(tr("自动探测"), page)
+        self._detect_button = btn_detect = SecondaryButton(tr("自动探测"), page)
         btn_detect.clicked.connect(self._auto_detect_orca_clicked)
         btn_open = SecondaryButton(tr("打开目录"), page)
         btn_open.clicked.connect(lambda: _open_folder_in_os(self.edit_orca_dir.text().strip(), self))
@@ -515,6 +548,18 @@ class SettingsDialog(QDialog):
         self._sec_orca_dir.addWidget(ext_fg)
         lay.addWidget(self._sec_orca_dir)
 
+        from .ssh_profile import SSHProfileEditor
+        ssh_section = Section(tr("超算集群 · SSH"), parent=page)
+        ssh_note = QLabel(tr("连接信息与脚本保存在本机。只监控文件时无需配置调度器。"), page)
+        ssh_note.setWordWrap(True)
+        ssh_section.addWidget(ssh_note)
+        self.ssh_editor = SSHProfileEditor(ssh_section)
+        ssh_section.addWidget(self.ssh_editor)
+        from .cluster_settings import ClusterEditor
+        self.cluster_editor = ClusterEditor(self.ssh_editor, ssh_section)
+        ssh_section.addWidget(self.cluster_editor)
+        lay.addWidget(ssh_section)
+
         self._sec_calc = Section(tr("计算默认值"), parent=page)
         cfg = FormGrid(self._sec_calc, label_width=190)
 
@@ -545,6 +590,21 @@ class SettingsDialog(QDialog):
 
     # ------------------------------------------------------------ Tab 3: 交互与快捷键
 
+    def _configure_toolbar_items(self, key, factory):
+        if factory:
+            options = self.toolbar_options
+            dlg = factory(options.value()[key], self)
+            if dlg.exec():
+                options.draft[key] = dlg.value()
+                options.dirty = True
+            dlg.deleteLater()
+
+    def _configure_wheel(self):
+        self._configure_toolbar_items("favorites", getattr(self, "wheel_dialog", None))
+
+    def _configure_elements(self):
+        self._configure_toolbar_items("quick_elements", getattr(self, "elements_dialog", None))
+
     def _build_interaction_page(self) -> QWidget:
         page, lay = self._make_page()
 
@@ -574,7 +634,13 @@ class SettingsDialog(QDialog):
         self._sec_mouse.addWidget(fg)
         lay.addWidget(self._sec_mouse)
 
-        self._sec_modeling = Section(tr("分子建模"), parent=page)
+        from display.editor_toolbar import ToolbarOptions
+
+        self._sec_modeling = Section(tr("分子编辑"), parent=page)
+        self.toolbar_options = ToolbarOptions(self._sec_modeling)
+        self.toolbar_options.edit_favorites.connect(self._configure_wheel)
+        self.toolbar_options.edit_elements.connect(self._configure_elements)
+        self._sec_modeling.addWidget(self.toolbar_options)
         mfg = FormGrid(self._sec_modeling, label_width=190)
         self.chk_vsepr_relax = ToggleSwitch(tr("新增原子时自动按 VSEPR 调整配位构型"), page)
         self.chk_vsepr_relax.setToolTip(
@@ -590,7 +656,7 @@ class SettingsDialog(QDialog):
         self.slider_triad_scale.setRange(50, 160)
         self.slider_triad_scale.setSingleStep(5)
         self.slider_triad_scale.setPageStep(10)
-        self.slider_triad_scale.setToolTip(tr("调节分子建模模式下三维万向节的屏幕显示大小（默认 100%）"))
+        self.slider_triad_scale.setToolTip(tr("调节分子编辑模式下三维万向节的屏幕显示大小（默认 100%）"))
         self.lbl_triad_scale = QLabel("100%", triad_w)
         self.lbl_triad_scale.setFixedWidth(44)
         self.lbl_triad_scale.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -624,9 +690,9 @@ class SettingsDialog(QDialog):
             ("滚轮", "以鼠标位置为中心缩放"),
             ("Ctrl + 左键单击 / 左右拖动", "单击多选原子；左右拖动在平面内滚转分子（禁用上下缩放）"),
             ("双击原子 / 空白", "双击选中所属完整孤立分子（Ctrl+双击追加/取消）；双击空白清空选择"),
-            ("Alt + Shift + 左键拖动（建模）", "正对原子时单独移动该原子；空白处无效果"),
-            ("Ctrl + Alt + 左键拖动（建模）", "位于孤立分子片段区域时单独旋转该分子"),
-            ("Ctrl+A / Ctrl+C / Ctrl+V（建模）", "全选 / 跨标签页复制 / 粘贴分子片段"),
+            ("Alt + Shift + 左键拖动（分子编辑）", "正对原子时单独移动该原子；空白处无效果"),
+            ("Ctrl + Alt + 左键拖动（分子编辑）", "位于孤立分子片段区域时单独旋转该分子"),
+            ("Ctrl+A / Ctrl+C / Ctrl+V（分子编辑）", "全选 / 跨标签页复制 / 粘贴分子片段"),
             ("Ctrl+O / Ctrl+N / Ctrl+S", "打开 / 新建 / 保存"),
             ("Ctrl+H / Ctrl+Shift+H", "隐藏选中原子 / 显示全部"),
         )
@@ -1104,7 +1170,7 @@ class SettingsDialog(QDialog):
             self._set_bg_hex(c.name())
 
     def _browse_orca_dir(self) -> None:
-        cur = self.edit_orca_dir.text().strip() or _auto_detect_orca_dir()
+        cur = self.edit_orca_dir.text().strip()
         d = QFileDialog.getExistingDirectory(self, tr("选择 ORCA 安装目录"), cur)
         if d:
             self.edit_orca_dir.setText(d)
@@ -1118,11 +1184,21 @@ class SettingsDialog(QDialog):
             self.edit_nbo_path.setText(fp)
 
     def _auto_detect_orca_clicked(self) -> None:
-        found = _auto_detect_orca_dir()
-        if found:
-            self.edit_orca_dir.setText(found)
-        else:
-            QMessageBox.information(self, tr("ORCA 安装目录"), tr("未找到 ORCA 安装目录。"))
+        button = self._detect_button
+        previous = self.edit_orca_dir.text()
+        button.setEnabled(False)
+
+        def done(found, _err):
+            if not isValid(self) or not isValid(button) or button is not self._detect_button:
+                return
+            button.setEnabled(True)
+            if previous != self.edit_orca_dir.text() or not self.isVisible():
+                return
+            if found:
+                self.edit_orca_dir.setText(found)
+            else:
+                QMessageBox.information(self, tr("ORCA 安装目录"), tr("未找到 ORCA 安装目录。"))
+        run_in_background(_auto_detect_orca_dir, on_done=done)
 
     def _browse_export_dir(self) -> None:
         cur = self.edit_export_dir.text().strip() or str(settings.get("last_dir", "") or "")
@@ -1131,18 +1207,30 @@ class SettingsDialog(QDialog):
             self.edit_export_dir.setText(d)
 
     def _refresh_orca_probe(self) -> None:
-        status = _probe_orca_dir(self.edit_orca_dir.text().strip())
+        self._probe_timer.start()
+
+    def _run_probe(self):
+        edit = self.edit_orca_dir
+        directory = edit.text().strip()
+
+        def done(status, _err):
+            if (isValid(self) and edit is self.edit_orca_dir and isValid(edit)
+                    and directory == edit.text().strip() and status):
+                self._show_probe(status)
+        run_in_background(_probe_orca_dir, (directory,), on_done=done)
+
+    def _show_probe(self, status):
         for tool, ok in status.items():
             lbl = self._orca_badges[tool]
             lbl.setText(f"{tool}: {tr('已找到') if ok else tr('未找到')}")
             if ok:
                 lbl.setStyleSheet(
-                    "background: #ECFDF5; color: #047857; border: 1px solid #A7F3D0;"
+                    f"background: {T.SUCCESS_SOFT}; color: {T.SUCCESS_HOVER}; border: 1px solid {T.SUCCESS_BORDER};"
                     " border-radius: 5px; padding: 2px 8px;"
                 )
             else:
                 lbl.setStyleSheet(
-                    "background: #FEF2F2; color: #B91C1C; border: 1px solid #FECACA;"
+                    f"background: {T.DANGER_SOFT}; color: {T.DANGER_TEXT}; border: 1px solid {T.DANGER_BORDER};"
                     " border-radius: 5px; padding: 2px 8px;"
                 )
 
@@ -1154,8 +1242,23 @@ class SettingsDialog(QDialog):
             self.chk_export_trans.setChecked(False)
 
     def _refresh_cache_usage(self) -> None:
-        nbytes, count = settings.cache_usage()
-        self.lbl_cache_usage.setText(tr("{size} · {count} 个文件", size=_format_bytes(nbytes), count=count))
+        self._cache_generation += 1
+        generation = self._cache_generation
+        self.lbl_cache_usage.setText("…")
+        self.btn_clear_all_cache.setEnabled(not self._clearing_cache)
+        self.btn_clear_orb_cache.setEnabled(not self._clearing_cache)
+        if self._clearing_cache:
+            return
+
+        def done(result, _err):
+            if not isValid(self) or self._cache_generation != generation:
+                return
+            if not result:
+                self.lbl_cache_usage.setText("—")
+                return
+            nbytes, count = result
+            self.lbl_cache_usage.setText(tr("{size} · {count} 个文件", size=_format_bytes(nbytes), count=count))
+        run_in_background(settings.cache_usage, on_done=done)
 
     def _clear_cache_clicked(self, subdir: str | None) -> None:
         prompt = tr("是否清理磁盘上的轨道网格与等值面缓存？") if subdir else tr("是否清理磁盘上的全部计算缓存？")
@@ -1165,8 +1268,14 @@ class SettingsDialog(QDialog):
             QMessageBox.StandardButton.Cancel,
         )
         if ans == QMessageBox.StandardButton.Yes:
-            settings.clear_cache(subdir)
+            self._clearing_cache = True
             self._refresh_cache_usage()
+
+            def done(_result, _err):
+                if isValid(self):
+                    self._clearing_cache = False
+                    self._refresh_cache_usage()
+            run_in_background(settings.clear_cache, (subdir,), on_done=done)
 
     def _on_win_preset_changed(self, _idx: int = 0) -> None:
         wh = self.combo_win_preset.currentData()
@@ -1237,10 +1346,19 @@ class SettingsDialog(QDialog):
         if raw_oq == "ultra":
             raw_oq = "ultra_high"
         self._select_combo(self.combo_orb_quality, raw_oq)
+        self.chk_orb_gpu.setChecked(settings.get("orbital_gpu", False) is True)
+        for key, switch in self._view_options.items():
+            switch.setChecked(settings.get(key, False) is True)
 
-        self.edit_orca_dir.setText(settings.resolve_orca_dir())
+        # Opening Display must not synchronously probe drives or network paths.
+        path = str(settings.get("orca_dir") or settings.get("orca_exe") or settings.get("orca_path") or "")
+        if os.path.basename(path).lower() in {"orca.exe", "orca_2mkl.exe"}:
+            path = os.path.dirname(path)
+        self.edit_orca_dir.setText(path)
         self.edit_wsl_orca_dir.setText(str(settings.get("wsl_orca_dir", "") or ""))
         self.edit_nbo_path.setText(str(settings.get("nbo_exe_path", "") or ""))
+        self.ssh_editor.set_data(settings.get("ssh_profile", {}))
+        self.cluster_editor.set_data(settings.get("ssh_scheduler", {}), settings.get("ssh_presets", {}))
         self._refresh_orca_probe()
         self._select_combo(self.combo_auto_molden, str(settings.get("auto_molden", "molden")))
         self.spin_nprocs.setValue(int(settings.get("default_nprocs", 16) or 16))
@@ -1263,9 +1381,9 @@ class SettingsDialog(QDialog):
         self.edit_export_dir.setText(str(settings.get("export_dir", "") or ""))
         self.spin_cache_limit.setValue(int(settings.get("cache_limit_mb", 20480) or 20480))
         self.lbl_cache_limit_gb.setText(f"{self.spin_cache_limit.value() / 1024.0:.1f} GB")
-        self._refresh_cache_usage()
 
-    def _collect_payload(self) -> dict:
+    def _collect_payload(self, *, draft=False) -> dict:
+        from dataclasses import asdict
         fmt = str(self.combo_export_fmt.currentData() or "png")
         return {
             "language": str(self.combo_lang.currentData() or "zh_CN"),
@@ -1286,16 +1404,22 @@ class SettingsDialog(QDialog):
             "show_nonbonded": bool(self.chk_nonbonded.isChecked()),
             "table_value_coloring": bool(self.chk_table_coloring.isChecked()),
             "orbital_classic_preset": str(self.combo_orb_preset.currentData() or "semi_red_blue"),
+            "orbital_gpu": self.chk_orb_gpu.isChecked(),
+            **{key: switch.isChecked() for key, switch in self._view_options.items()},
             "orbital_quality": str(self.combo_orb_quality.currentData() or "medium"),
             "orca_dir": self.edit_orca_dir.text().strip(),
             "wsl_orca_dir": self.edit_wsl_orca_dir.text().strip(),
             "nbo_exe_path": self.edit_nbo_path.text().strip(),
+            "ssh_scheduler": self.cluster_editor.value().payload(draft=draft),
+            "ssh_presets": dict(self.cluster_editor.saved),
+            "ssh_profile": asdict(self.ssh_editor.profile()) if draft else self.ssh_editor.payload(),
             "auto_molden": str(self.combo_auto_molden.currentData() or ""),
             "default_nprocs": int(self.spin_nprocs.value()),
             "default_maxcore_mb": int(self.spin_maxcore.value()),
             "mouse_invert_zoom": bool(self.chk_invert_zoom.isChecked()),
             "mouse_zoom_speed": round(self.slider_zoom_speed.value() / 100.0, 2),
             "vsepr_auto_relax": bool(self.chk_vsepr_relax.isChecked()),
+            "editor_toolbar": self.toolbar_options.value(),
             "triad_scale": round(self.slider_triad_scale.value() / 100.0, 2),
             "export_format": fmt,
             "export_resolution": str(self.combo_export_res.currentData() or "2400x1800"),
@@ -1333,15 +1457,21 @@ class SettingsDialog(QDialog):
         self.chk_table_coloring.blockSignals(True)
         self.chk_table_coloring.setChecked(bool(settings.get("table_value_coloring", True)))
         self.chk_table_coloring.blockSignals(False)
+        current = self._collect_payload(draft=True)
+        for key in ("display_preset", "mesh_quality", "bg_color", "show_axes",
+                    "show_nonbonded", "table_value_coloring"):
+            self._applied[key] = current[key]
 
     def _apply_changes(self) -> dict:
         from vendor.orcaview.molecule import resolve_preset_appearance
 
-        payload = self._collect_payload()
-        for key, val in payload.items():
-            if key in ("language", "display_preset"):
-                continue
-            settings.set(key, val)
+        from core.ssh_monitor import SSHError
+        try:
+            payload = self._collect_payload()
+        except SSHError as exc:
+            QMessageBox.warning(self, tr("提示"), str(exc))
+            return {}
+        changed = {k: v for k, v in payload.items() if self._applied.get(k) != v}
         app_cfg = settings.get("appearance", {})
         base_app = dict(app_cfg) if isinstance(app_cfg, dict) else {}
         preset_changed = (
@@ -1360,21 +1490,33 @@ class SettingsDialog(QDialog):
             app_dict = dict(base_app)
             app_dict["preset"] = payload["display_preset"]
             app_dict["bg"] = payload["bg_color"]
-        settings.set("appearance", app_dict)
+        # The dialog returns the whole snapshot, but only changed controls
+        # should invalidate live views. Apply all display changes in one pass.
+        if preset_changed or "bg_color" in changed:
+            changed.update(appearance=dict(app_dict), display_preset=payload["display_preset"],
+                           bg_color=payload["bg_color"])
+        options = ("view_detail", "view_ssao", "view_oit")
+        if any(k in changed for k in options):
+            changed.update({k: payload[k] for k in options})
+        extras = self.toolbar_options.commit_extras()
+        changed.update(extras)
+        self._applied = dict(payload)
+        payload.update(extras)
         self._loaded_preset = payload["display_preset"]
         self._preset_dirty = False
         payload["appearance"] = dict(app_dict)
 
         prev_lang = i18n.get_language()
-        i18n.set_language(payload["language"], persist=True)
+        settings.update({k: v for k, v in payload.items() if k != "display_preset"})
         if payload["language"] != prev_lang:
+            i18n.set_language(payload["language"], persist=False)
             self.retranslate_ui()
-        self.settings_applied.emit(payload)
+        self.settings_applied.emit(changed)
         return payload
 
     def _accept_changes(self) -> None:
-        self._apply_changes()
-        self.accept()
+        if self._apply_changes():
+            self.accept()
 
     def _on_reset_clicked(self) -> None:
         ans = QMessageBox.question(
@@ -1386,6 +1528,8 @@ class SettingsDialog(QDialog):
         )
         if ans != QMessageBox.StandardButton.Yes:
             return
+        self.ssh_editor.set_data({})
+        self.cluster_editor.set_data({}, {})
         self._select_combo(self.combo_lang, "zh_CN")
         self._select_combo(self.combo_font_size, T.FONT_BODY_DEFAULT)
         self.spin_win_w.setValue(1248)
@@ -1406,12 +1550,17 @@ class SettingsDialog(QDialog):
         self.chk_table_coloring.setChecked(True)
         self._select_combo(self.combo_orb_preset, "semi_red_blue")
         self._select_combo(self.combo_orb_quality, "medium")
+        self.chk_orb_gpu.setChecked(False)
+        for key, switch in self._view_options.items():
+            switch.setChecked(False)
         self._select_combo(self.combo_auto_molden, "molden")
         self.spin_nprocs.setValue(16)
         self.spin_maxcore.setValue(1500)
         self.chk_invert_zoom.setChecked(False)
         self.slider_zoom_speed.setValue(100)
         self.chk_vsepr_relax.setChecked(True)
+        self.toolbar_options.set_value({})
+        self.toolbar_options.dirty = True
         self.slider_triad_scale.setValue(100)
         self._select_combo(self.combo_export_fmt, "png")
         self._select_combo(self.combo_export_res, "2400x1800")
@@ -1424,7 +1573,8 @@ class SettingsDialog(QDialog):
     def retranslate_ui(self) -> None:
         """切换语言时原地刷新对话框全部可见文案，保留未保存输入。"""
         cur_tab = self._tab_keys[max(0, self.nav.currentRow())]
-        snap = self._collect_payload()
+        snap = self._collect_payload(draft=True)
+        loaded, dirty = self._loaded_preset, self._preset_dirty
         self.setWindowTitle(tr("设置"))
         for idx, (key, _icon_name) in enumerate(_NAV_ITEMS):
             self.nav.item(idx).setText(_nav_title(key))
@@ -1444,6 +1594,7 @@ class SettingsDialog(QDialog):
         self.stack.addWidget(self._wrap_scroll(self._build_storage_page()))
         self.stack.addWidget(self._wrap_scroll(self._build_update_page()))
         self._apply_snapshot_to_widgets(snap)
+        self._loaded_preset, self._preset_dirty = loaded, dirty
         if self._last_update_result is not None:
             self._render_update_result(self._last_update_result)
         self.open_tab(cur_tab)
@@ -1469,7 +1620,15 @@ class SettingsDialog(QDialog):
         self.chk_table_coloring.setChecked(snap["table_value_coloring"])
         self._select_combo(self.combo_orb_preset, snap["orbital_classic_preset"])
         self._select_combo(self.combo_orb_quality, snap["orbital_quality"])
+        self.chk_orb_gpu.setChecked(snap["orbital_gpu"])
+        for key, switch in self._view_options.items():
+            switch.setChecked(snap.get(key, False) is True)
         self.edit_orca_dir.setText(snap["orca_dir"])
+        self.edit_wsl_orca_dir.setText(snap.get("wsl_orca_dir", ""))
+        self.edit_nbo_path.setText(snap.get("nbo_exe_path", ""))
+        self.ssh_editor.set_data(snap.get("ssh_profile"))
+        self.cluster_editor.set_data(snap.get("ssh_scheduler"), snap.get("ssh_presets"))
+        self.toolbar_options.set_value(snap.get("editor_toolbar", {}))
         self.chk_vsepr_relax.setChecked(bool(snap.get("vsepr_auto_relax", True)))
         self.slider_triad_scale.setValue(
             int(round(max(0.5, min(1.6, float(snap.get("triad_scale", 1.0) or 1.0))) * 100))

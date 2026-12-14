@@ -20,6 +20,8 @@ from typing import Any
 
 from core.settings import cache_dir, source_cache_key
 
+CACHE_REVISION = 4
+
 
 def _write_json_atomic(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -41,7 +43,7 @@ def _read_part(path: Path, doc: dict, name: str) -> dict:
     part = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(part, dict) or part.get("shard") != name:
         raise ValueError("Invalid shard")
-    if doc.get("cache_rev") == 3 and part.get("revision") != doc.get("revision"):
+    if doc.get("cache_rev") == CACHE_REVISION and part.get("revision") != doc.get("revision"):
         raise ValueError("Stale shard")
     return part
 
@@ -144,7 +146,7 @@ def write_sharded_json(doc: dict, source_path: str | Path, *,
         summary["n_md_steps"] = len(md_steps)
 
     summary["shards"] = shards
-    summary["cache_rev"] = 3
+    summary["cache_rev"] = CACHE_REVISION
     summary["revision"] = stamp
     if revision is not None:
         if source_revision(src) != revision:
@@ -154,7 +156,7 @@ def write_sharded_json(doc: dict, source_path: str | Path, *,
     _write_json_atomic(main_path, summary)
     doc["shards"] = shards
     doc["revision"] = stamp
-    doc["cache_rev"] = 3
+    doc["cache_rev"] = CACHE_REVISION
     doc["json_path"] = str(main_path)
     return shards
 
@@ -184,7 +186,7 @@ def read_cached_sharded_json(
         return None
     if (
         doc.get("schema_version") != schema_version
-        or doc.get("cache_rev") != 3
+        or doc.get("cache_rev") != CACHE_REVISION
         or doc.get("revision") != [source_cache_key(src), *revision]
         or doc.get("source_file") != src.name
     ):

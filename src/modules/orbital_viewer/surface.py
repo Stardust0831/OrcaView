@@ -8,9 +8,12 @@
 """
 from __future__ import annotations
 
+from core.cancellation import checkpoint
+
 import numpy as np
 
 from modules.orbital_viewer.basis import Grid
+from .preview_grid import PreviewGrid
 
 
 class Surface:
@@ -55,6 +58,8 @@ def extract_surface(values: np.ndarray, grid: Grid, level: float,
                     sign: int = 1, *, _gradients=None) -> Surface:
     """从网格值里提取 ``values == sign*level`` 的等值面，并计算平滑解析场梯度顶点外法线。"""
     from vendor.orcaview.isosurface import extract_surface as _vendor_extract, trilinear
+    if isinstance(grid, PreviewGrid):
+        return grid.to_world(extract_surface(values, grid.unit_grid(), level, sign))
     d = _vendor_extract(values, grid, level, sign)
     verts, faces = d["vertices"], d["faces"]
     vert_normals = d.get("vert_normals")
@@ -89,8 +94,15 @@ def extract_surface(values: np.ndarray, grid: Grid, level: float,
 
 def extract_both(values: np.ndarray, grid: Grid, level: float) -> list[Surface]:
     """正、负两个相位的等值面（优先单趟 C++20 块跳双相提取，零 9*F 面展开；缺失时回退 NumPy）。"""
+    if isinstance(grid, PreviewGrid):
+        return [grid.to_world(s) for s in extract_both(values, grid.unit_grid(), level)]
     lvl = float(level)
     if np.isfinite(lvl) and lvl > 0.0:
+        from .gpu import surfaces
+        pair = surfaces(values, grid, lvl)
+        if pair is not None:
+            return [Surface(**mesh) for mesh in pair]
+        checkpoint()
         try:
             from vendor.orcaview.iso_native import extract_both_isosurfaces_native
             pair = extract_both_isosurfaces_native(values, grid, lvl)
@@ -113,6 +125,7 @@ def extract_both(values: np.ndarray, grid: Grid, level: float) -> list[Surface]:
     grads = None if _native_ok() else np.gradient(values)
     out: list[Surface] = []
     for sign in (1, -1):
+        checkpoint()
         s = extract_surface(values, grid, level, sign=sign, _gradients=grads)
         if not s.is_empty:
             out.append(s)
@@ -141,6 +154,7 @@ def apply_analytical_normals(
     if not surfaces:
         return surfaces
     for s in surfaces:
+        checkpoint()
         if s.is_empty:
             continue
         if getattr(s, "_grid_vert_normals", None) is None and s.vert_normals is not None:

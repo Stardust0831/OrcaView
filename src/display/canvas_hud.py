@@ -34,6 +34,7 @@ class CanvasHud(QFrame):
 
     def __init__(self, parent: QWidget | None = None, *, edit_mode: bool = False):
         super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation, True)
         self.setObjectName("canvasHud")
         self.setFixedHeight(T.HUD_H)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)

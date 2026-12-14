@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+from core.cancellation import checkpoint
+
 from dataclasses import dataclass, field
 import json
 import os
@@ -339,6 +341,8 @@ def _parse_stream(line_iter, *, source: str = "", total_bytes: int = 0,
     _report(3, "开始读取 Molden 文件…")
 
     for raw in line_iter:
+        if line_no % 1024 == 0:
+            checkpoint()
         line_no += 1
         bytes_read += len(raw) + 1
         s = raw.strip()
@@ -551,6 +555,7 @@ def _try_load_molden_index_cache(
         ]
         mo_spans: list[tuple[int, int]] = []
         for idx, o in enumerate(hdr["orbitals"]):
+            checkpoint()
             molden.orbitals.append(Orbital(
                 index=idx,
                 sym=str(o[0]),
@@ -569,6 +574,7 @@ def _try_load_molden_index_cache(
             progress(85, "命中偏移索引缓存，载入前线轨道系数…")
         with open(path, "rb") as fh:
             for idx, orb in enumerate(molden.orbitals):
+                checkpoint()
                 start, end = mo_spans[idx]
                 label = orb.sym or str(orb.index + 1)
                 if idx in initial_set:
@@ -584,6 +590,7 @@ def _try_load_molden_index_cache(
             progress(100, f"解析完成（{len(molden.atoms)} 原子 · {len(molden.orbitals)} 轨道）")
         return molden
     except Exception:  # noqa: BLE001
+        checkpoint()
         return None
 
 
@@ -707,6 +714,8 @@ def _parse_file_lazy(
     with open(path, "rb", buffering=1024 * 1024) as fh:
         pos = 0
         for raw_b in fh:
+            if line_no % 1024 == 0:
+                checkpoint()
             line_start = pos
             pos += len(raw_b)
             line_no += 1
@@ -846,6 +855,7 @@ def _parse_file_lazy(
         _report(88, "载入前线轨道系数…")
 
         for idx, orb in enumerate(molden.orbitals):
+            checkpoint()
             start, end = mo_spans[idx]
             label = orb.sym or str(orb.index + 1)
             if idx in initial_set:
@@ -871,6 +881,7 @@ def parse_molden(path: str | Path, *,
     """流式高速读取 .molden / .molden.input → Molden，默认仅即时解析 HOMO-3..LUMO+3（8 条前线）系数。"""
     p = Path(path)
     try:
+        checkpoint()
         st = p.stat()
         total_bytes = st.st_size
         mtime_ns = st.st_mtime_ns

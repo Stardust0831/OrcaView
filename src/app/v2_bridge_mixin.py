@@ -42,6 +42,7 @@ class V2BridgeMixin:
         self._v2_prog_bridge = _ProgressSignalBridge(self)
         self._v2_prog_bridge.updated.connect(self._on_v2_progress)
         self._v2_overlay = LoadingProgressOverlay(self)
+        self._v2_overlay.cancel.clicked.connect(self._cancel_active_load)
         self._v2_priority_dock: QDockWidget | None = None
         self._v2_priority_panel = None
         self._orbital_sub_sidebar: RightFlushSubSidebar | None = None
@@ -86,6 +87,8 @@ class V2BridgeMixin:
             # 首次载入文件：使用不透明遮罩，进度走完直接显示分子（避免中途闪现空白页与画布初始化）
             opaque = bool(owner_doc.get("loading")) and not owner_doc.get("loaded")
         if getattr(self, "_v2_overlay", None) is not None:
+            self._v2_overlay.cancel.setVisible(bool(
+                isinstance(owner_doc, dict) and owner_doc.get("_load_token") and owner_doc.get("loading")))
             self._v2_overlay.show_progress(pct, stage, opaque=opaque, rect=self._v2_overlay_rect())
 
     def _sync_results_spinner(self, doc: dict | None = None) -> None:
@@ -1025,7 +1028,8 @@ class V2BridgeMixin:
                 self._open_job_submit(initial_tab="chain", queue_mode="parallel")
             else:
                 from modules.job_scheduler import open_dialog
-                w = open_dialog(parent=self)
+                from modules.job_submit.cluster_submit import ClusterBatchPanel
+                w = open_dialog(parent=self, ssh_panel=ClusterBatchPanel(self._open_remote_output))
                 self._track_child_window(w, delete_on_close=True)
         elif action_id == "processes":
             from modules.process_manager import open_dialog
@@ -1168,7 +1172,7 @@ class V2BridgeMixin:
             if (self._doc_by_path(None) is not doc or current_symbols != symbols
                     or not np.allclose(current, expected, atol=1e-6, rtol=0)):
                 self.lbl_status.setText("结构已切换或修改，请重新打开此工具。")
-                return
+                return False
             if not self._editing:
                 self._enter_edit_mode()
             vc = self._editor_vc
@@ -1186,6 +1190,7 @@ class V2BridgeMixin:
                 vc._suppress_symmetry_constraint = False
             expected[:] = new_coords
             self.lbl_status.setText(message)
+            return True
         return apply
 
     def _open_atom_groups(self):
@@ -1352,13 +1357,12 @@ class V2BridgeMixin:
             lbl.hide()
 
     def _on_symmetry_constraint_changed(self, doc, session) -> None:
+        if doc is not self._doc_by_path(None):
+            return
         if doc is not None:
             doc["symmetry_session"] = session
         if getattr(self, "_editing", False) and self._editor_vc is not None:
             self._editor_vc._symmetry_session = session
-            syms, pts = self._current_geometry()
-            if syms:
-                session.refresh_frame(syms, pts)
         self._refresh_symmetry_status_bar()
 
     def _on_editor_symmetry_changed(self, *, live: bool = False) -> None:
@@ -1366,25 +1370,37 @@ class V2BridgeMixin:
         sess = doc.get("symmetry_session") if doc else None
         if sess is None or not sess.enabled:
             return
+        request = doc["symmetry_request"] = object()
         if live and not sess.always_track:
             return
         syms, pts = self._current_geometry()
-        if not syms:
-            return
         card = self._structure_panels.get("symmetry")
         if card is not None and card.widget() is not None:
             card.geometry_source = (syms, pts)
             card.widget().set_structure(syms, pts)
-        elif sess.always_track:
-            from modules.symmetry_analyzer import detect_point_group
-            try:
-                res = detect_point_group(syms, pts, tolerance=sess.tolerance)
-                sess.current_pg = res.point_group
-                if sess.is_constraining():
-                    sess.refresh_frame(syms, pts)
+            return
+        if not syms:
+            sess.release()
+            sess.current_pg = ""
+            self._refresh_symmetry_status_bar()
+            return
+
+        # 隐藏工具时也在每次提交后异步更新。旧文档或旧几何的结果不得覆盖当前状态。
+        from core.tasks import run_in_background
+        from modules.symmetry_analyzer import detect_point_group
+        from shiboken6 import isValid
+
+        def done(result, error):
+            if (not isValid(self) or doc.get("symmetry_request") is not request
+                    or doc.get("symmetry_session") is not sess or not sess.enabled):
+                return
+            sess.current_pg = result.point_group if not error else ""
+            if sess.is_constraining() and not sess.matches_frame(syms, pts):
+                sess.release()
+            if doc is self._doc_by_path(None):
                 self._refresh_symmetry_status_bar()
-            except Exception:  # noqa: BLE001
-                pass
+
+        run_in_background(detect_point_group, (syms, pts, sess.tolerance), on_done=done)
 
     def _v2_open_symmetry(self) -> None:
         symbols, coords = self._current_geometry()
@@ -1403,12 +1419,16 @@ class V2BridgeMixin:
             if doc is not None:
                 doc["symmetry_session"] = sess
         widget = build_widget(symbols, coords, session=sess)
-        apply = self._geometry_update_handler(symbols, coords)
-        widget.symmetrized.connect(
-            lambda positions, pg, w=widget: apply(
-                positions, f"已对称化至 {pg}", rebond=w.rebond_after_symmetrize()
-            )
-        )
+        if doc is not None:
+            doc["symmetry_request"] = None
+
+        def commit_projection(source_symbols, source_coords, positions, pg):
+            if self._doc_by_path(None) is not doc:
+                return False
+            apply = self._geometry_update_handler(source_symbols, source_coords)
+            return apply(positions, f"已对称化至 {pg}", rebond=widget.rebond_after_symmetrize())
+
+        widget.commit_projection = commit_projection
         widget.constraint_changed.connect(
             lambda s, d=doc: self._on_symmetry_constraint_changed(d, s)
         )

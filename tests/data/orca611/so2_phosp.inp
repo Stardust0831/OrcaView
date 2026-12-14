@@ -1,0 +1,13 @@
+! B3LYP def2-SVP TightSCF ESD(PHOSP) RI-SOMF(1X)
+%tddft
+ nroots 5
+ dosoc true
+ tda false
+ iroot 1
+end
+%esd
+ GSHessian "so2_gs.hess"
+ TSHessian "so2_ts.hess"
+ Dele 20726.0335
+end
+* xyzfile 0 1 so2_gs.xyz

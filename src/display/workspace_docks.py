@@ -105,6 +105,7 @@ class FloatingToolCard(QFrame):
         external: bool = False,
     ):
         super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation, True)
         self.setObjectName("floatingToolCard")
         self.setProperty("floatingCard", True)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -478,6 +479,7 @@ class RightFlushSubSidebar(QFrame):
         width: int = 252,
     ):
         super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation, True)
         self.setObjectName("rightFlushSubSidebar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)

@@ -1562,6 +1562,14 @@ class GimbalMixin:
         else:
             self._draw_gimbal(pivot, basis=basis, drag_info=drag_info)
 
+    def _preview_positions(self, drag, rotation, shift):
+        coords = self._coords.copy()
+        coords[drag] = coords[drag] @ rotation.T + shift
+        session = getattr(self, "_symmetry_session", None)
+        if session is not None and session.is_constraining():
+            return session.preview_coords(self._symbols, self._coords, coords)
+        return coords
+
     def _gimbal_apply_preview_rt(self, rotation: np.ndarray, shift: np.ndarray) -> None:
         """基于初始快照实时更新 3D 预览（整分子刚体矩阵 / 原地 GPU 网格直写 / 兼容占位回退）。"""
         if self._gimbal_preview is None:
@@ -1575,9 +1583,7 @@ class GimbalMixin:
         if isinstance(partial, tuple) and len(partial) == 2 and partial[0] == "inplace_mesh":
             from . import geometry
             st = partial[1]
-            coords = self._coords.copy()
-            drag = st["drag_indices"]
-            coords[drag] = coords[drag] @ rotation.T + shift
+            coords = self._preview_positions(st["drag_indices"], rotation, shift)
 
             moving_atoms = st["moving_atoms"]
             moving_vis = st["moving_vis"]
@@ -1614,9 +1620,7 @@ class GimbalMixin:
             return
 
         atoms, bonds, guides, colors, edge_colors, pairs, indices, directions, moving_sites = partial
-        coords = self._coords.copy()
-        drag = self._gimbal_drag_indices
-        coords[drag] = coords[drag] @ rotation.T + shift
+        coords = self._preview_positions(self._gimbal_drag_indices, rotation, shift)
         atoms.set_data(
             pos=coords, size=2.5 * self._atom_radii, edge_width_rel=0.10,
             face_color=colors, edge_color=edge_colors,
@@ -1745,9 +1749,13 @@ class GimbalMixin:
                 bond_cache = None
 
             drag_indices = [int(i) for i in self._gimbal_drag_indices]
-            drag_set = set(drag_indices)
+            session = getattr(self, "_symmetry_session", None)
+            moving = drag_indices
+            if session is not None and session.is_constraining():
+                moving = session.expand_indices(self._symbols, self._coords, drag_indices)
+            drag_set = set(moving)
             idx_to_vis = atom_cache["idx_to_vis"]
-            moving_pairs = [(a, idx_to_vis[a]) for a in drag_indices if a in idx_to_vis]
+            moving_pairs = [(a, idx_to_vis[a]) for a in moving if a in idx_to_vis]
             moving_atoms = np.asarray([p[0] for p in moving_pairs], dtype=int)
             moving_vis = np.asarray([p[1] for p in moving_pairs], dtype=int)
 

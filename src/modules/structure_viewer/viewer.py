@@ -17,6 +17,7 @@ vispy.use("pyside6")
 
 from vispy.scene import SceneCanvas, visuals  # noqa: E402
 
+from vendor.orcaview.compositing import Compositor
 from vendor.orcaview.camera import (  # noqa: E402
     QuatTurntableCamera, fit_view_to_coords, pan_view, roll_around_pivot, rotate_around_pivot,
     screen_axes_world, screen_to_world_delta, set_camera_fov_seamless,
@@ -36,7 +37,8 @@ from vendor.orcaview.molecule import (  # noqa: E402
 
 from core import settings, ui_tokens as T  # noqa: E402
 from core.i18n import tr  # noqa: E402
-from core.logs import swallowed  # noqa: E402
+from core.logs import swallowed
+from . import instances  # noqa: E402
 from core.elements import lookup  # noqa: E402
 from modules.structure_viewer.geometry import (  # noqa: E402
     QUALITY, ambient_exposure, atom_radius, build_atom_mesh, build_bond_fast_buffers,
@@ -49,10 +51,6 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF  # noqa: E402
 from PySide6.QtWidgets import QWidget  # noqa: E402
 
 # 选中发光大气层主色（电光天蓝，在白底及所有元素色上均通透醒目）
-HILITE = (0.06, 0.62, 1.0, 0.90)
-HALO_COLOR = (0.06, 0.62, 1.0)
-HALO_CORE = (0.72, 0.94, 1.0)
-FROZEN_CAGE_COLOR = (0.14, 0.44, 0.88, 0.88)
 GHOST_ATOM_ALPHA = 0.09
 GHOST_BOND_ALPHA = 0.07
 LABEL_COLOR = "#1F2430"
@@ -93,14 +91,6 @@ def _point_in_polygon(x: float, y: float, poly: list[tuple[float, float]]) -> bo
     return inside
 
 
-def _has_mod(mods, name: str) -> bool:
-    want = name.lower()
-    aliases = ("control", "ctrl") if want in ("control", "ctrl") else (want,)
-    for m in (mods or ()):
-        s = (getattr(m, "name", None) or str(m)).lower()
-        if any(a in s for a in aliases):
-            return True
-    return False
 
 # 鼠标绑定：左键拖动=绕重心旋转，Shift+左键/中键拖动=平移，滚轮=光标中心缩放，
 # Ctrl+左键=仅选择（单击多选/拖动框选，禁用缩放与滚转），右键拖动=框选，右键单击=菜单
@@ -140,18 +130,30 @@ def precompute_structure_buffers(
     if isinstance(appearance, dict):
         app.update({k: v for k, v in appearance.items() if k in DEFAULT_APPEARANCE})
     subdiv, radial = _mesh_lod(len(symbols), quality)
-    am = build_atom_mesh(
-        symbols, coords, subdiv,
-        scheme=app["scheme"], mono=tuple(app["mono_color"]),
-        scale=float(app["atom_scale"]),
-        color_overrides=app.get("color_overrides"),
-    )
     if bond_overrides:
         bonds = [(int(i), int(j)) for i, j, o in bond_overrides if float(o) > 1e-6]
         orders = [float(o) for _, _, o in bond_overrides if float(o) > 1e-6]
     else:
         bonds = guess_bonds(symbols, coords)
         orders = guess_bond_orders(symbols, coords, bonds)
+    from core.cancellation import checkpoint
+    checkpoint()
+    if len(symbols) > 500 and instances.capable:
+        exposure = None
+        scale = float(app["atom_scale"])
+        if app.get("publication"):
+            radii = np.array([atom_radius(s) * scale for s in symbols], dtype=np.float32)
+            exposure = ambient_exposure(icosphere(subdiv)[0], coords, radii)
+            checkpoint()
+        return dict(quality=quality, preset=app.get("preset"), subdiv=subdiv, radial=radial,
+                    bonds=bonds, orders=orders, exposure=exposure, atom_scale=scale)
+    am = build_atom_mesh(
+        symbols, coords, subdiv,
+        scheme=app["scheme"], mono=tuple(app["mono_color"]),
+        scale=float(app["atom_scale"]),
+        color_overrides=app.get("color_overrides"),
+    )
+    checkpoint()
     bm = build_bond_mesh(
         symbols, coords, bonds, radial,
         radius=float(app["bond_radius"]),
@@ -185,7 +187,23 @@ def precompute_structure_buffers(
     }
 
 
-class StructureCanvas(SceneCanvas):
+
+from modules.structure_viewer.selection import (
+    FROZEN_CAGE_COLOR,
+    HALO_COLOR,
+    HALO_CORE,
+    HILITE,
+    _has_mod,
+)
+from modules.structure_viewer.selection import SelectionMixin
+from modules.structure_viewer.surface_layer import SurfaceLayerMixin
+
+
+class StructureCanvas(
+    SelectionMixin,
+    SurfaceLayerMixin,
+    SceneCanvas,
+):
     """纯渲染画布：吃 (symbols, coords)，吐点选事件。"""
 
     def __init__(self, bg="#FFFFFF"):
@@ -221,8 +239,7 @@ class StructureCanvas(SceneCanvas):
             if settings.get("appearance_rev", 0) < APPEARANCE_REV:
                 if not has_valid_saved:
                     self.appearance.update(MOTONG_APPEARANCE)
-                settings.set("appearance", dict(self.appearance))
-                settings.set("appearance_rev", APPEARANCE_REV)
+                settings.update({"appearance": dict(self.appearance), "appearance_rev": APPEARANCE_REV})
         except Exception:  # noqa: BLE001
             swallowed("structure_viewer.__init__")
         self._standard_appearance = (
@@ -281,6 +298,9 @@ class StructureCanvas(SceneCanvas):
         self.coords: np.ndarray = np.zeros((0, 3))
         self.face_count = 0
         self._quality: str = "high"
+        self._view_detail = settings.get('view_detail', False) is True
+        self._instance_support = None
+        self._instanced = False
         self._anim_mode: bool = False         # 振动播放期启用轻量化平滑 LOD + GPU 直写缓冲
         self._anim_vis_idx: list[int] = []
         self._anim_tpl_fv: np.ndarray | None = None
@@ -347,6 +367,9 @@ class StructureCanvas(SceneCanvas):
         self._orbital_depth_meshes: list = []
         self._orbital_wire_lines: list = []
         self._orbital_filters: list = []
+        self._effects = Compositor(oit=settings.get("view_oit", False) is True,
+                                   ssao=settings.get("view_ssao", False) is True)
+        self.events.close.connect(self._effects.release)
         self._orbital_slots: list = []
         self._hibernated_secondary: bool = False
         self._hibernated_skeleton: bool = False
@@ -398,11 +421,21 @@ class StructureCanvas(SceneCanvas):
 
     def _draw_scene(self, bgcolor=None):
         """每帧清屏前强制恢复完整 GL 写状态，防止深度预通/半透明表面状态跨帧串扰。"""
-        self.context.set_color_mask(True, True, True, True)
-        self.context.set_depth_mask(True)
-        self.context.set_depth_func("less")
-        self.context.set_state(cull_face=False)
-        super()._draw_scene(bgcolor=bgcolor)
+        if self._instance_support is None:
+            self._instance_support = instances.supported()
+            if self._use_instances() and not self._instanced:
+                self._rebuild_meshes()
+        if self._instanced:
+            try:
+                with instances.instance_draw(self.context):
+                    self._mesh_atoms.adapt(self)
+                    self._effects.draw(self, super()._draw_scene, bgcolor, self._orbital_slots)
+                return
+            except Exception:  # Driver-specific shader/extension failure.
+                swallowed("structure_viewer.instance_draw")
+                self._instance_support = False
+                self._rebuild_meshes()
+        self._effects.draw(self, super()._draw_scene, bgcolor, self._orbital_slots)
 
     # ------------------------------------------------------------ 载入
 
@@ -451,6 +484,7 @@ class StructureCanvas(SceneCanvas):
         if getattr(self, "_hibernated_secondary", False):
             return
         self._hibernated_secondary = True
+        self._effects.release()
         if self._surface_mesh is not None or self._surface_wire is not None:
             self._clear_surface_visuals()
         for slot in getattr(self, "_orbital_slots", ()):
@@ -507,6 +541,7 @@ class StructureCanvas(SceneCanvas):
             self._surface_timer.setParent(None)
         except Exception:  # noqa: BLE001
             swallowed("structure_viewer.dispose")
+        self._effects.release()
         self._surface_generation += 1
         self._surface_kind = None
         try:
@@ -608,12 +643,28 @@ class StructureCanvas(SceneCanvas):
         self._anim_mode = active
         new_lod = self._effective_lod()
         self._schedule_surface(delay=200)
-        if old_lod != new_lod and len(self.symbols):
+        if len(self.symbols) and (old_lod != new_lod or self._use_instances() != self._instanced):
             self._rebuild_meshes()
             self.update()
 
+    def set_view_options(self, options, *, rebuild=True):
+        self._effects.configure(options)
+        detail = options.get("view_detail", self._view_detail) is True
+        if detail != self._view_detail:
+            self._view_detail = detail
+            if rebuild and self._instanced:
+                self._rebuild_meshes()
+        self.update()
+
+    def _use_instances(self):
+        return bool(self._instance_support and (len(self.symbols) > 500
+                    or (len(self.symbols) >= 64 and self._anim_mode))
+                    and not self._hidden and not self._show_nonbonded
+                    and not getattr(self, "_exporting_high_res", False))
+
     def _rebuild_meshes(self, precomputed: dict | None = None) -> None:
         """（重）建球棍网格，用当前 self.symbols / self.coords / self._hidden。不重置相机。"""
+        self._instanced = False
         if not len(self.symbols):
             self._clear_overlays()
             for m in (self._mesh_atoms, self._mesh_bonds,
@@ -663,6 +714,27 @@ class StructureCanvas(SceneCanvas):
             and precomputed.get("radial") == radial
             and precomputed.get("preset", app.get("preset")) == app.get("preset")
         )
+        if self._use_instances():
+            bonds, orders = ((precomputed["bonds"], precomputed["orders"])
+                             if use_pre else self._current_bonds())
+            try:
+                exposure = (precomputed.get("exposure") if use_pre
+                            and precomputed.get("atom_scale") == app["atom_scale"] else None)
+                atoms, sticks = instances.build_instances(self, subdiv, radial, bonds, orders, exposure)
+            except Exception:
+                self._instance_support = False
+                swallowed("structure_viewer.build_instances")
+            else:
+                self._mesh_atoms, self._mesh_bonds = atoms, sticks
+                self._instanced = True
+                self._anim_tpl_fv = self._anim_radii = None
+                self._anim_ghost_bonds, self._anim_ghost_orders = [], []
+                self._cached_bonds, self._cached_orders = list(bonds), list(orders)
+                self.face_count = atoms.faces + (sticks.faces if sticks is not None else 0)
+                if self.group_highlights or self.selected or self._frozen_atoms:
+                    self._draw_selection()
+                return
+        use_pre = use_pre and "am" in precomputed
         if use_pre:
             am = precomputed["am"]
             bm = precomputed["bm"]
@@ -902,10 +974,12 @@ class StructureCanvas(SceneCanvas):
             target = ghost if pair[0] in self._hidden or pair[1] in self._hidden else visible
             target.append((pair, order))
         unchanged = (quality == self._quality and not self._show_nonbonded
-                     and not self.appearance["publication"]
+                     and (not self.appearance["publication"] or self._instanced)
                      and visible == list(zip(self._cached_bonds, self._cached_orders))
                      and ghost == list(zip(self._anim_ghost_bonds, self._anim_ghost_orders)))
         if unchanged:
+            if self.appearance["publication"]:
+                self._mesh_atoms.refresh_exposure(self.coords)
             self.set_coords(self.coords)
         else:
             self._quality = quality
@@ -917,7 +991,7 @@ class StructureCanvas(SceneCanvas):
         if refit:
             self._fit_camera(preserve_rotation=True)
 
-    def set_coords(self, coords: np.ndarray) -> None:
+    def set_coords(self, coords: np.ndarray, *, motion=None) -> None:
         """极速更新坐标（振动动画/滑杆实时位移）：含隐藏原子(Ctrl+H)也全程直写 GPU VertexBuffer，60 FPS 无卡顿。"""
         self.coords = np.asarray(coords, dtype=np.float64)
         self._cached_pivot = None
@@ -925,6 +999,16 @@ class StructureCanvas(SceneCanvas):
         self._esp_extrema_info = None
         if self._surface_kind is not None:
             self._schedule_surface(delay=200)
+        if self._instanced:
+            for item in (self._mesh_atoms, self._mesh_bonds):
+                if item is not None:
+                    item.update_coords(self.coords, motion)
+            if self._labels_on or self._custom_atom_labels is not None or self._labels is not None:
+                self._rebuild_atom_labels()
+            self._follow_vib_arrows()
+            self._follow_selection_overlays()
+            self.update()
+            return
         can_fast = (
             self._anim_tpl_fv is not None
             and (self._mesh_atoms is not None or self._mesh_atoms_ghost is not None)
@@ -1029,677 +1113,6 @@ class StructureCanvas(SceneCanvas):
                 self._dipole_arrow.order = 9
         self.update()
 
-    def set_surface_context(self, source_path: str | None = None,
-                            charges: dict | None = None) -> None:
-        """注入当前文档路径与解析电荷，供 ESP 表面计算并同步写出 `<stem>_esp.cube`。"""
-        self._surface_source_path = source_path
-        self._surface_charges = charges
-        self._surface_result = None
-
-    def set_surface(self, kind):
-        if kind == "none":
-            kind = None
-        if kind is not None and self.has_orbitals:
-            self.clear_orbital_surfaces()
-            if self.orbitals_cleared_by_surface is not None:
-                try:
-                    self.orbitals_cleared_by_surface()
-                except Exception:  # noqa: BLE001
-                    swallowed("structure_viewer.set_surface")
-        # 避免参数微调时重复销毁与重算同一 3D 表面网格
-        if kind == self._surface_kind and (
-            kind is None
-            or self._surface_mesh is not None
-            or self._surface_wire is not None
-            or self._surface_timer.isActive()
-        ):
-            return
-        self._surface_kind = kind
-        # 若缓存结果仍匹配当前表面类型且几何未变，则直接零重算恢复显示
-        if (kind is not None and self._surface_result is not None
-                and self._surface_result.get("_kind") == kind
-                and self._surface_result.get("_quality") == self._surface_quality
-                and abs(float(self._surface_result.get("_probe", 1.4)) - self._surface_probe_radius) < 1e-4):
-            self._apply_surface_visual()
-            return
-        self._schedule_surface()
-
-    def set_surface_mode(self, kind):
-        """兼容 surface_viewer 统一表面模式切换接口。"""
-        self.set_surface(None if not kind or kind == "none" else kind)
-
-    def set_surface_probe_radius(self, radius: float) -> None:
-        """调节 SAS / SES 溶剂探针半径（Å），若当前处于 SAS/SES 自动重建。"""
-        r = float(np.clip(radius, 0.5, 4.0))
-        if abs(r - self._surface_probe_radius) < 1e-4:
-            return
-        self._surface_probe_radius = r
-        self._surface_result = None
-        self.appearance["surface_probe_radius"] = r
-        if self._surface_kind in ("sas", "ses"):
-            self._schedule_surface()
-
-    @property
-    def has_orbitals(self) -> bool:
-        slots = getattr(self, "_orbital_slots", None)
-        if slots and any(getattr(s, "is_phase_active", False) for s in slots):
-            return True
-        return bool(getattr(self, "_orbital_meshes", None) or getattr(self, "_orbital_wire_lines", None))
-
-    def _ensure_orbital_slots(self) -> list:
-        if len(self._orbital_slots) == 2 and all(s.parent is not None for s in self._orbital_slots):
-            return self._orbital_slots
-        for s in list(self._orbital_slots):
-            try:
-                s.parent = None
-            except Exception:  # noqa: BLE001
-                pass
-        style_key = self._orbital_style if self._orbital_style in SURFACE_STYLE_PRESETS else "vmd_semi_rb"
-        slot_pos = IndexedOrbitalVisual(
-            base_color=self._orbital_pos_col,
-            opacity=self._orbital_opacity,
-            style=style_key,
-            order=5,
-        )
-        slot_neg = IndexedOrbitalVisual(
-            base_color=self._orbital_neg_col,
-            opacity=self._orbital_opacity,
-            style=style_key,
-            order=7,
-        )
-        self.view.add(slot_pos)
-        self.view.add(slot_neg)
-        self._orbital_slots = [slot_pos, slot_neg]
-        self._orbital_filters = [slot_pos, slot_neg]
-        return self._orbital_slots
-
-    def show_atoms(self, on: bool) -> None:
-        """控制分子球棍显隐（显示分子轨道时可单独隐藏骨架）。"""
-        self._atoms_visible = bool(on)
-        for vis in (self._mesh_atoms, self._mesh_bonds,
-                    self._mesh_atoms_ghost, self._mesh_bonds_ghost):
-            if vis is not None:
-                vis.visible = self._atoms_visible
-        self.update()
-
-    def clear_orbital_surfaces(self) -> None:
-        """清除当前画布上的分子轨道等值面（持久保留双相槽位，仅切换为不可见以实现 0 重编译恢复）。"""
-        for slot in getattr(self, "_orbital_slots", ()):
-            try:
-                slot.set_phase_visible(False)
-            except Exception:  # noqa: BLE001
-                swallowed("structure_viewer.clear_orbital_surfaces")
-        for m in (list(self._orbital_meshes) + list(self._orbital_depth_meshes)
-                  + list(self._orbital_wire_lines)):
-            try:
-                m.parent = None
-            except Exception:  # noqa: BLE001
-                swallowed("structure_viewer.clear_orbital_surfaces")
-        self._orbital_meshes = []
-        self._orbital_depth_meshes = []
-        self._orbital_wire_lines = []
-        self._last_orbital_surfaces = []
-        self.update()
-
-    def set_orbital_surfaces(
-        self,
-        surfaces: list,
-        *,
-        pos_color: tuple[float, float, float, float] | None = None,
-        neg_color: tuple[float, float, float, float] | None = None,
-        opacity: float | None = None,
-        style: str | None = None,
-        fast_preview: bool = False,
-    ) -> None:
-        """在主画布原位渲染正负相位分子轨道等值面（IndexedOrbitalVisual 持久双槽位：0 次 GLSL 重编译，9.2× 带宽缩减）。"""
-        self._hibernated_secondary = False
-        if pos_color is not None:
-            self._orbital_pos_col = tuple(float(x) for x in pos_color)
-        if neg_color is not None:
-            self._orbital_neg_col = tuple(float(x) for x in neg_color)
-        if opacity is not None:
-            self._orbital_opacity = max(0.15, min(1.0, float(opacity)))
-        if style is not None and (style in SURFACE_STYLE_PRESETS or style == "wireframe"):
-            self._orbital_style = str(style)
-
-        non_empty = [s for s in (surfaces or ()) if not getattr(s, "is_empty", False) and len(getattr(s, "faces", ())) > 0]
-        if non_empty and (self._surface_kind is not None or self._surface_mesh is not None or self._surface_wire is not None):
-            self.set_surface(None)
-
-        for m in list(self._orbital_wire_lines):
-            try:
-                m.parent = None
-            except Exception:  # noqa: BLE001
-                swallowed("structure_viewer.set_orbital_surfaces")
-        self._orbital_wire_lines = []
-        self._last_orbital_surfaces = list(non_empty)
-
-        if not non_empty:
-            for slot in getattr(self, "_orbital_slots", ()):
-                slot.set_phase_visible(False)
-            self.update()
-            return
-
-        is_wire = (self._orbital_style == "wireframe")
-        if is_wire:
-            for slot in getattr(self, "_orbital_slots", ()):
-                slot.set_phase_visible(False)
-            for surf in non_empty:
-                color = self._orbital_pos_col if surf.sign > 0 else self._orbital_neg_col
-                seg_pos, _ = extract_wireframe_edges(surf.vertices, surf.faces, max_segments=22_000)
-                if len(seg_pos):
-                    line_col = (color[0], color[1], color[2], min(1.0, max(0.25, self._orbital_opacity)))
-                    line = visuals.Line(
-                        pos=seg_pos, color=line_col, width=1.25,
-                        connect="segments", antialias=True,
-                    )
-                    line.set_gl_state(
-                        "translucent", depth_test=True, depth_mask=False,
-                        blend_func=("src_alpha", "one_minus_src_alpha", "one", "one_minus_src_alpha"),
-                    )
-                    line.order = 5
-                    self.view.add(line)
-                    self._orbital_wire_lines.append(line)
-            self.update()
-            return
-
-        is_fast = bool(fast_preview or any(getattr(s, "_fast_preview", False) for s in non_empty))
-        style_cfg = SURFACE_STYLE_PRESETS.get(self._orbital_style, SURFACE_STYLE_PRESETS["vmd_semi_rb"])
-        base_ao = float(style_cfg.get("ao_strength", 0.34))
-        eff_ao = float(self._orbital_ao_override) if self._orbital_ao_override is not None else base_ao
-        ao_strength = 0.0 if is_fast else max(0.0, min(1.0, eff_ao))
-
-        ao_map: dict[int, np.ndarray | None] = {}
-        if ao_strength > 0.0:
-            need_compute = any(
-                getattr(s, "_occ_cache", None) is None
-                or len(getattr(s, "_occ_cache", ())) != len(s.vertices)
-                for s in non_empty
-            )
-            if need_compute:
-                radii = (np.array([atom_radius(s) * float(self.appearance.get("atom_scale", 1.0))
-                                   for s in self.symbols], dtype=np.float32)
-                         if len(self.symbols) == len(self.coords) else None)
-                raw_ao = compute_orbital_ao(
-                    non_empty,
-                    self.coords,
-                    radii,
-                    bond_pairs=self._cached_bonds,
-                    bond_radius=float(self.appearance.get("bond_radius", 0.14)),
-                    strength=0.75,
-                )
-                for s, a in zip(non_empty, raw_ao):
-                    try:
-                        s._occ_cache = ((1.0 - a) / np.float32(0.75)).astype(np.float32)
-                        s._occ_cache_n = len(self.coords)
-                    except Exception:  # noqa: BLE001
-                        swallowed("structure_viewer.set_orbital_surfaces")
-            for s in non_empty:
-                occ = getattr(s, "_occ_cache", None)
-                if occ is not None and len(occ) == len(s.vertices):
-                    ao_map[id(s)] = np.clip(1.0 - np.float32(ao_strength) * occ, 0.24, 1.0).astype(np.float32)
-
-        slot_pos, slot_neg = self._ensure_orbital_slots()
-        pos_surf = next((s for s in non_empty if s.sign > 0), None)
-        neg_surf = next((s for s in non_empty if s.sign < 0), None)
-
-        for slot, surf, col in (
-            (slot_pos, pos_surf, self._orbital_pos_col),
-            (slot_neg, neg_surf, self._orbital_neg_col),
-        ):
-            if surf is not None:
-                slot.set_surface_data(
-                    surf.vertices,
-                    getattr(surf, "vert_normals", None),
-                    surf.faces,
-                    ao_map.get(id(surf)),
-                    base_color=col,
-                    style=self._orbital_style,
-                    opacity=self._orbital_opacity,
-                )
-            else:
-                slot.set_phase_visible(False)
-
-        self._sync_orbital_filter_states()
-        self._sort_orbital_phase_orders()
-        self.update()
-
-    def set_orbital_style(self, style: str) -> None:
-        """切换分子轨道等值面材质（即时应用对应 VMD 光照方程与 AO 强度，并重置单项材质覆盖）。"""
-        if style not in SURFACE_STYLE_PRESETS and style != "wireframe":
-            return
-        self._orbital_style = str(style)
-        self._orbital_ao_override = None
-        self._orbital_mat_overrides = {"shininess": None, "transmode": None, "outline": None}
-        try:
-            settings.set("orbital_style", self._orbital_style)
-        except Exception:  # noqa: BLE001
-            swallowed("structure_viewer.set_orbital_style")
-        if not self._last_orbital_surfaces:
-            return
-        self.set_orbital_surfaces(
-            self._last_orbital_surfaces,
-            pos_color=self._orbital_pos_col,
-            neg_color=self._orbital_neg_col,
-            opacity=self._orbital_opacity,
-            style=self._orbital_style,
-        )
-
-    def set_orbital_opacity(self, opacity: float) -> None:
-        self._orbital_opacity = max(0.15, min(1.0, float(opacity)))
-        if self._orbital_style == "wireframe" and self._last_orbital_surfaces:
-            self.set_orbital_surfaces(
-                self._last_orbital_surfaces,
-                pos_color=self._orbital_pos_col,
-                neg_color=self._orbital_neg_col,
-                opacity=self._orbital_opacity,
-                style="wireframe",
-            )
-            return
-        if self._orbital_filters:
-            for flt in self._orbital_filters:
-                if hasattr(flt, "set_opacity"):
-                    flt.set_opacity(self._orbital_opacity)
-            self.update()
-
-    def set_orbital_colors(
-        self,
-        pos_color: tuple[float, float, float, float],
-        neg_color: tuple[float, float, float, float],
-    ) -> None:
-        self._orbital_pos_col = tuple(float(x) for x in pos_color)
-        self._orbital_neg_col = tuple(float(x) for x in neg_color)
-        if self._orbital_style != "wireframe" and len(self._orbital_slots) == 2:
-            self._orbital_slots[0].set_base_color(self._orbital_pos_col)
-            self._orbital_slots[1].set_base_color(self._orbital_neg_col)
-            self.update()
-            return
-        if self._last_orbital_surfaces:
-            self.set_orbital_surfaces(
-                self._last_orbital_surfaces,
-                pos_color=self._orbital_pos_col,
-                neg_color=self._orbital_neg_col,
-                opacity=self._orbital_opacity,
-                style=self._orbital_style,
-            )
-
-    def set_surface_color(self, rgb: tuple[float, float, float]) -> None:
-        """即时修改 VDW/SAS/SES 表面颜色（零重算网格）。"""
-        col = tuple(float(c) for c in rgb[:3])
-        self._surface_color = col
-        self.appearance["surface_color"] = col
-        try:
-            settings.set("appearance", dict(self.appearance))
-        except Exception:  # noqa: BLE001
-            swallowed("structure_viewer.set_surface_color")
-        if self._surface_result is not None and self._surface_kind not in (None, "esp"):
-            self._apply_surface_visual()
-        elif self._surface_mesh is not None and self._surface_kind != "esp":
-            self._surface_mesh.color = (*col, 1.0)
-            self.update()
-
-    def set_surface_opacity(self, opacity: float) -> None:
-        """即时调节表面不透明度（0.05~1.0，零重算网格；半透明自动启用深度预通玻璃菲涅尔质感）。"""
-        op = float(np.clip(opacity, 0.05, 1.0))
-        self._surface_opacity = op
-        self.appearance["surface_opacity"] = op
-        try:
-            settings.set("appearance", dict(self.appearance))
-        except Exception:  # noqa: BLE001
-            swallowed("structure_viewer.set_surface_opacity")
-        if self._surface_style == "wireframe" and self._surface_result is not None:
-            self._apply_surface_visual()
-            return
-        if self._surface_mesh is not None:
-            f = self._surface_mesh.shading_filter
-            if f is not None and hasattr(f, "set_opacity"):
-                f.set_opacity(op)
-            elif op >= 0.99:
-                self._surface_mesh.set_gl_state("opaque", depth_test=True, depth_mask=True)
-                self._surface_mesh.order = 6
-            else:
-                self._surface_mesh.set_gl_state("translucent", depth_test=True, depth_mask=False)
-                self._surface_mesh.order = 6
-            self.update()
-
-    def set_surface_style(self, style: str) -> None:
-        """零网格重算切换分子表面光学材质（支持 7 套 GLSL 材质 + Wireframe 网格线框）。"""
-        if style not in SURFACE_STYLE_PRESETS and style != "wireframe":
-            return
-        prev = self._surface_style
-        self._surface_style = str(style)
-        self.appearance["surface_style"] = self._surface_style
-        try:
-            settings.set("appearance", dict(self.appearance))
-        except Exception:  # noqa: BLE001
-            swallowed("structure_viewer.set_surface_style")
-        if self._surface_result is None or self._surface_kind is None:
-            return
-        # 若从玻璃材质切到另一套玻璃材质且 AO 状态不变，可直接秒改 Uniform
-        ao_prev = prev not in ("wireframe", "glass_bubble")
-        ao_now = self._surface_style not in ("wireframe", "glass_bubble")
-        if (prev != "wireframe" and self._surface_style != "wireframe"
-                and ao_prev == ao_now and self._surface_mesh is not None):
-            f = self._surface_mesh.shading_filter
-            if f is not None and hasattr(f, "set_style"):
-                f.set_style(self._surface_style)
-                self.update()
-                return
-        self._apply_surface_visual()
-
-    def set_esp_colormap(self, cmap_key: str) -> None:
-        """零网格重算切换 ESP 静电势色带（bwr / turbo / rdbu）。"""
-        if cmap_key not in ESP_COLORMAPS:
-            return
-        if cmap_key == self._esp_colormap:
-            return
-        self._esp_colormap = str(cmap_key)
-        self.appearance["esp_colormap"] = self._esp_colormap
-        try:
-            settings.set("appearance", dict(self.appearance))
-        except Exception:  # noqa: BLE001
-            swallowed("structure_viewer.set_esp_colormap")
-        if self._surface_kind == "esp" and self._surface_result is not None:
-            self._apply_surface_visual()
-
-    def set_esp_vmax(self, vmax: float) -> None:
-        """零网格重算调节 ESP 色标范围 ±vmax（0 表示自动 98% 分位）。"""
-        v = max(0.0, float(vmax))
-        if abs(v - self._esp_vmax_override) < 1e-6:
-            return
-        self._esp_vmax_override = v
-        if self._surface_kind == "esp" and self._surface_result is not None:
-            self._apply_surface_visual()
-
-    def set_esp_extrema_visible(self, on: bool) -> None:
-        """显隐 ESP 表面全局正/负极值点标记球（蓝=最大正电势，红=最小负电势）。"""
-        flag = bool(on)
-        if flag == self._esp_show_extrema:
-            return
-        self._esp_show_extrema = flag
-        if self._surface_kind == "esp" and self._surface_result is not None:
-            self._rebuild_esp_extrema()
-            self.update()
-
-    def esp_extrema_summary(self) -> tuple[float, float] | None:
-        """返回当前 ESP 表面 (min_au, max_au)，无 ESP 数据返回 None。"""
-        return self._esp_extrema_info
-
-    def set_surface_quality(self, quality: str) -> None:
-        """切换表面精细度（coarse / medium / fine / ultra）；若表面开启则后台重建。"""
-        if quality == self._surface_quality:
-            return
-        self._surface_quality = str(quality)
-        self._surface_result = None
-        self.appearance["surface_quality"] = self._surface_quality
-        try:
-            settings.set("appearance", dict(self.appearance))
-        except Exception:  # noqa: BLE001
-            swallowed("structure_viewer.set_surface_quality")
-        if self._surface_kind:
-            self._schedule_surface()
-
-    def _clear_surface_visuals(self) -> None:
-        for attr in ("_surface_depth_mesh", "_surface_mesh", "_surface_wire"):
-            vis = getattr(self, attr, None)
-            if vis is not None:
-                try:
-                    vis.parent = None
-                except Exception:  # noqa: BLE001
-                    swallowed("structure_viewer._clear_surface_visuals")
-                setattr(self, attr, None)
-        for vis in self._surface_extrema_meshes:
-            try:
-                vis.parent = None
-            except Exception:  # noqa: BLE001
-                swallowed("structure_viewer._clear_surface_visuals")
-        self._surface_extrema_meshes = []
-
-    def _schedule_surface(self, delay=0):
-        if (self._surface_kind is None and self._surface_mesh is None
-                and self._surface_wire is None and not self._surface_timer.isActive()):
-            if self.surface_colorbar_changed:
-                self.surface_colorbar_changed(None)
-            return
-        self._surface_generation += 1
-        self._surface_timer.stop()
-        if self._surface_kind is None:
-            self._esp_extrema_info = None
-        else:
-            self._surface_result = None
-        self._clear_surface_visuals()
-        self.update()
-        if self._surface_kind != "esp" and self.surface_colorbar_changed:
-            self.surface_colorbar_changed(None)
-        if self._surface_kind and not self._anim_mode and len(self.coords):
-            self._surface_timer.start(delay)
-
-    def _rebuild_esp_extrema(self) -> None:
-        for vis in self._surface_extrema_meshes:
-            try:
-                vis.parent = None
-            except Exception:  # noqa: BLE001
-                swallowed("structure_viewer._rebuild_esp_extrema")
-        self._surface_extrema_meshes = []
-        res = self._surface_result
-        if (not self._esp_show_extrema or res is None or self._surface_kind != "esp"
-                or "esp_values" not in res or not len(res["esp_values"])):
-            return
-        vals = np.asarray(res["esp_values"], dtype=np.float64)
-        verts = np.asarray(res["vertices"], dtype=np.float32)
-        if len(vals) != len(verts):
-            return
-        idx_min = int(np.argmin(vals))
-        idx_max = int(np.argmax(vals))
-        tv, tf = icosphere(2)
-        rad = np.float32(0.18)
-        for idx, col in ((idx_min, (0.92, 0.16, 0.16, 1.0)), (idx_max, (0.10, 0.42, 0.96, 1.0))):
-            center = verts[idx]
-            sv = (tv.astype(np.float32) * rad + center[None, :])
-            m = visuals.Mesh(vertices=sv, faces=tf.astype(np.uint32), color=col, shading=None)
-            apply_matcap(m, self.view.camera, spec_scale=0.9, material="ceramic")
-            m.set_gl_state("opaque", depth_test=True, depth_mask=True)
-            m.order = 7
-            self.view.add(m)
-            self._surface_extrema_meshes.append(m)
-
-    def _apply_surface_visual(self) -> None:
-        """按当前 style / colormap / ±vmax / opacity / extrema 零重算渲染缓存的分子表面网格。"""
-        res = self._surface_result
-        kind = self._surface_kind
-        self._clear_surface_visuals()
-        if res is None or not kind or not len(res.get("faces", ())):
-            self.update()
-            return
-
-        verts = np.asarray(res["vertices"], dtype=np.float32)
-        faces = res["faces"]
-        use_ao = self._surface_style not in ("wireframe", "glass_bubble")
-        ao = None
-        if use_ao and res.get("vertex_normals") is not None and len(self.coords):
-            ao = res.get("_ao_factor")
-            if ao is None:
-                radii = np.array([lookup(s)["rvdw"] for s in self.symbols], dtype=np.float32)
-                ao = compute_surface_ao(
-                    verts, res["vertex_normals"], self.coords, radii, strength=0.22,
-                )
-                res["_ao_factor"] = ao
-
-        if kind == "esp" and "esp_values" in res:
-            esp_vals = np.asarray(res["esp_values"], dtype=np.float64)
-            auto_vmax = float(res.get("esp_vmax", 0.05))
-            vmax = self._esp_vmax_override if self._esp_vmax_override > 1e-6 else auto_vmax
-            lut = get_esp_lut(self._esp_colormap)
-            vcols = map_esp_range(esp_vals, -vmax, vmax, lut).astype(np.float32)
-            self._surface_esp_vmax = vmax
-            self._surface_cube_path = res.get("cube_path")
-            self._esp_extrema_info = (float(esp_vals.min()), float(esp_vals.max())) if len(esp_vals) else None
-        else:
-            vcols = np.tile(np.array(self._surface_color, dtype=np.float32), (len(verts), 1))
-            self._surface_esp_vmax = None
-            self._surface_cube_path = None
-            self._esp_extrema_info = None
-
-        if ao is not None and len(ao) == len(vcols):
-            vcols = np.clip(vcols * ao[:, None], 0.0, 1.0).astype(np.float32)
-
-        if self._surface_style == "wireframe":
-            seg_pos, seg_col = extract_wireframe_edges(verts, faces, vcols, max_segments=28_000)
-            if len(seg_pos):
-                if seg_col is not None:
-                    seg_col = seg_col.copy()
-                    seg_col[:, 3] = min(1.0, max(0.25, self._surface_opacity))
-                line = visuals.Line(
-                    pos=seg_pos, color=seg_col, width=1.15,
-                    connect="segments", antialias=True,
-                )
-                line.set_gl_state(
-                    "translucent", depth_test=True, depth_mask=False,
-                    blend_func=("src_alpha", "one_minus_src_alpha", "one", "one_minus_src_alpha"),
-                )
-                line.order = 5
-                self.view.add(line)
-                self._surface_wire = line
-        else:
-            self._surface_mesh = visuals.Mesh(
-                vertices=verts, faces=faces,
-                vertex_colors=vcols, shading=None,
-            )
-            self._surface_depth_mesh = create_depth_prepass_mesh(self._surface_mesh, order=5)
-            shading = apply_glass_surface(
-                self._surface_mesh, self.view.camera,
-                opacity=self._surface_opacity,
-                style=self._surface_style,
-                depth_prepass_mesh=self._surface_depth_mesh, order=5,
-            )
-            shading._skip_auto_normals = True
-            shading.set_normals_fast(res["normals"])
-            self._apply_global_render_to_glass_filter(shading)
-            self.view.add(self._surface_depth_mesh)
-            self.view.add(self._surface_mesh)
-
-        self._rebuild_esp_extrema()
-        self.update()
-        if self.surface_colorbar_changed:
-            if kind == "esp" and self._surface_esp_vmax is not None:
-                self.surface_colorbar_changed((self._surface_esp_vmax, "ESP", "a.u.", self._esp_colormap))
-            else:
-                self.surface_colorbar_changed(None)
-
-    def _build_surface(self):
-        from pathlib import Path as _Path
-        from core.tasks import run_in_background
-        from .surfaces import SURFACE_LABELS, SURFACE_QUALITIES, molecular_surface
-
-        kind = self._surface_kind
-        quality = self._surface_quality
-        generation = self._surface_generation
-        visible = [i for i in range(len(self.symbols)) if i not in self._hidden]
-        if not kind or not visible:
-            return
-        q_label = SURFACE_QUALITIES.get(quality, SURFACE_QUALITIES["medium"])["label"]
-        if self.surface_status_changed:
-            if kind == "esp":
-                self.surface_status_changed(tr("正在计算静电势表面（ESP · {q}）…").format(q=q_label))
-            else:
-                self.surface_status_changed(tr("正在生成 {lbl} 表面（{q}）…").format(lbl=SURFACE_LABELS[kind], q=q_label))
-
-        # 过滤出可见原子对应的电荷子集
-        charges_arg = None
-        if kind == "esp" and isinstance(self._surface_charges, dict):
-            n_all = len(self.symbols)
-            if len(visible) == n_all:
-                charges_arg = self._surface_charges
-            else:
-                charges_arg = {}
-                for ck, entries in self._surface_charges.items():
-                    if entries and len(entries) == n_all:
-                        charges_arg[ck] = [entries[i] for i in visible]
-
-        probe_r = float(getattr(self, "_surface_probe_radius", 1.40))
-
-        def _compute():
-            return molecular_surface(
-                [self.symbols[i] for i in visible],
-                self.coords[visible].copy(),
-                kind,
-                quality=quality,
-                charges=charges_arg,
-                source_path=self._surface_source_path,
-                probe_radius=probe_r,
-            )
-
-        def ready(result, error):
-            if generation != self._surface_generation:
-                return
-            if error is not None or not result or not len(result["faces"]):
-                self._surface_result = None
-                if self.surface_colorbar_changed:
-                    self.surface_colorbar_changed(None)
-                if self.surface_status_changed:
-                    self.surface_status_changed(f"未生成分子表面：{error or '网格为空'}")
-                return
-            result["_kind"] = kind
-            result["_quality"] = quality
-            result["_probe"] = probe_r
-            self._surface_result = result
-            self._apply_surface_visual()
-            if self.surface_status_changed:
-                if kind == "esp":
-                    src_tag = result.get("esp_source", "")
-                    cpath = result.get("cube_path") or self._surface_cube_path
-                    cube_suffix = f" · {_Path(cpath).name}" if cpath else ""
-                    ext = ""
-                    if self._esp_extrema_info is not None:
-                        mn, mx = self._esp_extrema_info
-                        ext = f" · 极值 [{mn * 627.509:+.1f}, {mx * 627.509:+.1f}] kcal/mol"
-                    self.surface_status_changed(
-                        f"静电势 (ESP · {q_label} · {src_tag}){ext}{cube_suffix}")
-                else:
-                    suffix = f"，探针 {probe_r:.2f} Å" if kind != "vdw" else ""
-                    self.surface_status_changed(f"{SURFACE_LABELS[kind]} 表面（{q_label}{suffix}）")
-
-        run_in_background(_compute, (), on_done=ready)
-
-    # ------------------------------------------------------------ 振动模式
-
-    def set_vibration(self, vectors) -> None:
-        """准备振动动画：``vectors`` 为每原子 [dx,dy,dz]（已按质量校正/归一）。"""
-        if not len(self.coords):
-            return
-        vec = np.asarray(vectors, dtype=np.float64)
-        if vec.shape != self.coords.shape:
-            return
-        self._vib_vectors = vec
-        self._vib_base = self.coords.copy()
-        if self._vib_arrows_on:
-            self._rebuild_vib_arrows()
-
-    def set_vibration_vectors_visible(self, on: bool, *, scale: float | None = None,
-                                      vectors=None) -> None:
-        """显隐 GaussView 6 风格三维振动位移箭头（静态呈现当前模式的各原子振动方向与相对幅度）。"""
-        self._vib_arrows_on = bool(on)
-        if scale is not None:
-            self._vib_arrow_scale = float(np.clip(scale, 0.2, 6.0))
-        if vectors is not None:
-            vec = np.asarray(vectors, dtype=np.float64)
-            if len(self.coords) and vec.shape == self.coords.shape:
-                self._vib_vectors = vec
-                if self._vib_base is None:
-                    self._vib_base = self.coords.copy()
-        if self._vib_arrows_on:
-            self._rebuild_vib_arrows()
-        else:
-            self._clear_vib_arrows()
-            self.update()
-
-    def _clear_vib_arrows(self) -> None:
-        if self._vib_arrows_vis is not None:
-            try:
-                self._vib_arrows_vis.parent = None
-            except Exception:  # noqa: BLE001
-                swallowed("structure_viewer._clear_vib_arrows")
-            self._vib_arrows_vis = None
 
     def _rebuild_vib_arrows(self) -> None:
         """实体三维振动位移箭头（圆柱箭杆 + 圆锥箭头，带光照）；长度正比于各原子相对位移。"""
@@ -1824,11 +1237,12 @@ class StructureCanvas(SceneCanvas):
 
     # ------------------------------------------------------------ 坐标轴
 
-    def set_show_axes(self, on: bool) -> None:
+    def set_show_axes(self, on: bool, *, persist=True) -> None:
         """左下角 XYZ 坐标轴显示/隐藏——随相机旋转实时同步。"""
         self._show_axes = bool(on)
         try:
-            settings.set("show_axes", self._show_axes)
+            if persist:
+                settings.set("show_axes", self._show_axes)
         except Exception:  # noqa: BLE001
             swallowed("structure_viewer.set_show_axes")
         if on and self._axes_overlay is None:
@@ -1883,20 +1297,46 @@ class StructureCanvas(SceneCanvas):
         changed = {k: v for k, v in kwargs.items() if k in DEFAULT_APPEARANCE}
         if not changed:
             return
-        self.appearance.update(changed)
+        self.apply_display_settings(changed)
         if persist:
-            try:
-                settings.set("appearance", dict(self.appearance))
-                settings.set("appearance_rev", APPEARANCE_REV)
-            except Exception:  # noqa: BLE001
-                swallowed("structure_viewer.set_appearance")
-        self.bgcolor = self.appearance["bg"]
-        if len(self.symbols):
+            settings.update({"appearance": dict(self.appearance), "appearance_rev": APPEARANCE_REV})
+
+    def apply_display_settings(self, patch, *, quality=None, axes=None, nonbonded=None, options=None):
+        """Apply one display transaction with at most one mesh rebuild."""
+        def same(a, b):
+            if isinstance(a, (tuple, list)) and isinstance(b, (tuple, list)):
+                return tuple(a) == tuple(b)
+            if isinstance(a, dict) and isinstance(b, dict):
+                return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+            return a == b
+
+        changed = {k: v for k, v in patch.items() if k in DEFAULT_APPEARANCE
+                   and not same(self.appearance.get(k), v)}
+        rebuild = bool(changed.keys() - {"bg"})
+        if changed:
+            self.appearance.update(changed)
+            if "bg" in changed:
+                self.bgcolor = changed["bg"]
+        if quality in QUALITY and quality != self._quality:
+            self._quality = quality
+            rebuild = True
+        if axes is not None and bool(axes) != self._show_axes:
+            self.set_show_axes(axes, persist=False)
+        if nonbonded is not None and bool(nonbonded) != self._show_nonbonded:
+            self._show_nonbonded = bool(nonbonded)
+            rebuild = True
+        if options:
+            detail = self._view_detail
+            self.set_view_options(options, rebuild=False)
+            rebuild |= detail != self._view_detail and self._instanced
+        if rebuild and len(self.symbols):
             self._rebuild_meshes()
             if self._surface_result is not None and self._surface_kind is not None:
-                # 骨架外观切换不破坏已算好的 3D 表面网格，零等待即时保持叠加
                 self._apply_surface_visual()
-        self.update()
+        elif "bg" in changed and len(self.symbols):
+            self._sync_skeleton_matcap_filters()
+        if rebuild or changed:
+            self.update()
 
     def reset_appearance(self) -> None:
         self._standard_appearance = None
@@ -1904,8 +1344,7 @@ class StructureCanvas(SceneCanvas):
         self._surface_color = tuple(self.appearance["surface_color"])
         self._surface_opacity = float(self.appearance["surface_opacity"])
         self._surface_quality = str(self.appearance["surface_quality"])
-        settings.set("appearance", dict(self.appearance))
-        settings.set("appearance_rev", APPEARANCE_REV)
+        settings.update({"appearance": dict(self.appearance), "appearance_rev": APPEARANCE_REV})
         self.bgcolor = self.appearance["bg"]
         if len(self.symbols):
             self._rebuild_meshes()
@@ -1940,9 +1379,9 @@ class StructureCanvas(SceneCanvas):
         orig_bg = self.bgcolor
         upgraded_lod = False
         try:
+            self._exporting_high_res = True
             # 导出时自动提升球/键细分精度，消除高分辨率下的多边形折痕
             if enhance_detail and len(self.symbols) > 0:
-                self._exporting_high_res = True
                 self._rebuild_meshes()
                 upgraded_lod = True
 
@@ -3004,6 +2443,8 @@ class StructureCanvas(SceneCanvas):
         self.update()
 
     def set_show_nonbonded(self, on: bool):
+        if self._show_nonbonded == bool(on):
+            return
         self._show_nonbonded = bool(on)
         self._rebuild_meshes()
         self.update()
@@ -3041,405 +2482,6 @@ class StructureCanvas(SceneCanvas):
         factor = base if zoom_in else (1.0 / base)
         self._zoom_at(tuple(event.pos), factor)
 
-    def _click_select(self, pos, mods=()):
-        if not len(self.coords):
-            return
-        ext_pick = getattr(self, "_ext_pick", None)
-        if ext_pick is not None:
-            hit = self._pick_atom(pos)
-            if hit is None:
-                return
-            picked = list(ext_pick["picked"])
-            mode = ext_pick.get("mode", "multi")
-            need = ext_pick.get("count")
-            if hit in picked:
-                picked.remove(hit)
-            elif mode == "ordered" and need is not None and len(picked) >= need:
-                picked = [hit]
-            else:
-                picked.append(hit)
-            self._apply_external_pick(picked)
-            return
-        import time
-        hit = self._pick_atom(pos)
-        self._last_click_pre_sel = (time.monotonic(), hit, list(self.selected))
-        if hit is None:
-            if not _has_mod(mods, "control"):
-                self._clear_selection()
-            return
-        if hit in self.selected:
-            self.selected.remove(hit)
-        elif _has_mod(mods, "control"):
-            self.selected.append(hit)
-        else:
-            self.selected.append(hit)
-            if len(self.selected) > 2:
-                self.selected = self.selected[-2:]
-        self._draw_selection()
-
-    def _pick_atom(self, mpos, *, include_hidden: bool = False, only_hidden: bool = False):
-        """按屏幕视半径 + 深度优先（前景优先）拾取原子。
-
-        默认（左键点选）跳过已隐藏原子实现穿透；右键菜单传 only_hidden=True 可精准拾取已隐藏原子以单独取消隐藏。
-        """
-        if not len(self.coords):
-            return None
-        if only_hidden and not self._hidden:
-            return None
-        tr_map = self.view.scene.transform
-        proj = tr_map.map(self.coords)
-        w = proj[:, 3:4]
-        valid_w = w[:, 0] > 1e-6
-        safe_w = np.where(valid_w[:, None], w, 1.0)
-        px = proj[:, :2] / safe_w
-        depth = proj[:, 2] / safe_w[:, 0]
-        d = np.hypot(px[:, 0] - mpos[0], px[:, 1] - mpos[1])
-        d[~valid_w] = 1e9
-
-        # 估算当前 1 Å 对应的屏幕像素数，使放大后点在球面任意位置都能命中
-        cam_scale = max(float(getattr(self.view.camera, "scale_factor", 10.0) or 10.0), 1e-4)
-        vw = float(min(self.view.size)) if hasattr(self.view, "size") and min(self.view.size) > 0 else float(min(self.size))
-        px_per_ang = vw / cam_scale
-        atom_scale = float(self.appearance.get("atom_scale", 1.0))
-        radii_px = np.array([atom_radius(s) * atom_scale * px_per_ang for s in self.symbols],
-                            dtype=np.float64)
-        if only_hidden:
-            mask = np.ones(len(d), dtype=bool)
-            for hi in self._hidden:
-                if 0 <= hi < len(d):
-                    mask[hi] = False
-            d[mask] = 1e9
-        elif not include_hidden and self._hidden:
-            for hi in self._hidden:
-                if 0 <= hi < len(d):
-                    d[hi] = 1e9
-
-        # 两级灵敏拾取：
-        # 1) 直接命中可见球面（d <= max(r_px*1.12, 6px)）→ 前景深度优先（depth 最小）
-        # 2) 未直击球面但落在宽容热区（d <= max(r_px*1.35, 18px)）→ 最近中心优先（避免远球被旁侧前景抢走）
-        direct_r = np.maximum(radii_px * 1.12, 6.0)
-        direct = np.where(d <= direct_r)[0]
-        if len(direct) == 1:
-            return int(direct[0])
-        if len(direct) > 1:
-            # Invariant #5: 多球重叠按视线与球面最近前景交点深度判定
-            r_hit = np.maximum(radii_px[direct], 1.0)
-            ratio2 = np.minimum(1.0, (d[direct] / r_hit) ** 2)
-            dz_ndc = np.sqrt(np.maximum(0.0, 1.0 - ratio2)) * (r_hit / max(vw, 1.0)) * 0.02
-            front_z = depth[direct] - dz_ndc
-            best_z = float(front_z.min())
-            near_front = direct[front_z <= best_z + 0.0010]
-            return int(near_front[int(np.argmin(d[near_front]))])
-
-        halo_r = np.maximum(radii_px * 1.35, 18.0)
-        halo = np.where(d <= halo_r)[0]
-        if len(halo) == 0:
-            return None
-        return int(halo[int(np.argmin(d[halo]))])
-
-    # ------------------------------------------------------------ 右键菜单
-
-    def _build_context_menu(self, *, hidden_hit: int | None = None):
-        """查看模式右键菜单：支持右键命中已隐藏原子单独/按片段取消隐藏、编辑入口、选择与结果查看。"""
-        from PySide6 import QtWidgets
-        menu = QtWidgets.QMenu(self.native)
-
-        if hidden_hit is not None and 0 <= hidden_hit < len(self.symbols) and hidden_hit in self._hidden:
-            hsym = self.symbols[hidden_hit]
-            menu.addAction(
-                tr("取消隐藏原子 {sym}{idx}").format(sym=hsym, idx=hidden_hit + 1),
-                lambda _=False, idx=hidden_hit: self.unhide_atoms([idx]),
-            )
-            hgroup = self._connected_hidden_atoms(hidden_hit)
-            if len(hgroup) > 1:
-                menu.addAction(
-                    tr("取消隐藏该隐藏片段（{n} 原子）").format(n=len(hgroup)),
-                    lambda _=False, grp=hgroup: self.unhide_atoms(grp),
-                )
-            menu.addSeparator()
-
-        if self.selected:
-            info = self.selection_info()
-            if info:
-                act = menu.addAction(info)
-                act.setEnabled(False)
-        menu.addAction("编辑结构…", self._open_in_editor)
-        if self.job_submit_requested is not None:
-            menu.addAction(tr("生成输入文件 / 作业提交…"), self.job_submit_requested)
-        menu.addSeparator()
-
-        sel_act_sub = menu.addMenu("选择")
-        has_atoms = len(self.symbols) > 0
-        act_all = sel_act_sub.addAction("全选\tCtrl+A", self.select_all)
-        act_all.setEnabled(has_atoms)
-        act_inv = sel_act_sub.addAction("反选", self.invert_selection)
-        act_inv.setEnabled(has_atoms)
-        act_mol = sel_act_sub.addAction("选中所属完整分子", self.select_connected_molecules)
-        act_mol.setEnabled(bool(self.selected))
-        if has_atoms:
-            from collections import Counter
-            counts = Counter(s for i, s in enumerate(self.symbols) if i not in self._hidden)
-            if counts:
-                sel_act_sub.addSeparator()
-                for sym, cnt in sorted(counts.items(), key=lambda kv: (kv[0] != "C", kv[0] != "H", kv[0])):
-                    sel_act_sub.addAction(f"全部 {sym}（{cnt}）", lambda _=False, s=sym: self.select_by_element(s))
-        sel_act_sub.addSeparator()
-        for label, mode in (("点选（右键拖动框选）", "rotate"), ("方框选择", "box"), ("套索选择", "lasso")):
-            act = sel_act_sub.addAction(label, lambda _=False, m=mode: self.set_selection_tool(m))
-            act.setCheckable(True)
-            act.setChecked(self._tool_mode == mode)
-
-        act_hide = menu.addAction(
-            f"隐藏所选原子（{len(self.selected)}）\tCtrl+H" if self.selected else "隐藏所选原子\tCtrl+H",
-            self.hide_selected)
-        act_hide.setEnabled(bool(self.selected))
-        if self._hidden:
-            menu.addAction(f"显示全部原子（已隐藏 {len(self._hidden)}）\tCtrl+Shift+H", self.unhide_all)
-
-        # 结果查看（MO / NMR / 优化 / 频率 / 光谱 / 性质…）由 app 壳注入，全量列出、无数据灰态
-        if self.results_menu_requested is not None:
-            menu.addSeparator()
-            self.results_menu_requested(menu.addMenu("结果查看"))
-        if self.has_orbitals:
-            menu.addAction("隐藏分子轨道", self.clear_orbital_surfaces)
-
-        menu.addSeparator()
-        lbl_sub = menu.addMenu("原子标签")
-        cur_lbl = self.label_mode
-        for mode_key, text in (("off", "关闭"), ("index", "仅编号"), ("symbol_index", "元素+编号")):
-            act = lbl_sub.addAction(text, lambda _=False, m=mode_key: self.set_label_mode(m))
-            act.setCheckable(True)
-            act.setChecked(cur_lbl == mode_key)
-        menu.addAction("重置视角\tR", self._fit_camera)
-        if self.appearance_requested is not None:
-            menu.addAction("显示设置…", self.appearance_requested)
-        if self.export_requested is not None:
-            sub = menu.addMenu("导出图像")
-            sub.addAction("位图（PNG / JPG / TIFF / BMP）…", self.export_requested)
-            vector_available = (not self._surface_kind and not self.has_orbitals
-                                and self._dipole_arrow is None
-                                and not self.appearance["publication"]
-                                and self._attr_colors is None)
-            if self.export_svg_requested is not None:
-                sub.addAction("SVG 矢量图…", self.export_svg_requested).setEnabled(vector_available)
-            if self.export_pdf_requested is not None:
-                sub.addAction("PDF 矢量图…", self.export_pdf_requested).setEnabled(vector_available)
-        return menu
-
-    def _context_menu(self, pos):
-        from PySide6 import QtCore
-        hidden_hit = self._pick_atom(pos, only_hidden=True) if self._hidden else None
-        menu = self._build_context_menu(hidden_hit=hidden_hit)
-        gpos = self.native.mapToGlobal(QtCore.QPoint(int(pos[0]), int(pos[1])))
-        menu.exec_(gpos)
-
-    def _open_in_editor(self):
-        """把当前结构交给 app 壳进编辑模式（单窗口合并：不另开窗口）；无壳则回退临时 .xyz + 外部编辑器进程。"""
-        if not len(self.coords):
-            return
-        if self.edit_requested is not None:
-            # D-06 单窗口合并：主窗口直接拿当前显示结构进编辑模式，不需要临时文件
-            self.edit_requested(None)
-            return
-        import subprocess
-        import sys
-        import tempfile
-        from pathlib import Path
-        tmp = Path(tempfile.gettempdir()) / "orcaview_from_viewer.xyz"
-        lines = [f"{len(self.symbols)}", "from ORCA View viewer"]
-        for s, c in zip(self.symbols, self.coords):
-            lines.append(f"{s}  {c[0]:.6f}  {c[1]:.6f}  {c[2]:.6f}")
-        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        # 独立运行 viewer 时的回退：以新进程启动完整 ORCA View 打开该结构（src-layout：parents[2] 即 src/）
-        if getattr(sys, "frozen", False):
-            subprocess.Popen([sys.executable, str(tmp)])
-        else:
-            src_root = Path(__file__).resolve().parents[2]
-            subprocess.Popen([sys.executable, str(src_root / "app" / "launcher.py"), str(tmp)])
-
-    # ------------------------------------------------------------ 点选显示
-
-    def set_selection_tool(self, mode):
-        self._tool_mode = mode
-        self.native.setFocus()
-        if self.selection_changed:
-            self.selection_changed()
-
-    def _draw_atom_halo(self, indices, color, core):
-        tpl_v, tpl_f = icosphere(3)
-        nv = len(tpl_v)
-        scale = float(self.appearance.get("atom_scale", 1.0))
-        radii = np.array([atom_radius(self.symbols[i]) * scale * 1.62 for i in indices],
-                         dtype=np.float64)[:, None, None]
-        centers = self.coords[indices][:, None, :]
-        verts = (tpl_v[None, :, :] * radii + centers).reshape(-1, 3)
-        faces = (tpl_f[None, :, :] + (np.arange(len(indices)) * nv)[:, None, None]).reshape(-1, 3)
-        mark = visuals.Mesh(vertices=verts, faces=faces,
-                            color=(*color, 1.0), shading=None)
-        halo = apply_halo(mark, color=color, core=core, alpha=0.80)
-        halo._skip_auto_normals = True
-        halo.set_normals_fast(
-            np.tile(tpl_v[tpl_f].astype(np.float32).reshape(-1, 3), (len(indices), 1)))
-        tpl_fv32 = np.ascontiguousarray(tpl_v[tpl_f].reshape(-1, 3), dtype=np.float32)
-        self._mark_follow_entries.append((
-            "halo",
-            mark,
-            (
-                list(indices),
-                tpl_fv32,
-                np.ascontiguousarray(radii, dtype=np.float32),
-            ),
-        ))
-        self.view.add(mark)
-        self._marks.append(mark)
-
-    def set_frozen_atoms(self, indices) -> None:
-        """同步已冻结原子下标集合并在画布绘制持久冰蓝锁环（不依赖原子群面板保持打开）。"""
-        self._frozen_atoms = {int(i) for i in (indices or ()) if int(i) >= 0}
-        self._draw_selection()
-
-    def _draw_frozen_cage(self, indices) -> None:
-        if not indices or not len(self.coords):
-            return
-        scale = float(self.appearance.get("atom_scale", 1.0))
-        n_seg = 24
-        angles = np.linspace(0.0, 2.0 * np.pi, n_seg, endpoint=False)
-        ca, sa = np.cos(angles), np.sin(angles)
-        next_i = (np.arange(n_seg) + 1) % n_seg
-        r_xy = np.stack([ca, sa, np.zeros_like(ca)], axis=1)
-        r_xz = np.stack([ca, np.zeros_like(ca), sa], axis=1)
-        unit_segs = np.vstack([
-            np.stack([r_xy, r_xy[next_i]], axis=1).reshape(-1, 3),
-            np.stack([r_xz, r_xz[next_i]], axis=1).reshape(-1, 3),
-        ])
-        radii = np.array(
-            [atom_radius(self.symbols[i]) * scale * 1.28 for i in indices],
-            dtype=np.float64,
-        )[:, None, None]
-        centers = self.coords[indices][:, None, :]
-        pts = (unit_segs[None, :, :] * radii + centers).reshape(-1, 3).astype(np.float32)
-        try:
-            line = visuals.Line(
-                pos=pts,
-                color=FROZEN_CAGE_COLOR,
-                width=1.8,
-                connect="segments",
-                antialias=True,
-            )
-            line.set_gl_state("translucent", depth_test=True, depth_mask=False)
-            line.order = 6
-            self._mark_follow_entries.append((
-                "cage",
-                line,
-                (
-                    list(indices),
-                    np.ascontiguousarray(unit_segs, dtype=np.float32),
-                    np.ascontiguousarray(radii, dtype=np.float32),
-                ),
-            ))
-            self.view.add(line)
-            self._marks.append(line)
-        except Exception:  # noqa: BLE001
-            swallowed("structure_viewer._draw_frozen_cage")
-
-    def _draw_selection(self):
-        self._clear_overlays()
-        sel = [i for i in self.selected if 0 <= i < len(self.symbols) and i not in self._hidden]
-        group = sorted(i for i in self.group_highlights - self._hidden - set(sel)
-                       if 0 <= i < len(self.symbols))
-        if group:
-            self._draw_atom_halo(group, (0.94, 0.43, 0.12), (1.0, 0.82, 0.62))
-        frozen = sorted(
-            i for i in self._frozen_atoms - self._hidden
-            if 0 <= i < len(self.symbols)
-        )
-        if frozen:
-            self._draw_frozen_cage(frozen)
-        if sel:
-            self._draw_atom_halo(sel, HALO_COLOR, HALO_CORE)
-        # 测距线
-        if len(sel) == 2:
-            a, b = self.coords[sel[0]], self.coords[sel[1]]
-            line = visuals.Line(pos=np.vstack([a, b]), color=HILITE,
-                                width=3, connect="segments",
-                                antialias=True)
-            self.view.add(line)
-            self._line = line
-            self._line_follow_pair = (sel[0], sel[1])
-        self.update()
-        if self.selection_changed is not None:
-            self.selection_changed()
-
-    def _follow_selection_overlays(self) -> None:
-        """在振动动画等 set_coords 高频位移时实时直写选中蓝色光圈、冻结笼与双原子测距线坐标。"""
-        entries = getattr(self, "_mark_follow_entries", ())
-        pair = getattr(self, "_line_follow_pair", None)
-        if not entries and (self._line is None or pair is None):
-            return
-        n_coords = len(self.coords)
-        for kind, m, spec in entries:
-            if kind == "halo":
-                idxs, tpl_fv32, rad32 = spec
-                if not idxs or max(idxs) >= n_coords:
-                    continue
-                fast = getattr(m, "_vertices", None)
-                if fast is None:
-                    continue
-                if getattr(m, "_data_changed", False):
-                    m._update_data()
-                centers = self.coords[idxs].astype(np.float32)[:, None, :]
-                new_verts = np.ascontiguousarray(
-                    (tpl_fv32[None, :, :] * rad32 + centers).reshape(-1, 3),
-                    dtype=np.float32,
-                )
-                fast.set_data(new_verts, convert=False)
-                if hasattr(m, "update"):
-                    m.update()
-            elif kind == "cage":
-                idxs, unit_segs32, rad32 = spec
-                if not idxs or max(idxs) >= n_coords:
-                    continue
-                centers = self.coords[idxs].astype(np.float32)[:, None, :]
-                pts = np.ascontiguousarray(
-                    (unit_segs32[None, :, :] * rad32 + centers).reshape(-1, 3),
-                    dtype=np.float32,
-                )
-                m.set_data(pos=pts)
-        if self._line is not None and pair is not None and max(pair) < n_coords:
-            self._line.set_data(pos=np.vstack([self.coords[pair[0]], self.coords[pair[1]]]))
-
-    def _clear_selection(self):
-        if self.selected:
-            self.selected = []
-            self._draw_selection()
-
-    def _clear_overlays(self):
-        for m in self._marks:
-            m.parent = None
-        self._marks = []
-        self._mark_follow_entries = []
-        if self._line is not None:
-            self._line.parent = None
-            self._line = None
-        self._line_follow_pair = None
-
-    # ------------------------------------------------------------ 工具
-
-    def selection_info(self) -> str:
-        """给状态栏/侧栏的测量文本。"""
-        sel = self.selected
-        if len(sel) == 1:
-            i = sel[0]
-            el = lookup(self.symbols[i])
-            pos = self.coords[i]
-            return (f"原子 #{i + 1}  {el['name']}({self.symbols[i]})  "
-                    f"({pos[0]:.3f}, {pos[1]:.3f}, {pos[2]:.3f}) Å")
-        if len(sel) == 2:
-            i, j = sel
-            d = float(np.linalg.norm(self.coords[i] - self.coords[j]))
-            return (f"键长  {self.symbols[i]}{i + 1} – {self.symbols[j]}{j + 1}"
-                    f"  =  {d:.4f} Å")
-        return ""
 
 
     # ------------------------------------------------------------ 矢量导出

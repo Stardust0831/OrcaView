@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QLabel, QProgressBar, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget
+
+from core import ui_tokens as T
+from core.i18n import tr
 
 
 class LoadingProgressOverlay(QWidget):
@@ -18,20 +21,21 @@ class LoadingProgressOverlay(QWidget):
         outer.setAlignment(Qt.AlignCenter)
 
         card = QFrame(self)
-        card.setFixedWidth(340)
+        card.setMinimumWidth(max(340, self.fontMetrics().averageCharWidth() * 42))
         card.setStyleSheet(
-            "QFrame { background: #FFFFFF; border: 1px solid #CBD5E1; border-radius: 6px; }"
+            "QFrame { background: " + T.SURFACE + "; border: 1px solid " + T.LINE + "; border-radius: 6px; }"
         )
         v = QVBoxLayout(card)
         v.setContentsMargins(18, 16, 18, 16)
         v.setSpacing(8)
 
-        self.lbl_title = QLabel("正在载入文件…")
-        self.lbl_title.setStyleSheet("font-size: 11pt; font-weight: 600; color: #0F172A; border: none;")
+        self.lbl_title = QLabel(tr("正在载入文件…"))
+        self.lbl_title.setStyleSheet("font-size: 11pt; font-weight: 600; color: " + T.TEXT + "; border: none;")
         v.addWidget(self.lbl_title)
 
-        self.lbl_stage = QLabel("准备解析")
-        self.lbl_stage.setStyleSheet("font-size: 9pt; color: #64748B; border: none;")
+        self.lbl_stage = QLabel(tr("准备解析"))
+        self.lbl_stage.setStyleSheet("font-size: 9pt; color: " + T.TEXT_MUTED + "; border: none;")
+        self.lbl_stage.setTextFormat(Qt.TextFormat.PlainText)
         self.lbl_stage.setWordWrap(True)
         v.addWidget(self.lbl_stage)
 
@@ -41,18 +45,21 @@ class LoadingProgressOverlay(QWidget):
         self.bar.setTextVisible(True)
         self.bar.setFixedHeight(18)
         self.bar.setStyleSheet(
-            "QProgressBar { border: 1px solid #CBD5E1; border-radius: 3px; background: #F1F5F9; "
-            "text-align: center; font-size: 8.5pt; color: #0F172A; }"
-            "QProgressBar::chunk { background: #2563EB; border-radius: 2px; }"
+            "QProgressBar { border: 1px solid " + T.LINE + "; border-radius: 3px; background: " + T.SURFACE_ALT + "; "
+            "text-align: center; font-size: 8.5pt; color: " + T.TEXT + "; }"
+            "QProgressBar::chunk { background: " + T.ACCENT + "; border-radius: 2px; }"
         )
         v.addWidget(self.bar)
+        self.cancel = QPushButton(tr("取消加载并关闭标签页"), card)
+        self.cancel.hide()
+        v.addWidget(self.cancel, alignment=Qt.AlignmentFlag.AlignRight)
         outer.addWidget(card)
         self.hide()
 
     @staticmethod
     def _backdrop_qss(opaque: bool) -> str:
         # 仅作用于遮罩自身，避免样式级联覆盖内部卡片
-        bg = "#FFFFFF" if opaque else "rgba(255, 255, 255, 200)"
+        bg = T.SURFACE if opaque else "rgba(255, 255, 255, 200)"
         return f"LoadingProgressOverlay {{ background: {bg}; }}"
 
     def set_opaque(self, opaque: bool) -> None:

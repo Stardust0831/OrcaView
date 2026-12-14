@@ -693,7 +693,7 @@ class DialogTests(unittest.TestCase):
         txt = dlg._final_text()
         for expected in (
             "UKS", "OptTS Freq", "AutoTRAH", "MORead", "X2C", "FiniteNucleus",
-            "TightPNO", "RIJCOSX", "AutoAux", "Mass2016", "StabilityAnalysis",
+            "TightPNO", "RIJCOSX", "AutoAux", "Mass2016", "STABPerform true",
             "LargePrint", "AIM", "Hirshfeld", "NoFrozenCore",
             '%moinp "prev.gbw"',
             "MaxIter 500", "BrokenSym 1,1",

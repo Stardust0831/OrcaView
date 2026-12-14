@@ -16,13 +16,13 @@ from __future__ import annotations
 __version__ = "0.1.0"
 
 
-def build_dialog(parent, structure: dict, *, run_requested=None, pick_atoms=None,
+def build_dialog(parent, structure: dict, *, run_requested=None, pick_atoms=None, cluster_monitor=None,
                  initial_tab: str | None = None, memory_path=None):
     """构建作业提交对话框（返回未 exec 的 QDialog，由调用方决定 show/exec）。"""
     from modules.job_submit.dialog import JobSubmitDialog
     return JobSubmitDialog(
         structure, parent=parent, run_requested=run_requested, pick_atoms=pick_atoms,
-        initial_tab=initial_tab, memory_path=memory_path,
+        initial_tab=initial_tab, memory_path=memory_path, cluster_monitor=cluster_monitor,
     )
 
 

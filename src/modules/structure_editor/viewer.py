@@ -162,14 +162,25 @@ def _chemistry():
 
 
 # 对话框 / builder 面板拆到独立 mixin（模块内相对 import 合法）。
-# 注意：_qt/_chemistry 必须先于下面的 import 定义，否则 dialogs/builder 顶部的
+# 注意：_qt/_chemistry 必须先于下面的 import 定义，否则 dialogs 顶部的
 # `from .viewer import _qt, _chemistry` 会在模块加载期报 ImportError。
 from .dialogs import DialogMixin
 from .builder import BuilderMixin
 from .gimbal import GimbalMixin
 
 
-class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
+
+from modules.structure_editor.optimization import OptimizationMixin
+from modules.structure_editor.picking import PickingMixin
+
+
+class ViewerCanvas(
+    OptimizationMixin,
+    PickingMixin,
+    DialogMixin,
+    BuilderMixin,
+    GimbalMixin,
+):
     """把 Structure 投影成球棍模型，并提供完整编辑器交互。"""
 
     def __init__(self, struct, source, scene, Color, np, camera_cls):
@@ -183,6 +194,7 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
         self._saved_path: Path | None = (
             self.source if self.source.suffix.lower() in (".xyz", ".inp") else None
         )
+        self._opt_token = None
         self._optimizing: bool = False   # 后台力场优化进行中，防止重复触发
         self._closed = False
         self._selected: list[int] = []
@@ -201,6 +213,7 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
         self._labels = None
         self._label_font_size: float = 9.0
         # 框选/套索状态
+        self._tool_mode = "rotate"
         self._sel_mode = None            # None | 'box' | 'lasso'
         self._sel_rect = None            # (x0,y0,x1,y1) 屏幕坐标
         self._sel_lasso: list = []       # 套索屏幕点列
@@ -208,8 +221,10 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
         # 测量模式与自由放置模式（SolidWorks / ChemDraw / GaussView 双向交互）
         self._atom_tool = None
         self._place_mode = None          # None | 'element' | 'ring'
+        from .wheel_tools import DEFAULTS, element_default
         self._active_element: str = "C"
-        self._active_fragment: str = "tetrahedral"
+        self._active_fragment: str = element_default("C")
+        self._active_ring_key = DEFAULTS["ring"][0]
         self._placement_fill = "hydrogens"
         self._active_ring: str = "苯"
         self._active_ring_smi: str = "c1ccccc1"
@@ -373,6 +388,8 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
                     ov.move(10, max(0, self.canvas.native.height() - ov.height() - 10))
                     ov.raise_()
                     ov.sync_from_view(self.view)
+        if not appearance and material is None and quality is None:
+            return
         if getattr(self, "_gimbal_preview", None) is not None:
             self._finish_gimbal_drag()
         app, _ = self._resolved_appearance()
@@ -382,7 +399,10 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
                 self.canvas.bgcolor = bg
             except Exception:  # noqa: BLE001
                 pass
-        self._rebuild()
+        if self.struct.n_atoms:
+            self._rebuild()
+        else:
+            self.canvas.update()
 
     def apply_display_preset(self, preset_key: str) -> None:
         """按统一预设键即时切换当前编辑视图骨架样式。"""
@@ -1176,239 +1196,6 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
         if hasattr(self, "_gimbal_refresh_on_view_change"):
             self._gimbal_refresh_on_view_change()
 
-    def _pick_atom_direct(self, pos) -> int | None:
-        """严格正对原子拾取（复用当前帧投影缓存，仅当光标直接命中可见原子球面或极近中心时返回原子序号）。"""
-        if self._mesh_atoms is not None and len(self._coords):
-            hit = self._pick(pos, exact=True)
-            if hit is not None:
-                return hit
-            snap = self._get_projection_snapshot()
-            if snap is None:
-                return None
-            projected = snap["projected"]
-            vis_mask = snap["vis_mask"]
-            radii_px = self.np.maximum(snap["radii_px"], 6.0)
-            d = self.np.hypot(projected[:, 0] - pos[0], projected[:, 1] - pos[1])
-            d[~vis_mask] = self.np.inf
-            hits = self.np.flatnonzero(d <= radii_px)
-            if len(hits):
-                return int(hits[int(self.np.argmin(projected[hits, 2]))])
-            return None
-
-        screen_pts = self._screen_positions()
-        if not screen_pts:
-            return None
-        best = min(screen_pts, key=lambda t: (t[1] - pos[0]) ** 2 + (t[2] - pos[1]) ** 2)
-        dist = float(self.np.hypot(best[1] - pos[0], best[2] - pos[1]))
-        return int(best[0]) if dist <= 10.0 else None
-
-    @staticmethod
-    def _dist_point_to_segment(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
-        vx, vy = bx - ax, by - ay
-        wx, wy = px - ax, py - ay
-        denom = vx * vx + vy * vy
-        if denom <= 1e-12:
-            return float(((px - ax) ** 2 + (py - ay) ** 2) ** 0.5)
-        t = max(0.0, min(1.0, (wx * vx + wy * vy) / denom))
-        cx, cy = ax + t * vx, ay + t * vy
-        return float(((px - cx) ** 2 + (py - cy) ** 2) ** 0.5)
-
-    @staticmethod
-    def _convex_hull_2d(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
-        pts = sorted(set((float(x), float(y)) for x, y in points))
-        if len(pts) <= 2:
-            return pts
-
-        def cross(o, a, b):
-            return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-
-        lower: list[tuple[float, float]] = []
-        for p in pts:
-            while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0.0:
-                lower.pop()
-            lower.append(p)
-        upper: list[tuple[float, float]] = []
-        for p in reversed(pts):
-            while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0.0:
-                upper.pop()
-            upper.append(p)
-        return lower[:-1] + upper[:-1]
-
-    @classmethod
-    def _point_in_region(cls, px: float, py: float, pts: list[tuple[float, float]], pad: float = 16.0) -> bool:
-        if not pts:
-            return False
-        if len(pts) == 1:
-            return ((px - pts[0][0]) ** 2 + (py - pts[0][1]) ** 2) ** 0.5 <= pad
-        if len(pts) == 2:
-            return cls._dist_point_to_segment(px, py, pts[0][0], pts[0][1], pts[1][0], pts[1][1]) <= pad
-        hull = cls._convex_hull_2d(pts)
-        if len(hull) <= 2:
-            if len(hull) == 1:
-                return ((px - hull[0][0]) ** 2 + (py - hull[0][1]) ** 2) ** 0.5 <= pad
-            return cls._dist_point_to_segment(px, py, hull[0][0], hull[0][1], hull[1][0], hull[1][1]) <= pad
-        # 1) 凸包内部判定（逆时针凸包所有叉积 >= 0）
-        inside = True
-        n = len(hull)
-        for k in range(n):
-            a = hull[k]
-            b = hull[(k + 1) % n]
-            if (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0]) < -1e-6:
-                inside = False
-                break
-        if inside:
-            return True
-        # 2) 边界外扩宽容带
-        for k in range(n):
-            a = hull[k]
-            b = hull[(k + 1) % n]
-            if cls._dist_point_to_segment(px, py, a[0], a[1], b[0], b[1]) <= pad:
-                return True
-        return False
-
-    def _connected_components_visible(self, visible_ids: set[int]) -> list[list[int]]:
-        """将可见原子按成键拓扑拆分为若干孤立分子（连通分量）。"""
-        adj: dict[int, list[int]] = {i: [] for i in visible_ids}
-        for b in self._display_bonds:
-            if b.i in visible_ids and b.j in visible_ids:
-                adj[b.i].append(b.j)
-                adj[b.j].append(b.i)
-        visited: set[int] = set()
-        comps: list[list[int]] = []
-        for start in sorted(visible_ids):
-            if start in visited:
-                continue
-            comp: list[int] = []
-            stack = [start]
-            while stack:
-                u = stack.pop()
-                if u in visited:
-                    continue
-                visited.add(u)
-                comp.append(u)
-                for nb in adj.get(u, ()):
-                    if nb not in visited:
-                        stack.append(nb)
-            comps.append(sorted(comp))
-        return comps
-
-    def _cached_visible_components(self, vis_ids: set[int]) -> tuple[list[list[int]], dict[int, list[int]]]:
-        """按 (拓扑版本, 键数, 隐藏集) 缓存可见连通分量，消除鼠标悬停时的重复 O(N+B) DFS。"""
-        hidden_sig = frozenset(self._hidden) if self._hidden else frozenset()
-        topo_ver = getattr(self, "_topo_version", 0)
-        bonds_sig = (len(self._display_bonds), id(self._display_bonds))
-        key = (topo_ver, bonds_sig, hidden_sig, len(vis_ids))
-        if getattr(self, "_comp_cache_key", None) == key:
-            cached = getattr(self, "_comp_cache_data", None)
-            if cached is not None:
-                return cached
-        comps = self._connected_components_visible(vis_ids)
-        atom_to_comp: dict[int, list[int]] = {}
-        for comp in comps:
-            for idx in comp:
-                atom_to_comp[idx] = comp
-        res = (comps, atom_to_comp)
-        self._comp_cache_key = key
-        self._comp_cache_data = res
-        return res
-
-    def _visible_px_map(self) -> dict[int, tuple[float, float]]:
-        snap = self._get_projection_snapshot()
-        if snap is not None:
-            return snap["px_map"]
-        screen_pts = self._screen_positions()
-        if not screen_pts:
-            return {}
-        return {i: (sx, sy) for i, sx, sy in screen_pts}
-
-    def _direct_isolated_molecule_at(
-        self,
-        pos,
-        *,
-        px_map: dict[int, tuple[float, float]] | None = None,
-        atom_to_comp: dict[int, list[int]] | None = None,
-    ) -> list[int]:
-        """仅当光标直接命中某个原子或化学键时返回其所属孤立分子序号，空白处返回 []。"""
-        if px_map is None:
-            px_map = self._visible_px_map()
-        if not px_map:
-            return []
-        if atom_to_comp is None:
-            _, atom_to_comp = self._cached_visible_components(set(px_map))
-
-        direct = self._pick_atom_direct(pos)
-        if direct is not None and direct in atom_to_comp:
-            return list(atom_to_comp[direct])
-
-        best_bond_d = 10.0
-        best_bond_comp: list[int] | None = None
-        px0, py0 = float(pos[0]), float(pos[1])
-        for b in self._display_bonds:
-            pa = px_map.get(b.i)
-            pb = px_map.get(b.j)
-            if pa is not None and pb is not None:
-                ax, ay = pa
-                bx, by = pb
-                if (px0 < min(ax, bx) - 10.5 or px0 > max(ax, bx) + 10.5
-                        or py0 < min(ay, by) - 10.5 or py0 > max(ay, by) + 10.5):
-                    continue
-                d_seg = self._dist_point_to_segment(px0, py0, ax, ay, bx, by)
-                if d_seg <= best_bond_d:
-                    best_bond_d = d_seg
-                    best_bond_comp = atom_to_comp.get(b.i)
-        if best_bond_comp is not None:
-            return list(best_bond_comp)
-        return []
-
-    def _resolve_shortcut_fragment_target(self, pos) -> list[int]:
-        """解析 Ctrl/Shift+左键的片段目标：多孤立分子时优先命中光标直接指向的片段，其次回退到已选原子所属片段。"""
-        vis_ids = {i for i in range(len(self._coords)) if i not in self._hidden}
-        if not vis_ids:
-            return []
-        comps, _ = self._cached_visible_components(vis_ids)
-        if len(comps) < 2:
-            return []
-        direct = self._direct_isolated_molecule_at(pos)
-        vis_sel = [i for i in self._selected if i in vis_ids]
-        sel_comp = [i for i in self.struct.connected_atoms(vis_sel) if i in vis_ids] if vis_sel else []
-        if direct and (not sel_comp or set(direct).isdisjoint(sel_comp)):
-            target = direct
-        elif sel_comp:
-            target = sel_comp
-        else:
-            return []
-        if len(target) >= len(vis_ids):
-            return []
-        return target
-
-    def _isolated_molecule_at(self, pos) -> list[int]:
-        """判断光标是否落在某个孤立分子（片段）区域内；命中返回该孤立分子的全部原子序号，否则返回 []。"""
-        px_map = self._visible_px_map()
-        if not px_map:
-            return []
-        vis_ids = set(px_map)
-        comps, atom_to_comp = self._cached_visible_components(vis_ids)
-
-        direct_hit = self._direct_isolated_molecule_at(pos, px_map=px_map, atom_to_comp=atom_to_comp)
-        if direct_hit:
-            return direct_hit
-
-        # 3) 命中某孤立分子的屏幕区域（凸包内部及边界 16px 宽容区），空白处返回 []
-        matches: list[tuple[float, list[int]]] = []
-        for comp in comps:
-            pts = [px_map[i] for i in comp]
-            xs = [p[0] for p in pts]
-            ys = [p[1] for p in pts]
-            if not (min(xs) - 18.0 <= pos[0] <= max(xs) + 18.0
-                    and min(ys) - 18.0 <= pos[1] <= max(ys) + 18.0):
-                continue
-            if self._point_in_region(pos[0], pos[1], pts, pad=16.0):
-                nearest_d = min(float(self.np.hypot(p[0] - pos[0], p[1] - pos[1])) for p in pts)
-                matches.append((nearest_d, comp))
-        if not matches:
-            return []
-        matches.sort(key=lambda item: item[0])
-        return list(matches[0][1])
 
     def _fragment_indices_at(self, pos) -> list[int]:
         """兼容入口：返回光标所在孤立分子（连通分量）的原子序号。"""
@@ -1528,7 +1315,16 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
             self._gimbal_refresh_on_view_change()
 
     # ── 事件：鼠标 ─────────────────────────────────────────────────────
+    def _over_panel(self, pos):
+        """Qt 会忽略透明的绘制层。鼠标抓取期间也应避开可交互的子窗口。"""
+        from PySide6.QtWidgets import QWidget
+
+        native = getattr(getattr(self, "canvas", None), "native", None)
+        return isinstance(native, QWidget) and native.childAt(int(pos[0]), int(pos[1])) is not None
+
     def _on_mouse_press(self, event, *, is_double_click: bool = False):
+        if self._over_panel(event.pos):
+            return
         if (
             getattr(self, "_drag_kind", None) is not None
             or getattr(self, "_gimbal_drag", None)
@@ -1647,6 +1443,8 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
                 self._grabbed = False
 
     def _on_mouse_double_click(self, event):
+        if self._over_panel(event.pos):
+            return
         mods = getattr(event, "modifiers", ())
         ctrl = _is_ctrl(mods)
         shift = _is_shift(mods)
@@ -1882,7 +1680,7 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
                 press_pos is not None
                 and self.np.hypot(pos[0] - press_pos[0], pos[1] - press_pos[1]) > 7.0
             )
-            if not moved_far:
+            if not moved_far and not self._over_panel(pos):
                 self._click_select(pos, getattr(event, "modifiers", ()))
         elif kind == "right":
             moved_far = (
@@ -2229,12 +2027,15 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
                 self.struct.remove_open_valence(ov_idx)
             attach_to = anchor
             if replaced_h is not None:
-                self._remove_atoms([replaced_h])
-                attach_to -= replaced_h < attach_to
+                removed = self._remove_atoms([replaced_h])
+                attach_to -= sum(i < attach_to for i in removed)
             new_idx = self._add_placed_atom(sym, position, attach_to, order)
             self._complete_placement(new_idx, tuple(direction) if direction is not None else None, site)
             sess = getattr(self, "_symmetry_session", None)
             sym_active = bool(sess is not None and sess.is_constraining())
+            if sym_active:
+                from .symmetry_edit import align_completion_to_mirror
+                align_completion_to_mirror(sess.frame, self.struct, attach_to, new_idx)
             if (
                 attach_to is not None
                 and replaced_h is None
@@ -2377,9 +2178,8 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
                 if ov_idx is not None:
                     self.struct.remove_open_valence(ov_idx)
                 if remove_h is not None:
-                    self._remove_atoms([remove_h])
-                    if remove_h < attach_atom:
-                        attach_atom -= 1
+                    removed = self._remove_atoms([remove_h])
+                    attach_atom -= sum(i < attach_atom for i in removed)
                 new_idx = self.struct.merge(frag, offset=(0.0, 0.0, 0.0), infer_cross_bonds=False)
                 for k in link:
                     self.struct.add_bond(attach_atom, new_idx[k], 1)
@@ -2754,20 +2554,37 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
         if delta is not None:
             self._mutate("移动原子", lambda d=delta: self.struct.move_atom(i, *d), keep_selection=True)
 
-    def _remove_atoms(self, indices):
+    def _remove_atoms(self, indices, *, terminal_h=False):
         idx_list = list(indices)
         sess = getattr(self, "_symmetry_session", None)
         if sess is not None and sess.is_constraining() and self.struct.n_atoms and idx_list:
             syms = [a.symbol for a in self.struct.atoms]
             coords = self.np.array([a.position for a in self.struct.atoms], dtype=self.np.float64)
             idx_list = sess.expand_indices(syms, coords, idx_list)
-        for index in sorted(set(idx_list), reverse=True):
+        removed = set(idx_list)
+        if terminal_h and removed:
+            # 导入的坐标文件不记录补氢来源。按有效成键判别，保留桥氢和 H₂。
+            heavy = {i for i in removed if self.struct.symbol(i) != "H"}
+            if heavy:
+                hydrogen_neighbors = {}
+                for bond in self.struct.bonds():
+                    for i, j in ((bond.i, bond.j), (bond.j, bond.i)):
+                        if self.struct.symbol(i) == "H":
+                            hydrogen_neighbors.setdefault(i, []).append(j)
+                removed.update(i for i, neighbors in hydrogen_neighbors.items()
+                               if len(neighbors) == 1 and neighbors[0] in heavy)
+        for index in sorted(removed, reverse=True):
             if index < self.struct.n_atoms:
                 self.struct.remove_atom(index)
                 self._hidden = {i - (i > index) for i in self._hidden if i != index}
 
+        return removed
+
+    def _delete_atoms(self, indices):
+        self._remove_atoms(indices, terminal_h=True)
+
     def _delete_selected(self):
-        self._remove_atoms(self._selected)
+        self._delete_atoms(self._selected)
 
     def _delete_branch(self):
         """Keep the largest connected side once the selected attachment atom is removed."""
@@ -2778,7 +2595,7 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
             if branches:
                 keep = max(branches, key=len)
                 to_remove.update(set.union(*branches) - keep)
-        self._remove_atoms(to_remove)
+        self._delete_atoms(to_remove)
 
     def _copy_selection(self):
         """把选中原子复制到内部剪贴板。"""
@@ -2793,6 +2610,7 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
     def _paste_external_structure(self, kind: str, payload: bytes | str) -> bool:
         """将系统剪贴板中的 ChemDraw / Molfile / CDXML / SMILES / XYZ 粘贴到画布。"""
         if kind in ("mol3d", "xyz"):
+            from .model import Atom, Structure
             from parsing.structure_formats import parse_structure_text
             ext = ".mol" if kind == "mol3d" else ".xyz"
             parsed = parse_structure_text(str(payload), ext=ext)
@@ -2981,139 +2799,29 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
         pd["multiplicity"] = 2 if n_elec % 2 else 1
         self._parse_data = pd
 
-    def _optimize(self):
-        """后台线程异步力场优化（全面剔除已冻结原子；绝不阻塞 GUI）。"""
-        from core.atom_groups import frozen_atom_indices
-        if self._optimizing:
-            self._status("力场优化正在后台运行中…")
-            return
-        if not self.struct.n_atoms:
-            return
-        n = self.struct.n_atoms
-        frozen = frozen_atom_indices(self.struct.atom_groups, n)
-        target = set(self._selected) if self._selected else set(range(n))
-        movable = sorted(target - frozen)
-        if not movable:
-            self._status("所选目标原子均已冻结，未执行力场优化")
-            return
-        from core.tasks import run_in_background
-        from . import forcefield
-
-        idxs = movable if (self._selected or frozen) else None
-        snap = self.struct.copy()
-        frozen_snap = set(frozen)
-        self._optimizing = True
-        frozen_hint = f"（已固定 {len(frozen)} 个冻结原子）" if frozen else ""
-        self._status(f"正在执行全周期表力场优化（OV_UFF · L-BFGS）{frozen_hint}…")
-
-        def _done(out, err):
-            self._optimizing = False
-            if self._closed:
-                return
-            if err is not None or out is None:
-                self._status(f"力场优化失败：{err}")
-                return
-            self._finish_gimbal_drag()
-            if self.struct.atoms != snap.atoms or self.struct.bond_overrides() != snap.bond_overrides():
-                self._status("结构在优化期间已编辑，已保留当前结构")
-                return
-            if frozen_atom_indices(self.struct.atom_groups, self.struct.n_atoms) != frozen_snap:
-                self._status("冻结状态在优化期间已变更，已保留当前结构")
-                return
-            self._history.append(self.struct.copy())
-            self._future.clear()
-            self.struct.atoms = out.atoms
-            self.struct._bond_overrides = out._bond_overrides
-            self._changed(forcefield.optimization_status(out) + frozen_hint, keep_selection=True)
-
-        run_in_background(forcefield.optimize, (snap, idxs, "OV_UFF", 800), on_done=_done)
-
-    def _clean_hydrogens(self):
-        """仅优化氢原子（Clean H）：固定全部重原子及已冻结氢原子，有选区时仅优化选区内未冻结 H。"""
-        from core.atom_groups import frozen_atom_indices
-        if self._optimizing:
-            self._status("力场优化正在后台运行中…")
-            return
-        if not self.struct.n_atoms:
-            return
-        n = self.struct.n_atoms
-        all_h = {i for i in range(n) if self.struct.symbol(i) == "H"}
-        if not all_h:
-            self._status("当前结构不含氢原子，未执行氢原子优化")
-            return
-        scope = set(self._selected) if self._selected else set(range(n))
-        target_h = scope & all_h
-        if not target_h:
-            self._status("当前选区不含氢原子，未执行氢原子优化")
-            return
-        frozen = frozen_atom_indices(self.struct.atom_groups, n)
-        movable = sorted(target_h - frozen)
-        if not movable:
-            self._status("目标氢原子均已冻结，未执行氢原子优化")
-            return
-
-        from core.tasks import run_in_background
-        from . import forcefield
-
-        snap = self.struct.copy()
-        frozen_snap = set(frozen)
-        self._optimizing = True
-        self._status(f"正在仅优化氢原子（共 {len(movable)} 个未冻结 H）…")
-
-        def _done(out, err):
-            self._optimizing = False
-            if self._closed:
-                return
-            if err is not None or out is None:
-                self._status(f"氢原子优化失败：{err}")
-                return
-            self._finish_gimbal_drag()
-            if self.struct.atoms != snap.atoms or self.struct.bond_overrides() != snap.bond_overrides():
-                self._status("结构在优化期间已编辑，已保留当前结构")
-                return
-            if frozen_atom_indices(self.struct.atom_groups, self.struct.n_atoms) != frozen_snap:
-                self._status("冻结状态在优化期间已变更，已保留当前结构")
-                return
-            self._history.append(self.struct.copy())
-            self._future.clear()
-            self.struct.atoms = out.atoms
-            self.struct._bond_overrides = out._bond_overrides
-            self._changed(f"{forcefield.optimization_status(out)} · {len(movable)} H", keep_selection=True)
-
-        run_in_background(forcefield.optimize, (snap, movable, "OV_UFF", 600), on_done=_done)
 
     # ── 点群对称约束联动（零跨模块依赖：由外部注入 duck-typed 会话） ──────
-    def _apply_symmetry_post_edit(self, old_syms, old_coords, *, allow_additions: bool = True):
-        sess = getattr(self, "_symmetry_session", None)
-        if sess is None or not sess.is_constraining():
-            return
-        new_n = self.struct.n_atoms
-        old_n = len(old_syms)
-        if new_n == 0:
-            return
-        new_syms = [a.symbol for a in self.struct.atoms]
-        new_coords = self.np.array([a.position for a in self.struct.atoms], dtype=self.np.float64)
-        if new_n == old_n and old_n > 0:
-            constrained = sess.constrain_coords(new_syms, old_coords, new_coords)
-            for idx, xyz in enumerate(constrained):
-                self.struct.set_position(idx, float(xyz[0]), float(xyz[1]), float(xyz[2]))
-        elif allow_additions and new_n > old_n and old_n > 0:
-            added_syms = new_syms[old_n:]
-            added_pts = new_coords[old_n:]
-            exp_syms, exp_pts = sess.expand_addition(old_syms, old_coords, added_syms, added_pts)
-            # 先把已加入的种子点对齐到对称像，再补齐其余等价副本
-            cur_pts = new_coords.copy()
-            for sym, pt in zip(exp_syms, exp_pts):
-                if len(cur_pts) and float(self.np.linalg.norm(cur_pts - pt, axis=1).min()) < 0.45:
-                    continue
-                self.struct.add_atom(sym, float(pt[0]), float(pt[1]), float(pt[2]))
-                cur_pts = self.np.vstack([cur_pts, pt.reshape(1, 3)])
-            # 原子数变化后刷新对称参考架
-            final_syms = [a.symbol for a in self.struct.atoms]
-            final_pts = self.np.array([a.position for a in self.struct.atoms], dtype=self.np.float64)
-            sess.refresh_frame(final_syms, final_pts)
-        elif new_n != old_n:
-            sess.refresh_frame(new_syms, new_coords)
+    def _edit_with_constraint(self, fn, before):
+        from copy import copy
+        from .symmetry_edit import apply_edit
+
+        sess = self._symmetry_session
+        original = tuple(self.struct.atoms)
+        frame = copy(getattr(sess, "frame", None))
+        hidden = set(getattr(self, "_hidden", ()))
+        selected = list(self._selected)
+        try:
+            fn()
+            apply_edit(sess, before, original, self.struct)
+        except ValueError as error:
+            self.struct = before
+            self._hidden, self._selected = hidden, selected
+            sess.frame = frame
+            self._sync()
+            self._rebuild()
+            self._status(tr("未更改结构。{error}", error=error))
+            return False
+        return True
 
     def _notify_symmetry_geometry_changed(self, *, live: bool = False):
         cb = getattr(self, "symmetry_geometry_changed", None)
@@ -3124,17 +2832,16 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
     def _mutate(self, msg, fn, *, keep_selection=False, recenter=True, rebuild=True):
         self._finish_gimbal_drag()
         self._live_end()
-        self._history.append(self.struct.copy())
-        self._future.clear()
+        before = self.struct.copy()
         sess = getattr(self, "_symmetry_session", None)
-        snap_syms = [a.symbol for a in self.struct.atoms] if (sess is not None and sess.is_constraining()) else None
-        snap_coords = (
-            self.np.array([a.position for a in self.struct.atoms], dtype=self.np.float64)
-            if snap_syms is not None else None
-        )
-        fn()
-        if snap_syms is not None and not getattr(self, "_suppress_symmetry_constraint", False):
-            self._apply_symmetry_post_edit(snap_syms, snap_coords, allow_additions=True)
+        if (sess is not None and sess.is_constraining()
+                and not getattr(self, "_suppress_symmetry_constraint", False)):
+            if not self._edit_with_constraint(fn, before):
+                return
+        else:
+            fn()
+        self._history.append(before)
+        self._future.clear()
         self._changed(msg, keep_selection=keep_selection, recenter=recenter, rebuild=rebuild)
         self._notify_symmetry_geometry_changed(live=False)
 
@@ -3232,22 +2939,23 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
 
     # ── 实时编辑（测量栏：只压一次撤销快照，拖动期间连续刷新不重复入栈）──
     def _live_apply(self, fn):
-        if self._live_snapshot is None:
+        first = self._live_snapshot is None
+        if first:
             self._live_snapshot = self.struct.copy()
             self._live_was_dirty = self._dirty
         sess = getattr(self, "_symmetry_session", None)
-        snap_syms = [a.symbol for a in self.struct.atoms] if (sess is not None and sess.is_constraining()) else None
-        snap_coords = (
-            self.np.array([a.position for a in self.struct.atoms], dtype=self.np.float64)
-            if snap_syms is not None else None
-        )
-        fn()
-        if snap_syms is not None:
-            self._apply_symmetry_post_edit(snap_syms, snap_coords, allow_additions=False)
+        if sess is not None and sess.is_constraining():
+            if not self._edit_with_constraint(fn, self._live_snapshot if first else self.struct.copy()):
+                if first:
+                    self._live_snapshot = None
+                return
+        else:
+            fn()
         self._dirty = True
         self._sync()
         self._rebuild()
-        self._recenter()
+        if sess is None or not sess.is_constraining():
+            self._recenter()
         self._notify_symmetry_geometry_changed(live=True)
 
     def _live_end(self):
@@ -3269,6 +2977,7 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
         self._sync()
         self._rebuild()
         self._recenter()
+        self._notify_symmetry_geometry_changed()
 
     def measure_panel(self):
         """SolidWorks 式测量/编辑栏（QDockWidget：可停靠/浮动/关闭/改大小）。"""
@@ -3320,6 +3029,7 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
             return
         self._selected = []
         self._changed(message, keep_selection=True, recenter=self._atom_tool != "delete_atom")
+        self._notify_symmetry_geometry_changed()
 
     def _save(self, _checked=False, *, force_dialog: bool = False):
         """保存结构：若源为 .out/.molden/未保存文件，弹「另存为」框（默认 ORCA .inp，可选 .xyz）。"""
@@ -3781,7 +3491,7 @@ class ViewerCanvas(DialogMixin, BuilderMixin, GimbalMixin):
             self._populate_label_submenu(menu)
             menu.addAction("重置视角\tR", self._fit_camera)
             if self.appearance_requested is not None:
-                menu.addAction("显示设置…", self.appearance_requested)
+                menu.addAction(tr("显示设置…"), self.appearance_requested)
             if getattr(self, "export_requested", None) is not None:
                 menu.addAction(tr("导出图像…"), self.export_requested)
         if self.job_submit_requested is not None:

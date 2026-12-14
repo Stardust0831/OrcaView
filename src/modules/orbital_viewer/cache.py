@@ -115,7 +115,8 @@ class OrbitalDiskCache:
     def __init__(self, molden_path: str | Path):
         self.source = Path(molden_path)
         self._dir = Path(cache_dir(source_cache_key(self.source), f"{self.source.stem}_mo"))
-        self._sig = self._source_signature()
+        from .gpu import enabled
+        self._sig = self._source_signature() + ("_cl1" if enabled() else "")
         self._write_queue: queue.Queue[tuple] = queue.Queue(maxsize=4)
         self._worker_lock = threading.Lock()
         self._worker_thread: threading.Thread | None = None

@@ -30,6 +30,7 @@ class MeasurePanel(QFrame):
 
     def __init__(self, vc, parent: QWidget | None = None):
         super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation, True)
         self.setObjectName("inlineMeasureCard")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFixedWidth(256)
@@ -315,6 +316,10 @@ class MeasurePanel(QFrame):
         self.adjustSize()
 
     def position_beside(self, anchor: QWidget) -> None:
+        if hasattr(anchor, "kind"):
+            from .builder import position_parameter
+            position_parameter(self, anchor)
+            return
         parent = self.parentWidget()
         if parent is None or anchor.parentWidget() is not parent:
             return
@@ -413,6 +418,10 @@ class MeasurePanel(QFrame):
         i, j = self.picks
         vc = self.vc
         vc._live_end()
+        from .wheel_tools import ORDERS, remember
+        chosen = next((f"order:{k}" for k, v in ORDERS.items() if v == order_val), None)
+        if chosen:
+            remember("order", chosen)
         if float(order_val) <= 1e-6:
             vc._mutate("断键", lambda: vc.struct.remove_bond(i, j))
         else:

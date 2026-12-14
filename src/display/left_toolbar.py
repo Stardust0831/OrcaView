@@ -16,7 +16,7 @@ from .icons import make_tool_icon
 
 RAIL_GROUPS = (
     (("mol_info", "基本信息"), ("save", "保存结构 (Ctrl+S)")),
-    (("editor", "建模"), ("atom_groups", "原子群"), ("symmetry", "点群与对称性")),
+    (("editor", "分子编辑"), ("atom_groups", "原子群"), ("symmetry", "点群与对称性")),
     (("results", "计算结果"),),
     (("job_submit", "创建输入文件"), ("job_runner", "作业监控")),
     (("surfaces", "分子表面"),),
@@ -26,7 +26,7 @@ RAIL_GROUPS = (
 PRIMARY_TOOLS = (
     ("save", "保存结构", "保存当前结构（Ctrl+S）。"),
     ("mol_info", "基本信息", "查看分子组成、电荷、自旋多重度和点群。"),
-    ("editor", "建模", "进入或退出分子编辑。"),
+    ("editor", "分子编辑", "进入或退出分子编辑。"),
     ("atom_groups", "原子群", "命名、编辑并重新选取一组原子。"),
     ("symmetry", "点群", "识别点群，查看和调整分子对称性。"),
     ("results", "计算结果", "展开当前文件的分析入口。"),
@@ -315,7 +315,7 @@ class ChemToolSidebar(QFrame):
             was_blocked = btn.blockSignals(True)
             btn.setChecked(expanded)
             btn.blockSignals(was_blocked)
-        btn.setAccessibleName("退出建模" if expanded else "进入建模")
+        btn.setAccessibleName(tr("退出分子编辑") if expanded else tr("进入分子编辑"))
         if expanded:
             self.set_active("editor")
         elif self._active_left == "editor":

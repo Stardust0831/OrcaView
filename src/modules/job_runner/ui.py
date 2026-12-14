@@ -19,7 +19,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import (
-    QColor, QDesktopServices, QFont, QKeySequence, QShortcut,
+    QColor, QDesktopServices, QFont, QIcon, QKeySequence, QShortcut,
     QSyntaxHighlighter, QTextCharFormat, QTextCursor,
 )
 from PySide6.QtWidgets import (
@@ -34,6 +34,8 @@ from core.i18n import tr
 from core.tasks import run_in_background
 
 from . import runner
+from html import escape
+from .remote_ui import RemoteMonitorMixin
 from .charts import (
     COL_AMBER, COL_BLUE, COL_EMERALD, COL_GRAPHITE, COL_INDIGO, COL_ROSE,
     COL_SKY, COL_SLATE, COL_TEAL, COL_VIOLET, EnergyPlot, MemoryModulePlot,
@@ -158,7 +160,7 @@ QPushButton#jmPrimaryBtn:disabled {{
 QPushButton#jmDangerBtn {{
     background: {T.DANGER_SOFT};
     color: {T.DANGER};
-    border: 1px solid #FECACA;
+    border: 1px solid {T.DANGER_BORDER};
     border-radius: 7px;
     padding: 4px 10px;
     font-size: 8.5pt;
@@ -168,8 +170,8 @@ QPushButton#jmDangerBtn[compact="true"] {{
     padding: 4px 7px;
 }}
 QPushButton#jmDangerBtn:hover:enabled {{
-    background: #FEE2E2;
-    border-color: #FCA5A5;
+    background: {T.DANGER_HOVER};
+    border-color: {T.DANGER};
 }}
 QPushButton#jmDangerBtn:disabled {{
     background: {T.SURFACE_SUNKEN};
@@ -259,6 +261,7 @@ QPushButton#jmMiniStep:disabled {{
     border-color: transparent;
 }}
 QTableWidget#jmTable {{
+    color: {T.TEXT};
     background: {T.SURFACE};
     border: 1px solid {T.BORDER_SUBTLE};
     border-radius: 6px;
@@ -318,20 +321,6 @@ QToolTip {{
 }}
 """
 
-_KEY_LOG_RE = re.compile(
-    r"GEOMETRY OPTIMIZATION CYCLE|FINAL SINGLE POINT ENERGY|SCF CONVERGED|"
-    r"SCF NOT CONVERGED|Geometry convergence|Energy change|RMS gradient|"
-    r"MAX gradient|RMS step|MAX step|HURRAY|OPTIMIZATION HAS CONVERGED|"
-    r"VIBRATIONAL FREQUENCIES|STATE\s+\d+:|ORCA TERMINATED|"
-    r"TOTAL RUN TIME|Maximum memory|FATAL ERROR|error termination|"
-    r"RELAXED SURFACE SCAN|NEB",
-    re.I,
-)
-_ALERT_LOG_RE = re.compile(
-    r"WARNING|FATAL ERROR|error termination|SCF NOT CONVERGED|ABORTING|"
-    r"did not converge|Error calling|Memory allocation",
-    re.I,
-)
 
 
 def _ui_font(pt: float = 8.8, bold: bool = False, mono: bool = False) -> QFont:
@@ -445,13 +434,13 @@ class _OrcaLogHighlighter(QSyntaxHighlighter):
             # 1. 浮点 / 科学计数法数值与常见物理单位（代码字面量青蓝）
             (
                 re.compile(r"(?<![A-Za-z_])[-+]?\d+\.\d+(?:[eE][-+]?\d+)?(?![A-Za-z_])"),
-                _fmt("#0369A1"),
+                _fmt(T.LOG_ENERGY),
             ),
             (
                 re.compile(
                     r"\b\d+(?:\.\d+)?\s*(?:Eh|eV|kcal/mol|cm\*\*-1|nm|MB|GB|days?|hours?|minutes?|seconds?|sec|min|msec|%)\b"
                 ),
-                _fmt("#0284C7"),
+                _fmt(T.LOG_VALUE),
             ),
             # 2. 收敛表字段 / 遥测属性键 / 模块计时条目
             (
@@ -463,21 +452,21 @@ class _OrcaLogHighlighter(QSyntaxHighlighter):
                     r"Geometry relaxation|DFT grid generation|Startup calculation|"
                     r"Number of atoms|Total Charge|Multiplicity)\b"
                 ),
-                _fmt("#0F766E"),
+                _fmt(T.LOG_PROPERTY),
             ),
             # 3. 表格列名行（Iteration / Energy / Delta-E / Item / Tolerance）
             (
                 re.compile(
                     r"^\s*(?:Iteration\s+Energy|Item\s+value\s+Tolerance|Transition\s+Energy).*$"
                 ),
-                _fmt("#475569", bold=True),
+                _fmt(T.TEXT_2, bold=True),
             ),
             # 4. 输入回显行号前缀与关键字 / %块指令
-            (re.compile(r"^\|\s*\d+>"), _fmt("#94A3B8")),
-            (re.compile(r"(?<=>\s)!\s*[^\r\n]+"), _fmt("#1D4ED8", bold=True)),
+            (re.compile(r"^\|\s*\d+>"), _fmt(T.TEXT_3)),
+            (re.compile(r"(?<=>\s)!\s*[^\r\n]+"), _fmt(T.ACCENT_HOVER, bold=True)),
             (
                 re.compile(r"(?:%[a-zA-Z_][a-zA-Z0-9_]*|\*\s*(?:xyz|xyzfile|int|gzmt)\b|\bend\b)", re.I),
-                _fmt("#7C3AED", bold=True),
+                _fmt(T.LOG_SECTION, bold=True),
             ),
             # 5. 算法 / 理论方法标识词
             (
@@ -486,11 +475,11 @@ class _OrcaLogHighlighter(QSyntaxHighlighter):
                     r"RIJCOSX|RI-JK|D3BJ|D4|CPCM|SMD|TD-DFT|LEANSCF|GRAD|PROP|STARTUP|GUESS)\b|"
                     r"Turning on [A-Za-z0-9\-]+"
                 ),
-                _fmt("#6D28D9", bold=True),
+                _fmt(T.LOG_METHOD, bold=True),
             ),
             # 6. 分隔线与注释（弱化视觉噪音）
-            (re.compile(r"^\s*[\*\-=\.]{8,}.*$"), _fmt("#94A3B8")),
-            (re.compile(r"#[^\r\n]*$"), _fmt("#64748B", italic=True)),
+            (re.compile(r"^\s*[\*\-=\.]{8,}.*$"), _fmt(T.TEXT_3)),
+            (re.compile(r"#[^\r\n]*$"), _fmt(T.TEXT_MUTED, italic=True)),
             # 7. 主要章节与优化步标题
             (
                 re.compile(
@@ -500,13 +489,13 @@ class _OrcaLogHighlighter(QSyntaxHighlighter):
                     r"TOTAL RUN TIME:|Program Version\s+[\d\.]+|STATE\s+\d+:",
                     re.I,
                 ),
-                _fmt("#1E40AF", bold=True),
+                _fmt(T.ACCENT_PRESSED, bold=True),
             ),
             # 8. 布尔收敛状态（YES 统一翠绿，NO 统一正红）
-            (re.compile(r"\bYES\b"), _fmt("#15803D", bold=True)),
-            (re.compile(r"\bNO\b"), _fmt("#C53030", bold=True)),
+            (re.compile(r"\bYES\b"), _fmt(T.SUCCESS_HOVER, bold=True)),
+            (re.compile(r"\bNO\b"), _fmt(T.DANGER_TEXT, bold=True)),
             # 9. 告警行
-            (re.compile(r"(?:WARNING|Warning:)[^\r\n]*"), _fmt("#B45309", bold=True, bg="#FFFBEB")),
+            (re.compile(r"(?:WARNING|Warning:)[^\r\n]*"), _fmt(T.WARNING_TEXT, bold=True, bg=T.WARNING_SOFT)),
             # 10. 收敛与正常结束里程碑
             (
                 re.compile(
@@ -514,7 +503,7 @@ class _OrcaLogHighlighter(QSyntaxHighlighter):
                     r"SCF CONVERGED AFTER\s+\d+\s+CYCLES|ORCA TERMINATED NORMALLY",
                     re.I,
                 ),
-                _fmt("#047857", bold=True, bg="#ECFDF5"),
+                _fmt(T.SUCCESS_HOVER, bold=True, bg=T.SUCCESS_SOFT),
             ),
             # 11. 错误 / 异常终止 / 虚频
             (
@@ -523,7 +512,7 @@ class _OrcaLogHighlighter(QSyntaxHighlighter):
                     r"ABORTING[^\r\n]*|did not converge|\*\*\*imaginary mode\*\*\*",
                     re.I,
                 ),
-                _fmt("#BE123C", bold=True, bg="#FFF1F2"),
+                _fmt(T.DANGER_TEXT, bold=True, bg=T.DANGER_SOFT),
             ),
         ]
 
@@ -598,7 +587,7 @@ class _PlotCard(QFrame):
 
         self.lbl_val = QLabel("—", self)
         self.lbl_val.setFont(_ui_font(10.3, bold=True, mono=True))
-        self.lbl_val.setStyleSheet("color: #111827; background: transparent; border: none;")
+        self.lbl_val.setStyleSheet(f"color: {T.TEXT}; background: transparent; border: none;")
         row2.addWidget(self.lbl_val)
 
         row2.addStretch(1)
@@ -638,13 +627,13 @@ class _PlotCard(QFrame):
         self.lbl_val.setText(text)
         # YES 统一翠绿，NO / 错误统一学术正红（绝不混用橙色）
         colors = {
-            "ok": "#15803D",
-            "warn": "#C53030",
-            "blue": "#111827",
-            "err": "#C53030",
-            "neutral": "#111827",
+            "ok": T.SUCCESS_HOVER,
+            "warn": T.DANGER_TEXT,
+            "blue": T.TEXT,
+            "err": T.DANGER_TEXT,
+            "neutral": T.TEXT,
         }
-        col = colors.get(tone, "#111827")
+        col = colors.get(tone, T.TEXT)
         self.lbl_val.setStyleSheet(f"color: {col}; background: transparent; border: none;")
 
         if sub:
@@ -655,11 +644,11 @@ class _PlotCard(QFrame):
 
         if badge:
             b_styles = {
-                "ok": ("#16A34A", "#15803D", "#ECFDF5", "#D1FAE5"),
-                "warn": ("#DC2626", "#C53030", "#FEF2F2", "#FECACA"),
-                "blue": ("#18181B", "#27272A", "#F4F5F7", "#E4E4E7"),
-                "err": ("#DC2626", "#C53030", "#FEF2F2", "#FECACA"),
-                "neutral": ("#71717A", "#52525B", "#F4F5F7", "#E4E4E7"),
+                "ok": (T.SUCCESS, T.SUCCESS_HOVER, T.SUCCESS_SOFT, T.SUCCESS_BORDER),
+                "warn": (T.DANGER, T.DANGER_TEXT, T.DANGER_SOFT, T.DANGER_BORDER),
+                "blue": (T.TEXT, T.TEXT, T.SURFACE_SUNKEN, T.LINE),
+                "err": (T.DANGER, T.DANGER_TEXT, T.DANGER_SOFT, T.DANGER_BORDER),
+                "neutral": (T.TEXT_MUTED, T.TEXT_2, T.SURFACE_SUNKEN, T.LINE),
             }
             dot_c, fg, bg, bd = b_styles.get(tone, b_styles["neutral"])
             self._badge_dot.setStyleSheet(f"background: {dot_c}; border: none; border-radius: 2px;")
@@ -673,7 +662,21 @@ class _PlotCard(QFrame):
             self._badge_wrap.hide()
 
 
-class JobRunnerWindow(QMainWindow):
+
+from modules.job_runner.log_view import (
+    _ALERT_LOG_RE,
+    _KEY_LOG_RE,
+)
+from modules.job_runner.result_sync import ResultSyncMixin
+from modules.job_runner.log_view import LogViewMixin
+
+
+class JobRunnerWindow(
+    ResultSyncMixin,
+    LogViewMixin,
+    RemoteMonitorMixin,
+    QMainWindow,
+):
     """极简高级科研风 ORCA 实时作业监控窗口（默认显示几何优化，支持跨图与 SCF 同步选步）。"""
 
     def __init__(
@@ -684,13 +687,16 @@ class JobRunnerWindow(QMainWindow):
         on_open_result=None,
         on_sync_result=None,
         on_select_step=None,
+        *, remote=None,
     ):
         super().__init__(parent)
         self.setObjectName("jobMonitorWindow")
         self.setStyleSheet(_MON_QSS)
 
-        p = Path(path).resolve()
-        self.is_inp = p.suffix.lower() == ".inp"
+        self.remote = remote
+        self._remote_paused = False
+        p = Path(remote.local if remote else path).resolve()
+        self.is_inp = remote is None and p.suffix.lower() == ".inp"
         self.inp_path = str(p) if self.is_inp else str(p.with_suffix(".inp"))
         self.output_path = runner.out_path_for(p) if self.is_inp else str(p)
         self.job_dir = str(p.parent)
@@ -715,9 +721,9 @@ class JobRunnerWindow(QMainWindow):
         self._log_request = 0
         self._search_active = False
         self._search_again = False
-        self._res_mon = runner.JobResourceMonitor(self.job_dir, self.job_stem)
+        self._res_mon = None if remote else runner.JobResourceMonitor(self.job_dir, self.job_stem)
         self._t0 = time.monotonic()
-        self._task_hint: str | None = self._read_inp_route()
+        self._task_hint: str | None = None if remote else self._read_inp_route()
         self._last_snap: dict = {}
         self._last_res: dict = {}
         self._has_rendered_snap = False
@@ -744,7 +750,7 @@ class JobRunnerWindow(QMainWindow):
         self._log_appended_chars = 0
         self._footer_raw_text = tr("点击优化点锁定该步并同步 SCF · ←/→ 切步 · 滚轮缩放 · 双击复位")
 
-        self.setWindowTitle(f"ORCA 作业监控 — {p.name}")
+        self.setWindowTitle(tr("ORCA 作业监控") + " — " + (f"SSH · {remote.name}" if remote else p.name))
         self.resize(1060, 660)
         self.setMinimumSize(880, 570)
 
@@ -753,7 +759,7 @@ class JobRunnerWindow(QMainWindow):
         self._sync_buttons()
 
         self._timer = QTimer(self)
-        self._timer.setInterval(1000)
+        self._timer.setInterval(2500 if remote else 1000)
         self._timer.timeout.connect(self._tick)
 
         if auto_start and self.is_inp:
@@ -772,6 +778,8 @@ class JobRunnerWindow(QMainWindow):
         outer.setSpacing(0)
 
         outer.addWidget(self._build_header())
+        if self.remote:
+            outer.addWidget(self._remote_banner(root))
         footer = self._build_footer()
 
         body = QWidget(root)
@@ -814,7 +822,7 @@ class JobRunnerWindow(QMainWindow):
         self._hdr_main_layout = hl
 
         # 左侧自适应容器：宽裕/微压缩时单行横排，空间仍不足时自动将状态与步骤胶囊折入第二行
-        self._full_job_name = Path(self.output_path).name
+        self._full_job_name = self.remote.name if self.remote else Path(self.output_path).name
         self._hdr_left_wrap = QWidget(hdr)
         self._hdr_left_wrap.setObjectName("jmHdrLeft")
         left_v = QVBoxLayout(self._hdr_left_wrap)
@@ -836,7 +844,8 @@ class JobRunnerWindow(QMainWindow):
 
         self._lbl_job_name = QLabel(self._full_job_name, self._hdr_top_wrap)
         self._lbl_job_name.setFont(_ui_font(9.8, bold=True))
-        self._lbl_job_name.setToolTip(self._full_job_name)
+        self._lbl_job_name.setTextFormat(Qt.TextFormat.PlainText)
+        self._lbl_job_name.setToolTip(escape(self._full_job_name))
         self._lbl_job_name.setStyleSheet(f"color: {T.TEXT}; background: transparent; border: none;")
         top_row.addWidget(self._lbl_job_name, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -847,7 +856,7 @@ class JobRunnerWindow(QMainWindow):
         badges_lay.setSpacing(6)
         self._badges_lay = badges_lay
 
-        self._lbl_status_pill = QLabel("就绪", self._badges_bar)
+        self._lbl_status_pill = QLabel(tr("就绪"), self._badges_bar)
         self._lbl_status_pill.setFixedHeight(22)
         self._lbl_status_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._lbl_status_pill.setFont(_ui_font(T.FONT_CAPTION, bold=True, mono=True))
@@ -861,7 +870,7 @@ class JobRunnerWindow(QMainWindow):
         self._btn_step_chip.setObjectName("jmStepChip")
         self._btn_step_chip.setFixedHeight(22)
         self._btn_step_chip.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._btn_step_chip.setToolTip("当前锁定查看的优化步（Esc）")
+        self._btn_step_chip.setToolTip(tr("当前锁定查看的优化步（Esc）"))
         self._btn_step_chip.clicked.connect(lambda: self.select_opt_step(None))
         self._btn_step_chip.hide()
         badges_lay.addWidget(self._btn_step_chip, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -940,10 +949,10 @@ class JobRunnerWindow(QMainWindow):
         self.btn_run_toggle.clicked.connect(self._on_run_toggle_clicked)
         rl.addWidget(self.btn_run_toggle)
 
-        self.btn_open_3d = QPushButton("主窗口", right_wrap)
+        self.btn_open_3d = QPushButton(tr("主窗口"), right_wrap)
         self.btn_open_3d.setObjectName("jmHeaderGhostBtn")
         self.btn_open_3d.setIconSize(QSize(13, 13))
-        self.btn_open_3d.setToolTip("在主窗口三维视图中载入此计算结果")
+        self.btn_open_3d.setToolTip(tr("在主窗口三维视图中载入此计算结果"))
         self.btn_open_3d.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_open_3d.clicked.connect(self._open_in_main_viewer)
         if self._on_open_result is None:
@@ -964,9 +973,9 @@ class JobRunnerWindow(QMainWindow):
         btn_dir = QPushButton("", right_wrap)
         btn_dir.setObjectName("jmHeaderIconBtn")
         btn_dir.setFixedSize(29, 27)
-        btn_dir.setIcon(make_nav_icon("folder", "#52525B", 13))
+        btn_dir.setIcon(make_nav_icon("folder", T.TEXT_2, 13))
         btn_dir.setIconSize(QSize(13, 13))
-        btn_dir.setToolTip("打开作业所在目录")
+        btn_dir.setToolTip(tr("打开本地临时副本所在目录") if self.remote else tr("打开作业所在目录"))
         btn_dir.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_dir.clicked.connect(self._open_job_dir)
         rl.addWidget(btn_dir)
@@ -1070,7 +1079,7 @@ class JobRunnerWindow(QMainWindow):
 
         dot = QLabel("", ft)
         dot.setFixedSize(5, 5)
-        dot.setStyleSheet("background: #94A3B8; border: none; border-radius: 2px;")
+        dot.setStyleSheet(f"background: {T.TEXT_3}; border: none; border-radius: 2px;")
         fl.addWidget(dot)
 
         self._lbl_hover = QLabel(self._footer_raw_text, ft)
@@ -1112,7 +1121,7 @@ class JobRunnerWindow(QMainWindow):
 
         e_sw, _ = _make_pill_switcher([("kcal", "|ΔE| log"), ("eh", "Eh")], _on_energy_unit, page)
         self._card_energy = _PlotCard(
-            "电子能量", self.energy_plot, unit="|E-E(last)| log", right_widget=e_sw, parent=page
+            tr("电子能量"), self.energy_plot, unit="|E-E(last)| log", right_widget=e_sw, parent=page
         )
         grid.addWidget(self._card_energy, 0, 0)
 
@@ -1419,14 +1428,14 @@ class JobRunnerWindow(QMainWindow):
         cl.setSpacing(3)
         self._btn_scf_prev = QPushButton("‹", cyc_bar)
         self._btn_scf_prev.setObjectName("jmMiniStep")
-        self._btn_scf_prev.setToolTip("上一轮 SCF")
+        self._btn_scf_prev.setToolTip(tr("上一轮 SCF"))
         self._btn_scf_prev.clicked.connect(lambda: self._step_scf_block(-1))
-        self._lbl_scf_cyc = QLabel("最新", cyc_bar)
+        self._lbl_scf_cyc = QLabel(tr("最新"), cyc_bar)
         self._lbl_scf_cyc.setFont(_ui_font(T.FONT_CAPTION, bold=True, mono=True))
         self._lbl_scf_cyc.setStyleSheet(f"color: {T.TEXT_2}; background: transparent; border: none; padding: 0 4px;")
         self._btn_scf_next = QPushButton("›", cyc_bar)
         self._btn_scf_next.setObjectName("jmMiniStep")
-        self._btn_scf_next.setToolTip("下一轮 SCF / 回到最新")
+        self._btn_scf_next.setToolTip(tr("下一轮 SCF / 回到最新"))
         self._btn_scf_next.clicked.connect(lambda: self._step_scf_block(+1))
         cl.addWidget(self._btn_scf_prev)
         cl.addWidget(self._lbl_scf_cyc)
@@ -1442,7 +1451,7 @@ class JobRunnerWindow(QMainWindow):
             tr("SCF 能量"), self._scf_energy_plot, unit="Eh · log", right_widget=cyc_bar, parent=page
         )
         self._card_scf_de = _PlotCard(
-            "能量变化 |ΔE|", self._scf_de_plot, unit="Eh · log", parent=page
+            tr("能量变化 |ΔE|"), self._scf_de_plot, unit="Eh · log", parent=page
         )
         self._card_scf_dp = _PlotCard(
             tr("密度变化"), self._scf_dp_plot, unit="log", parent=page
@@ -1474,7 +1483,7 @@ class JobRunnerWindow(QMainWindow):
         grid.setSpacing(10)
 
         self._cpu_plot = ResourceLinePlot("cpu", page)
-        self._card_cpu = _PlotCard("CPU 占用率", self._cpu_plot, unit="%", parent=page)
+        self._card_cpu = _PlotCard(tr("CPU 占用率"), self._cpu_plot, unit="%", parent=page)
         grid.addWidget(self._card_cpu, 0, 0)
 
         self._mem_plot = ResourceLinePlot("mem", page)
@@ -1507,11 +1516,11 @@ class JobRunnerWindow(QMainWindow):
         self._mod_stack.addWidget(self._proc_table)
 
         mod_sw, _ = _make_pill_switcher(
-            [("mod", "模块峰值内存"), ("proc", "活跃进程")],
+            [("mod", tr("模块峰值内存")), ("proc", tr("活跃进程"))],
             lambda k: self._mod_stack.setCurrentIndex(0 if k == "mod" else 1),
             page,
         )
-        self._card_mod = _PlotCard("ORCA 内存与进程", self._mod_stack, unit="MB", right_widget=mod_sw, parent=page)
+        self._card_mod = _PlotCard(tr("ORCA 内存与进程"), self._mod_stack, unit="MB", right_widget=mod_sw, parent=page)
         grid.addWidget(self._card_mod, 1, 1)
 
         self._wire_sync_group([self._cpu_plot, self._mem_plot, self._scr_plot])
@@ -1535,7 +1544,7 @@ class JobRunnerWindow(QMainWindow):
         bar.setSpacing(8)
 
         flt_sw, _ = _make_pill_switcher(
-            [("all", "全部"), ("key", "关键步"), ("alert", "告警/错误")],
+            [("all", tr("全部")), ("key", tr("关键步")), ("alert", tr("告警/错误"))],
             self._set_log_mode,
             head,
         )
@@ -1543,23 +1552,23 @@ class JobRunnerWindow(QMainWindow):
 
         self._log_search = QLineEdit(head)
         self._log_search.setObjectName("jmSearch")
-        self._log_search.setPlaceholderText("检索 ORCA 输出内容…")
+        self._log_search.setPlaceholderText(tr("检索 ORCA 输出内容…"))
         self._log_search.textChanged.connect(lambda _t: self._refresh_log(force=True))
         bar.addWidget(self._log_search, 1)
 
-        self._chk_autoscroll = QCheckBox("自动滚动", head)
+        self._chk_autoscroll = QCheckBox(tr("自动滚动"), head)
         self._chk_autoscroll.setObjectName("jmCheck")
         self._chk_autoscroll.setChecked(True)
         self._chk_autoscroll.setFont(_ui_font(T.FONT_CAPTION))
         bar.addWidget(self._chk_autoscroll)
 
-        btn_copy = QPushButton("复制", head)
+        btn_copy = QPushButton(tr("复制"), head)
         btn_copy.setObjectName("jmGhostBtn")
         btn_copy.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_copy.clicked.connect(lambda: QApplication.clipboard().setText(self._log_view.toPlainText()))
         bar.addWidget(btn_copy)
 
-        btn_bot = QPushButton("末尾", head)
+        btn_bot = QPushButton(tr("末尾"), head)
         btn_bot.setObjectName("jmGhostBtn")
         btn_bot.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_bot.clicked.connect(self._scroll_log_bottom)
@@ -1826,7 +1835,8 @@ class JobRunnerWindow(QMainWindow):
             blocks = snap.get("scf_blocks") or []
             scf_i = self._find_scf_block_index(blocks, step)
             if scf_i is not None:
-                parts.append(f"SCF #{scf_i + 1} ({len(blocks[scf_i].get('rows') or [])}步)")
+                parts.append(tr("SCF #{i}（{n} 步）", i=scf_i + 1,
+                                n=len(blocks[scf_i].get("rows") or [])))
             self._set_footer_text(" │ ".join(parts))
             return
         if self._active_tab == "irc" and self._selected_irc_step is not None:
@@ -1937,70 +1947,6 @@ class JobRunnerWindow(QMainWindow):
         self._log_view.setTextCursor(c)
         self._log_view.ensureCursorVisible()
 
-    def _open_job_dir(self) -> None:
-        if os.path.isdir(self.job_dir):
-            QDesktopServices.openUrl(QUrl.fromLocalFile(self.job_dir))
-
-    def _open_in_main_viewer(self) -> None:
-        if self._on_open_result is not None and os.path.isfile(self.output_path):
-            self._linked_to_main = True
-            self._on_open_result(self.output_path)
-            if self._selected_opt_step is not None and self._on_select_step is not None:
-                self._on_select_step(self.output_path, int(self._selected_opt_step), self._live_sync)
-
-    def _on_toggle_live_sync(self, checked: bool) -> None:
-        """切换持续实时同步：开启后立即同步一次，并在计算产生新步骤/能量时自动热更新主窗口。"""
-        self._live_sync = bool(checked)
-        if self._live_sync:
-            self._linked_to_main = True
-            self.btn_sync.setToolTip(tr("实时同步已开启：新步骤产生时自动更新主窗口（点击关闭）"))
-            if os.path.isfile(self.output_path):
-                snap = self._last_snap or {}
-                cur_sig = self._sync_signature(snap)
-                accepted = self._sync_to_main_viewer(
-                    target_step=self._selected_opt_step,
-                    live_banner=True,
-                )
-                if accepted is False:
-                    self._live_sync_pending = True
-                else:
-                    self._live_sync_pending = False
-                    self._last_synced_sig = cur_sig
-                    self._last_live_sync_ts = time.monotonic()
-            else:
-                self._live_sync_pending = True
-        else:
-            self._live_sync_pending = False
-            self.btn_sync.setToolTip(tr("点击开启持续实时同步：计算产生新数据时自动更新到主窗口"))
-            self._set_footer_text(tr("已关闭实时同步"))
-        self._sync_buttons()
-
-    def _sync_to_main_viewer(
-        self,
-        *,
-        target_step: int | None = None,
-        live_banner: bool = False,
-    ) -> bool | None:
-        """将主窗口中的同名文档替换为磁盘上最新的输出文件（未打开时直接打开）。"""
-        if self._on_sync_result is None or not os.path.isfile(self.output_path):
-            return False
-        self._linked_to_main = True
-        try:
-            accepted = self._on_sync_result(self.output_path, target_step)
-        except TypeError:
-            accepted = self._on_sync_result(self.output_path)
-            if accepted is not False and target_step is not None and self._on_select_step is not None:
-                self._on_select_step(self.output_path, int(target_step), self._live_sync)
-        name = Path(self.output_path).name
-        if accepted is False:
-            if not live_banner:
-                self._set_footer_text(f"未同步：主窗口暂时无法重新载入 {name}（详见主窗口状态栏）")
-        else:
-            if live_banner:
-                self._set_footer_text(tr("实时同步中：主窗口已关联并持续跟踪 {name}").format(name=name))
-            else:
-                self._set_footer_text(f"已发起同步：主窗口正在载入最新文件 {name}")
-        return accepted
 
     def _read_inp_route(self) -> str | None:
         if not os.path.isfile(self.inp_path):
@@ -2018,6 +1964,9 @@ class JobRunnerWindow(QMainWindow):
         return self._proc is not None and self._proc.poll() is None
 
     def _on_run_toggle_clicked(self) -> None:
+        if self.remote:
+            self._toggle_remote()
+            return
         if self._is_running():
             self._confirm_stop()
         else:
@@ -2045,6 +1994,12 @@ class JobRunnerWindow(QMainWindow):
             btn.setIconSize(QSize(12, 12))
         btn.setToolTip(tr("点击启动按钮开始 ORCA 计算，或停止运行中的作业"))
 
+        if self.remote:
+            btn.setText(tr("继续监控") if self._remote_paused else tr("暂停监控"))
+            btn.setEnabled(True)
+            btn.setIcon(QIcon())
+            btn.setToolTip(tr("仅控制本地读取，不会启动或停止远程作业。"))
+
         if hasattr(self, "btn_open_3d"):
             can_open = os.path.isfile(self.output_path)
             self.btn_open_3d.setEnabled(can_open)
@@ -2056,7 +2011,7 @@ class JobRunnerWindow(QMainWindow):
             self.btn_sync.setIcon(make_nav_icon("sync", sync_col, 13))
 
     def start_orca(self, *, raise_error: bool = False) -> None:
-        if self._is_running():
+        if self.remote or self._is_running():
             return
         try:
             self._proc = runner.launch(self.inp_path)
@@ -2098,7 +2053,7 @@ class JobRunnerWindow(QMainWindow):
         if not self._is_running():
             return
         ans = QMessageBox.question(
-            self, "终止计算", "确定终止当前 ORCA 计算吗？已运行的计算进度将丢失。",
+            self, tr("终止计算"), tr("确定终止当前 ORCA 计算吗？已运行的计算进度将丢失。"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel)
         if ans == QMessageBox.StandardButton.Yes:
@@ -2201,6 +2156,8 @@ class JobRunnerWindow(QMainWindow):
 
     def _apply_task_mode(self, snap: dict) -> None:
         visible, primary = self._task_tabs_for_snap(snap)
+        if self.remote:
+            visible = tuple(tab for tab in visible if tab != "resources")
         changed = visible != self._visible_nav_keys
 
         scan_mode = (snap.get("scan_data") or {}).get("mode")
@@ -2229,6 +2186,8 @@ class JobRunnerWindow(QMainWindow):
             self._relayout_header()
 
     def _sample_resources(self, root_pid, ext_watch):
+        if self.remote:
+            return
         monitor = self._res_mon
         if self._sampling is monitor:
             return
@@ -2249,6 +2208,9 @@ class JobRunnerWindow(QMainWindow):
                           on_done=ready, control=True)
 
     def _tick(self) -> None:
+        if self.remote:
+            self._remote_tick()
+            return
         monitor, hint = self._monitor, self._task_hint
         if self._closed:
             return
@@ -2290,7 +2252,7 @@ class JobRunnerWindow(QMainWindow):
         running = self._is_running()
         if running:
             self._monitor_saw_running = True
-        elif not self._has_rendered_snap and os.path.isfile(self.output_path):
+        elif not self.remote and not self._has_rendered_snap and os.path.isfile(self.output_path):
             # 打开一个尚未结束的外部 .out 文件进行实时跟踪时，完成后同样允许自动打开最新结果
             if not snap.get("terminated") and not snap.get("error_terminated"):
                 self._monitor_saw_running = True
@@ -2385,23 +2347,31 @@ class JobRunnerWindow(QMainWindow):
 
         # 顶栏语义状态（完成态采用柔和薄荷绿底栏微染 + 醒目精致翠绿完成胶囊，克制而不刻意）
         done_ok = False
-        if running:
-            dot, txt, fg, bg, bd = ("#18181B", f"运行中{elapsed_tag}", "#3F3F46", "#F4F5F7", "#E4E4E7")
+        job = getattr(self, "_scheduler_job", None)
+        if job:
+            from core.cluster_jobs import FAILURES, status_text
+            err_term = err_term or job.state in FAILURES
+        if job and job.state in FAILURES:
+            dot, txt, fg, bg, bd = (T.DANGER, status_text(job.state), T.DANGER, T.SURFACE, T.DANGER)
+        elif job and not err_term and not terminated:
+            dot, txt, fg, bg, bd = (T.ACCENT, status_text(job.state), T.TEXT, T.ACCENT_SOFT, T.ACCENT_BORDER)
+        elif running:
+            dot, txt, fg, bg, bd = (T.TEXT, tr("运行中") + elapsed_tag, T.TEXT_2, T.SURFACE_SUNKEN, T.LINE)
         elif err_term:
-            dot, txt, fg, bg, bd = ("#DC2626", "错误终止", "#C53030", "#FEF2F2", "#FECACA")
+            dot, txt, fg, bg, bd = (T.DANGER, tr("错误终止"), T.DANGER_TEXT, T.DANGER_SOFT, T.DANGER_BORDER)
         elif terminated:
             done_ok = True
             done_lbl = tr("✓ 已完成") + elapsed_tag
-            dot, txt, fg, bg, bd = (T.SUCCESS, done_lbl, T.SUCCESS_HOVER, T.SUCCESS_SOFT, "rgb(110, 231, 183)")
+            dot, txt, fg, bg, bd = (T.SUCCESS, done_lbl, T.SUCCESS_HOVER, T.SUCCESS_SOFT, T.SUCCESS_BORDER)
         elif converged:
             done_ok = True
-            dot, txt, fg, bg, bd = (T.SUCCESS, tr("✓ 已收敛"), T.SUCCESS_HOVER, T.SUCCESS_SOFT, "rgb(110, 231, 183)")
+            dot, txt, fg, bg, bd = (T.SUCCESS, tr("✓ 已收敛"), T.SUCCESS_HOVER, T.SUCCESS_SOFT, T.SUCCESS_BORDER)
         elif self.is_inp and not os.path.isfile(self.output_path):
-            dot, txt, fg, bg, bd = ("#A1A1AA", "待启动", "#52525B", "#F4F5F7", "#E4E4E7")
+            dot, txt, fg, bg, bd = (T.TEXT_3, tr("待启动"), T.TEXT_2, T.SURFACE_SUNKEN, T.LINE)
         elif res.get("orca_alive"):
-            dot, txt, fg, bg, bd = ("#18181B", "外部运行中", "#3F3F46", "#F4F5F7", "#E4E4E7")
+            dot, txt, fg, bg, bd = (T.TEXT, tr("外部运行中"), T.TEXT_2, T.SURFACE_SUNKEN, T.LINE)
         else:
-            dot, txt, fg, bg, bd = ("#18181B", "监控中", "#3F3F46", "#F4F5F7", "#E4E4E7")
+            dot, txt, fg, bg, bd = (T.TEXT, tr("监控中"), T.TEXT_2, T.SURFACE_SUNKEN, T.LINE)
 
         if hasattr(self, "_hdr_frame"):
             if done_ok:
@@ -2443,9 +2413,9 @@ class JobRunnerWindow(QMainWindow):
             r = snap["route"]
             parts.append(r if len(r) <= 32 else r[:29] + "…")
         if meta.get("nprocs"):
-            parts.append(f"{meta['nprocs']}核")
+            parts.append(tr("{n} 核", n=meta['nprocs']))
         if meta.get("maxcore_mb"):
-            parts.append(f"{meta['maxcore_mb']:.0f}MB/核")
+            parts.append(tr("{mb:.0f} MB/核", mb=meta['maxcore_mb']))
         if res.get("orca_alive"):
             o_mb = float(res.get("orca_private_mb") or 0.0)
             dr = float(res.get("orca_disk_read_mb_s") or 0.0)
@@ -3032,10 +3002,11 @@ class JobRunnerWindow(QMainWindow):
             self._tddft_table.setUpdatesEnabled(True)
 
         with_f = [st for st in states if st.get("fosc") is not None and st.get("wavelength_nm") is not None]
+        count_label = tr("1 个态") if len(states) == 1 else tr("共 {n} 态", n=len(states))
         if with_f:
             strongest = max(with_f, key=lambda s: float(s["fosc"]))
             self._card_tddft_uv.set_readout(
-                tr("共 {n} 态").format(n=len(states)),
+                count_label,
                 "blue",
                 sub=tr("最强峰 {wl:.1f} nm").format(wl=float(strongest["wavelength_nm"])),
             )
@@ -3045,8 +3016,8 @@ class JobRunnerWindow(QMainWindow):
                 sub=f"f = {float(strongest['fosc']):.4f}",
             )
         elif states:
-            self._card_tddft_uv.set_readout(tr("共 {n} 态").format(n=len(states)), "blue")
-            self._card_tddft_tbl.set_readout(tr("共 {n} 态").format(n=len(states)), "neutral")
+            self._card_tddft_uv.set_readout(count_label, "blue")
+            self._card_tddft_tbl.set_readout(count_label, "neutral")
         else:
             self._card_tddft_uv.set_readout("—")
             self._card_tddft_tbl.set_readout("—")
@@ -3106,7 +3077,7 @@ class JobRunnerWindow(QMainWindow):
             ev = self.energy_plot.value_at_step(sel)
             if ev is not None:
                 e, de_k = ev
-                sub = f"较上步 {de_k:+.2f} kcal/mol" if de_k is not None else "起始构型"
+                sub = tr("较上步 {de:+.2f} kcal/mol", de=de_k) if de_k is not None else tr("起始构型")
                 self._card_energy.set_readout(f"#{sel}  {e:.6f} Eh", "blue", sub=sub)
             elif energies:
                 self._card_energy.set_readout(f"#{len(energies)}  {energies[-1]:.6f} Eh", "blue")
@@ -3116,9 +3087,9 @@ class JobRunnerWindow(QMainWindow):
             last_step = self.energy_plot._cycles[-1] if self.energy_plot._cycles else len(energies)
             ev = self.energy_plot.value_at_step(last_step)
             sub = (
-                f"较上步 {ev[1]:+.2f} kcal/mol"
+                tr("较上步 {de:+.2f} kcal/mol", de=ev[1])
                 if (ev is not None and ev[1] is not None)
-                else f"共 {len(energies)} 步"
+                else tr("共 {n} 步", n=len(energies))
             )
             self._card_energy.set_readout(f"#{last_step}  {energies[-1]:.6f} Eh", "blue", sub=sub)
         else:
@@ -3135,7 +3106,7 @@ class JobRunnerWindow(QMainWindow):
                         _fmt_val(val),
                         "ok" if ok else "warn",
                         badge=("YES" if ok else "NO"),
-                        sub=f"阈值 {tol:.1e}",
+                        sub=tr("阈值 {value:.1e}", value=tol),
                     )
                     continue
             latest = None
@@ -3147,7 +3118,7 @@ class JobRunnerWindow(QMainWindow):
             if latest is not None:
                 ok = bool(latest.get("converged"))
                 tol = latest.get("tol")
-                sub = f"阈值 {tol:.1e}" if tol is not None else ""
+                sub = tr("阈值 {value:.1e}", value=tol) if tol is not None else ""
                 card.set_readout(
                     _fmt_val(latest["value"]),
                     "ok" if ok else "warn",
@@ -3204,11 +3175,11 @@ class JobRunnerWindow(QMainWindow):
             self._card_scf_e.set_readout(
                 f"{last['energy']:.6f} Eh",
                 "ok" if conv else "blue",
-                badge=("已收敛" if conv else f"Iter {last['iter']}"),
-                sub=f"共 {len(rows)} 步 · {algo}",
+                badge=(tr("已收敛") if conv else f"Iter {last['iter']}"),
+                sub=tr("共 {n} 步 · {algo}", n=len(rows), algo=algo),
             )
             tol_e = blk_tols.get("tol_e")
-            de_sub = f"Iter {last['iter']} · 阈值 {tol_e:.0e}" if tol_e else f"Iter {last['iter']}"
+            de_sub = tr("Iter {i} · 阈值 {tol:.0e}", i=last['iter'], tol=tol_e) if tol_e else f"Iter {last['iter']}"
             self._card_scf_de.set_readout(
                 _fmt_val(last.get("delta_e")),
                 "blue",
@@ -3223,7 +3194,7 @@ class JobRunnerWindow(QMainWindow):
             res_lbl = "DIISErr" if is_diis else "MaxGrad"
             res_val = last.get("diis_err") if is_diis else last.get("max_grad")
             res_tol = blk_tols.get("tol_diis" if is_diis else "tol_grad")
-            res_sub = f"{res_lbl} · 阈值 {res_tol:.0e}" if res_tol else res_lbl
+            res_sub = tr("{name} · 阈值 {tol:.0e}", name=res_lbl, tol=res_tol) if res_tol else res_lbl
             self._card_scf_res.set_readout(
                 _fmt_val(res_val),
                 "neutral",
@@ -3299,135 +3270,12 @@ class JobRunnerWindow(QMainWindow):
 
         peak_m = snap.get("memory_mb")
         if procs:
-            self._card_mod.set_readout(f"{len(procs)} 进程", "blue", sub=_fmt_mb(o_mb))
+            self._card_mod.set_readout(tr("{n} 进程", n=len(procs)), "blue", sub=_fmt_mb(o_mb))
         elif peak_m is not None:
-            self._card_mod.set_readout(_fmt_mb(peak_m), "neutral", sub="模块峰值")
+            self._card_mod.set_readout(_fmt_mb(peak_m), "neutral", sub=tr("模块峰值"))
         else:
             self._card_mod.set_readout("—")
 
-    def _refresh_log(self, *, force: bool = False) -> None:
-        if force:
-            self._log_request += 1
-        if self._reading is self._monitor:
-            self._log_last_len = -1
-            return
-        delta_text, cur_len, was_reset = self._monitor.consume_log_delta()
-        if was_reset:
-            self._log_request += 1
-        if not force and not was_reset and cur_len == self._log_last_len:
-            return
-        self._log_last_len = cur_len
-
-        query = self._log_search.text().strip().lower() if hasattr(self, "_log_search") else ""
-        sb = self._log_view.verticalScrollBar()
-        old_val = sb.value()
-        at_bottom = old_val >= sb.maximum() - 4
-
-        # 无筛选且未重置时：配合 setMaximumBlockCount(4000) 始终走 O(ΔN) 增量游标追加（彻底移除 4500 行上限）
-        can_append = (
-            not force
-            and not was_reset
-            and self._log_mode == "all"
-            and not query
-            and self._log_rendered_mode == "all"
-            and not self._log_rendered_query
-            and self._log_appended_chars > 0
-            and len(delta_text) > 0
-        )
-        if can_append:
-            if len(delta_text) > 200_000:
-                tail_lines = delta_text[-280_000:].splitlines()[-4000:]
-                self._log_view.setPlainText("\n".join(tail_lines))
-            else:
-                cur = QTextCursor(self._log_view.document())
-                cur.movePosition(QTextCursor.MoveOperation.End)
-                cur.insertText(delta_text)
-            self._log_appended_chars = cur_len
-            if self._chk_autoscroll.isChecked() and at_bottom:
-                self._scroll_log_bottom()
-            else:
-                sb.setValue(min(old_val, sb.maximum()))
-            return
-
-        if (query or self._log_mode != "all") and cur_len > 512_000:
-            self._search_history(query)
-            return
-        full_text = self._monitor.tail_text
-        if self._log_mode == "all" and not query:
-            tail_src = full_text[-512_000:] if len(full_text) > 512_000 else full_text
-            lines = tail_src.splitlines()
-            if len(full_text) > 512_000 and len(lines) > 1:
-                lines = lines[1:]
-            if len(lines) > 4000:
-                shown = "\n".join(lines[-4000:])
-            else:
-                shown = tail_src if len(full_text) <= 512_000 else "\n".join(lines)
-        else:
-            out_lines: list[str] = []
-            for ln in full_text.splitlines():
-                if self._log_mode == "key" and not _KEY_LOG_RE.search(ln):
-                    continue
-                if self._log_mode == "alert" and not _ALERT_LOG_RE.search(ln):
-                    continue
-                if query and query not in ln.lower():
-                    continue
-                out_lines.append(ln)
-            if len(out_lines) > 4000:
-                out_lines = out_lines[-4000:]
-            shown = "\n".join(out_lines)
-
-        self._log_view.setPlainText(shown)
-        self._log_rendered_mode = self._log_mode
-        self._log_rendered_query = query
-        self._log_appended_chars = len(full_text) if (self._log_mode == "all" and not query) else 0
-        if self._chk_autoscroll.isChecked() and (at_bottom or force):
-            self._scroll_log_bottom()
-        else:
-            sb.setValue(min(old_val, sb.maximum()))
-
-    def _search_history(self, query):
-        """Stream the original file on demand, never queue a scan per keystroke."""
-        from collections import deque
-        if self._search_active:
-            self._search_again = True
-            return
-        self._search_again = False
-        self._search_active = True
-        monitor, token = self._monitor, self._log_request
-        encoding = monitor._encoding or "utf-8"
-        end = monitor.offset
-        pattern = {"key": _KEY_LOG_RE, "alert": _ALERT_LOG_RE}.get(self._log_mode)
-
-        def scan():
-            matches = deque(maxlen=4000)
-            with open(monitor.path, encoding=encoding, errors="replace") as stream:
-                while stream.tell() < end:
-                    line = stream.readline()
-                    if not line or token != self._log_request or self._closed:
-                        break
-                    if pattern and not pattern.search(line):
-                        continue
-                    if not query or query in line.lower():
-                        matches.append(line.rstrip())
-            return "\n".join(matches)
-
-        def ready(shown, err):
-            self._search_active = False
-            from shiboken6 import isValid
-            if self._closed or not isValid(self):
-                return
-            if token != self._log_request:
-                self._refresh_log(force=True)
-            elif err is None:
-                self._log_appended_chars = 0
-                self._log_view.setPlainText(shown)
-                if self._chk_autoscroll.isChecked():
-                    self._scroll_log_bottom()
-
-                if self._search_again:
-                    self._refresh_log(force=True)
-
-        run_in_background(scan, on_done=ready)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -3452,12 +3300,12 @@ class JobRunnerWindow(QMainWindow):
             and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
         ):
             box = QMessageBox(self)
-            box.setWindowTitle("作业仍在运行")
+            box.setWindowTitle(tr("作业仍在运行"))
             box.setIcon(QMessageBox.Icon.Question)
-            box.setText("当前 ORCA 计算尚未结束，关闭监控窗口前请选择处理方式：")
-            btn_bg = box.addButton("保持后台运行", QMessageBox.ButtonRole.AcceptRole)
-            btn_stop = box.addButton("终止计算并关闭", QMessageBox.ButtonRole.DestructiveRole)
-            btn_cancel = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+            box.setText(tr("当前 ORCA 计算尚未结束，关闭监控窗口前请选择处理方式："))
+            btn_bg = box.addButton(tr("保持后台运行"), QMessageBox.ButtonRole.AcceptRole)
+            btn_stop = box.addButton(tr("终止计算并关闭"), QMessageBox.ButtonRole.DestructiveRole)
+            btn_cancel = box.addButton(tr("取消"), QMessageBox.ButtonRole.RejectRole)
             box.setDefaultButton(btn_bg)
             box.exec()
             clicked = box.clickedButton()
@@ -3467,8 +3315,13 @@ class JobRunnerWindow(QMainWindow):
             if clicked is btn_stop:
                 self.stop_orca()
         self._closed = True
+        self._detach_queue()
         self._timer.stop()
-        if self._sampling is not self._res_mon:
+        if self.remote:
+            self.remote.stop()
+            if self._reading is None:
+                self.remote.close()
+        elif self._sampling is not self._res_mon:
             self._res_mon.close()
         super().closeEvent(event)
 

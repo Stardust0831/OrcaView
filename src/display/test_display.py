@@ -190,7 +190,7 @@ class DisplayTests(unittest.TestCase):
         self.assertTrue(all(w.size() == QSize(36, 36) and w.iconSize() == QSize(20, 20)
                             for w in buttons))
         self.assertEqual([w.toolTip() for w in buttons], [
-            "基本信息", "保存结构 (Ctrl+S)", "建模", "原子群", "点群与对称性",
+            "基本信息", "保存结构 (Ctrl+S)", "分子编辑", "原子群", "点群与对称性",
             "计算结果", "创建输入文件", "作业监控", "分子表面",
         ])
 

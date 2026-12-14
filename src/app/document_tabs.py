@@ -1,0 +1,419 @@
+"""Document tabs, disposal and background memory management."""
+from __future__ import annotations
+
+import gc
+import os
+import sys
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtWidgets import QApplication, QPushButton, QTabBar
+from core import settings, sniff
+from core.logs import swallowed
+from app.window_constants import APP_NAME, TXT_DIM, VERSION
+
+
+class DocumentTabsMixin:
+    def _pick_file(self):
+        from PySide6.QtWidgets import QFileDialog
+        last = settings.get("last_dir", "")
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "打开结构或 ORCA 文件", last,
+            "ORCA / 结构文件 (*.out *.inp *.xyz *.trj *.mol *.sdf *.sd *.mol2 *.pdb *.ent "
+            "*.cif *.mmcif *.cml *.gjf *.com *.mae *.c3xml *.c3d *.c3t *.cc1 *.cc2 "
+            "*.alc *.ct *.mcm *.msm *.smd *.sml *.mop *.mopin *.int *.gro *.vasp "
+            "*.cdxml *.cdx *.molden *.cube *.gbw *.hess *.log *.txt);;所有文件 (*)")
+        if paths:
+            self.open_files(paths)
+
+    def _add_file_tab(self, path: str) -> int | None:
+        """为文件创建（或定位已有）标签页，不立即触发载入，供批量拖入与单文件打开复用。"""
+        kind = sniff.sniff(path)
+        if kind == sniff.KIND_UNKNOWN:
+            self.lbl_status.setText(f"无法识别文件类型：{os.path.basename(path)}")
+            return None
+
+        key = os.path.abspath(path)
+        for i, doc in enumerate(self._docs):
+            if doc["path"] == key:
+                return i
+
+        doc = {"path": key, "kind": kind, "title": os.path.basename(path),
+               "orbital_win": None, "frame_idx": 0, "vib_offsets": {}}
+        for window in getattr(self, "_child_windows", ()):
+            remote = getattr(window, "remote", None)
+            if remote is not None and self._same_file_key(remote.local) == self._same_file_key(key):
+                from pathlib import PurePosixPath
+                doc["_ssh_context"] = (remote.profile.host, *PurePosixPath(remote.path).parent.parts)
+                doc["_ssh_mirror"] = remote.lease()
+                doc["title"] = "SSH · " + remote.name
+                break
+        self._docs.append(doc)
+        return self._add_chrome_tab(doc["title"], key)
+
+    def open_file(self, path: str):
+        # 编辑模式下打开新文件：先退出编辑（编辑结果已回写当前文档），再打开
+        if getattr(self, "_editing", False):
+            self._exit_edit_mode()
+        idx = self._add_file_tab(path)
+        if idx is None:
+            return
+        self._refresh_document_tab_names()
+        self._tab_strip.show()
+        doc = self._docs[idx]
+        if idx == self._active:
+            if not doc.get("loaded") and not doc.get("loading"):
+                self._activate_doc(idx)
+            return
+        # 切到新标签会触发 _on_tab_changed → 加载
+        self._tabbar.setCurrentIndex(idx)
+        if self._active != idx:
+            self._on_tab_changed(idx)
+
+    def _add_chrome_tab(self, title: str, tooltip: str) -> int:
+        """向顶部 Chrome 标签栏添加一页，并挂载清晰可见的 × 关闭按钮。"""
+        idx = self._tabbar.addTab(title)
+        self._tabbar.setTabToolTip(idx, tooltip)
+        btn = QPushButton("×")
+        btn.setFixedSize(16, 16)
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setToolTip("关闭此标签页")
+        btn.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: {TXT_DIM}; border: none;"
+            " border-radius: 8px; font-size: 12px; font-weight: 600; padding: 0px 0px 1px 0px; }"
+            " QPushButton:hover { background: #E2E8F0; color: #DC2626; }")
+
+        def _on_close(_checked=False, b=btn):
+            for ti in range(self._tabbar.count()):
+                if self._tabbar.tabButton(ti, QTabBar.RightSide) is b:
+                    self._close_doc(ti)
+                    return
+
+        btn.clicked.connect(_on_close)
+        self._tabbar.setTabButton(idx, QTabBar.RightSide, btn)
+        return idx
+
+    def _doc_by_path(self, path: str) -> dict | None:
+        if not path:
+            idx = getattr(self, "_active", -1)
+            if 0 <= idx < len(self._docs):
+                return self._docs[idx]
+            return None
+        key = os.path.abspath(path)
+        for d in self._docs:
+            if d["path"] == key:
+                return d
+        return None
+
+    def _refresh_document_tab_names(self) -> None:
+        from pathlib import Path
+
+        groups = {}
+        for idx, doc in enumerate(self._docs):
+            groups.setdefault(doc["title"].casefold(), []).append((idx, doc))
+        for group in groups.values():
+            def context(doc):
+                if doc.get("_ssh_context"):
+                    return doc["_ssh_context"]
+                parts = Path(doc["path"]).parent.parts if doc["path"] else ()
+                if len(parts) >= 3 and parts[-3].startswith("ORCA_"):
+                    molecule, sep, tag = parts[-1].rpartition("_")
+                    if sep and len(tag) == 10 and all(c in "0123456789abcdef" for c in tag.lower()):
+                        return (*parts[:-2], f"{parts[-2]} {molecule}", tag)
+                return parts
+
+            full = [context(doc) for _, doc in group]
+            short = [parts[:-1] if len(parts) >= 2 and len(parts[-1]) == 10
+                     and all(c in "0123456789abcdef" for c in parts[-1].lower()) else parts
+                     for parts in full]
+            for (idx, doc), parts, raw in zip(group, short, full):
+                title = doc["title"]
+                if len(group) > 1 and parts:
+                    short_parts = parts
+                    parents = short
+                    if short.count(parts) > 1:
+                        parts, parents = raw, full
+                    depth = next((n for n in range(1, len(parts) + 1)
+                                  if sum(p[-n:] == parts[-n:] for p in parents) == 1), len(parts))
+                    suffix_parts = parts[-depth:]
+                    if parts != short_parts and depth == 1:
+                        suffix_parts = parts[-2:]
+                    suffix = " / ".join(suffix_parts)
+                    title = f"{suffix} · {title}"
+                self._tabbar.setTabText(idx, title)
+
+    def _save_active_state(self):
+        """切换标签前快照当前文档的全部视图/分析状态（不销毁画布/曲线，切回时秒切）。"""
+        idx = getattr(self, "_active", -1)
+        if not (0 <= idx < len(self._docs)):
+            return
+        doc = self._docs[idx]
+        if not doc.get("loaded"):
+            return
+        # 暂停正在跑的振动定时器（不清空用户已设的偏移量）
+        if getattr(self, "_vib_timer", None) is not None and self._vib_timer.isActive():
+            self._vib_timer.stop()
+            if self.canvas is not None and getattr(self, "vib_panel", None) is not None:
+                self.vib_panel.set_playing(False)
+                self._on_vibration_changed()
+        doc["frame_idx"] = getattr(self, "_frame_idx", 0)
+        doc["frames"] = getattr(self, "_frames", [])
+        doc["meta"] = getattr(self, "_meta", {})
+        doc["vib_modes"] = getattr(self, "_vib_modes", [])
+        doc["vib_base"] = getattr(self, "_vib_base", None)
+        doc["vib_active"] = getattr(self, "_vib_active", None)
+        doc["vib_signature"] = getattr(self, "_vib_signature", None)
+        doc["status_text"] = self.lbl_status.text()
+        doc["stats_text"] = self.lbl_stats.text()
+        doc["window_title"] = self.windowTitle()
+        if getattr(self, "spectra_panel", None) is not None:
+            doc["has_spectra"] = not self.spectra_panel.isHidden()
+        if getattr(self, "opt_dock", None) is not None:
+            doc["has_opt"] = (doc.get("opt_widget") is not None
+                              and not self.opt_dock.isHidden())
+            if doc["has_opt"]:
+                doc["opt_collapsed"] = self.opt_dock._is_collapsed()
+                doc["opt_width"] = self.opt_dock.width()
+        if getattr(self, "vib_panel", None) is not None:
+            try:
+                doc["vib_offsets"] = dict(self.vib_panel.offsets)
+            except Exception:  # noqa: BLE001
+                doc["vib_offsets"] = {}
+
+    def _trim_process_memory(self) -> None:
+        """显式处理延迟销毁的 Qt/OpenGL 对象，触发 GC 并向操作系统归还空闲内存。"""
+        try:
+            from PySide6.QtCore import QEvent
+            QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        except Exception:  # noqa: BLE001
+            swallowed("app.main._trim_process_memory")
+        gc.collect()
+        gc.collect()
+        if sys.platform == "win32" and os.environ.get("ORCAVIEW_TRIM_WORKING_SET"):
+            # 换出整个工作集会让下一次交互明显卡顿，仅在显式开启时执行
+            try:
+                import ctypes
+                ctypes.windll.kernel32.SetProcessWorkingSetSize(-1, -1, -1)
+            except Exception:  # noqa: BLE001
+                swallowed("app.main._trim_process_memory")
+
+    def _dispose_doc_widgets(self, doc: dict) -> None:
+        """关闭标签页时彻底释放该页的 3D 画布 / 轨道缓存 / 数据面板 / 能量曲线，避免内存泄漏。"""
+        token = doc.pop("_load_token", None)
+        if token is not None:
+            token.cancel()
+        if getattr(self, "_v2_priority_panel", None) is not None and hasattr(self._v2_priority_panel, "dispose_owner"):
+            try:
+                self._v2_priority_panel.dispose_owner(id(doc))
+            except Exception:  # noqa: BLE001
+                swallowed("app.main._dispose_doc_widgets")
+        win = doc.get("orbital_win")
+        if win is not None:
+            try:
+                win.close()
+                win.deleteLater()
+            except Exception:  # noqa: BLE001
+                swallowed("app.main._dispose_doc_widgets")
+        orb_p = doc.get("orbital_panel")
+        if orb_p is not None:
+            sub = getattr(self, "_orbital_sub_sidebar", None)
+            if sub is not None and sub.widget() is getattr(orb_p, "advanced_widget", None):
+                sub.detach(self._workspace)
+            try:
+                orb_p.stop_background()
+            except Exception:  # noqa: BLE001
+                swallowed("app.main._dispose_doc_widgets")
+            if getattr(self, "_v2_priority_panel", None) is not None:
+                idx_m = self._v2_priority_panel.tabs.indexOf(orb_p)
+                if idx_m >= 0:
+                    self._v2_priority_panel.tabs.removeTab(idx_m)
+            try:
+                orb_p.setParent(None)
+                orb_p.deleteLater()
+            except Exception:  # noqa: BLE001
+                swallowed("app.main._dispose_doc_widgets")
+        group_dock = doc.pop("group_dock", None)
+        if group_dock is not None:
+            doc.pop("view_groups")._closed = True
+            if hasattr(group_dock, "detach"):
+                group_dock.detach(None)
+            else:
+                group_dock.hide()
+                self._workspace.removeDockWidget(group_dock)
+            group_dock.deleteLater()
+        canvas = doc.get("canvas")
+        if canvas is not None:
+            for card in list(getattr(self, "_structure_panels", {}).values()):
+                if getattr(card, "_host", None) is getattr(canvas, "native", None) and hasattr(card, "detach"):
+                    card.detach(self._workspace)
+            try:
+                if hasattr(canvas, "dispose"):
+                    canvas.dispose()
+                else:
+                    canvas.set_surface(None)
+                    canvas.close()
+            except Exception:  # noqa: BLE001
+                swallowed("app.main._dispose_doc_widgets")
+        holder = doc.get("holder")
+        if holder is not None and self._canvas_stack is not None:
+            try:
+                self._canvas_stack.removeWidget(holder)
+                holder.setParent(None)
+                holder.deleteLater()
+            except Exception:  # noqa: BLE001
+                swallowed("app.main._dispose_doc_widgets")
+        bundle = doc.get("spectra_bundle")
+        if bundle is not None:
+            if getattr(self, "_v2_priority_panel", None) is not None:
+                for tid in ("vib", "nmr", "raman", "uvvis"):
+                    w_tab = bundle.get({"vib": "vib_panel", "nmr": "nmr_table",
+                                        "raman": "raman_table", "uvvis": "uv_table"}[tid])
+                    if w_tab is not None:
+                        idx_t = self._v2_priority_panel.tabs.indexOf(w_tab)
+                        if idx_t >= 0:
+                            self._v2_priority_panel.tabs.removeTab(idx_t)
+            if getattr(self, "_spectra_stack", None) is not None:
+                try:
+                    self._spectra_stack.removeWidget(bundle["body"])
+                    bundle["body"].setParent(None)
+                    bundle["body"].deleteLater()
+                except Exception:  # noqa: BLE001
+                    swallowed("app.main._dispose_doc_widgets")
+            for k in ("vib_panel", "nmr_table", "raman_table", "uv_table", "thermo_table"):
+                w_sub = bundle.get(k)
+                if w_sub is not None:
+                    try:
+                        w_sub.setParent(None)
+                        w_sub.deleteLater()
+                    except Exception:  # noqa: BLE001
+                        swallowed("app.main._dispose_doc_widgets")
+            bundle.clear()
+        opt_w = doc.get("opt_widget")
+        if opt_w is not None:
+            if getattr(self, "_v2_priority_panel", None) is not None:
+                idx_o = self._v2_priority_panel.tabs.indexOf(opt_w)
+                if idx_o >= 0:
+                    self._v2_priority_panel.tabs.removeTab(idx_o)
+            try:
+                opt_w.setParent(None)
+                opt_w.deleteLater()
+            except Exception:  # noqa: BLE001
+                swallowed("app.main._dispose_doc_widgets")
+        ov_w = doc.get("_overview_widget")
+        if ov_w is not None:
+            if getattr(self, "_v2_priority_panel", None) is not None:
+                idx_ov = self._v2_priority_panel.tabs.indexOf(ov_w)
+                if idx_ov >= 0:
+                    self._v2_priority_panel.tabs.removeTab(idx_ov)
+            if getattr(self, "_overview_widget", None) is ov_w:
+                self._overview_widget = None
+            try:
+                ov_w.setParent(None)
+                ov_w.deleteLater()
+            except Exception:  # noqa: BLE001
+                swallowed("app.main._dispose_doc_widgets")
+        # 断开文档字典全部强引用（含 meta / frames / vib_modes / load_result）
+        doc.clear()
+
+    def _on_tab_changed(self, idx: int):
+        if idx < 0 or idx >= len(self._docs) or idx == self._active:
+            return
+        if getattr(self, "_editing", False):
+            self._exit_edit_mode()
+        self._save_active_state()
+        self._active = idx
+        self._activate_doc(idx)
+
+    def _on_tab_moved(self, source: int, destination: int):
+        active = self._doc_by_path(None)
+        self._docs.insert(destination, self._docs.pop(source))
+        if active is not None:
+            self._active = next(i for i, doc in enumerate(self._docs) if doc is active)
+
+    def _cancel_active_load(self):
+        doc = self._doc_by_path(None)
+        if doc is not None and doc.get("_load_token") and self._doc_is_busy(doc):
+            self._close_doc(self._active)
+
+    def _close_doc(self, idx: int):
+        if not self._confirm_unsaved(doc_idx=idx):
+            return
+        if idx == getattr(self, "_active", -1) and getattr(self, "_editing", False):
+            self._exit_edit_mode()
+        active = self._doc_by_path(None)
+        closing_active = 0 <= idx < len(self._docs) and self._docs[idx] is active
+        if closing_active:
+            if getattr(self, "_appearance_dlg", None) is not None:
+                self._appearance_dlg.close()
+            self._cancel_morph()
+            self._close_structure_panels()
+        if closing_active and getattr(self, "frame_dot_strip", None) is not None:
+            self.frame_dot_strip.pause()
+        if 0 <= idx < len(self._docs):
+            doc = self._docs.pop(idx)
+            self._dispose_doc_widgets(doc)
+        self._tabbar.blockSignals(True)
+        self._tabbar.removeTab(idx)
+        self._refresh_document_tab_names()
+        self._check_composite_thermo_pairs()
+        if self._docs:
+            new_idx = (min(idx, len(self._docs) - 1) if closing_active else
+                       next(i for i, item in enumerate(self._docs) if item is active))
+            self._tabbar.setCurrentIndex(new_idx)
+            self._tabbar.blockSignals(False)
+            self._active = new_idx
+            if closing_active:
+                self._activate_doc(new_idx)
+            elif not self._editing:
+                self._refresh_v2_priority_panel(self._meta)
+        else:
+            self._tabbar.blockSignals(False)
+            self._hide_loading()
+            self._active = -1
+            self._tab_strip.hide()
+            self._sidebar_dock.hide()
+            self._stop_vibration()
+            self._clear_opt_widget()
+            if getattr(self, "_v2_priority_panel", None) is not None:
+                self._v2_priority_panel.clear_tabs()
+            if getattr(self, "_v2_priority_dock", None) is not None:
+                self._v2_priority_dock.hide()
+            if getattr(self, "spectra_panel", None) is not None:
+                self.spectra_panel.hide()
+            if getattr(self, "frame_bar", None) is not None:
+                self.frame_bar.hide()
+            self.canvas = None
+            self._holder = None
+            self.colorbar = None
+            self.vib_panel = None
+            self.nmr_table = None
+            self.raman_table = None
+            self.uv_table = None
+            self.thermo_table = None
+            self._current_path = None
+            self._meta = {}
+            self._frames = []
+            self._vib_modes = []
+            self._vib_base = None
+            self._vib_active = None
+            self._opt_win = None
+            self._body_stack.setCurrentWidget(self._page)
+            self.setWindowTitle(f"{APP_NAME} {VERSION}")
+            self.lbl_status.setText("当前无打开文档")
+            self.lbl_stats.setText("")
+            if hasattr(self, "lbl_symmetry"):
+                self.lbl_symmetry.hide()
+        QTimer.singleShot(50, self._trim_process_memory)
+
+    def _hibernate_excess_background_tabs(self, *, active_doc: dict | None = None) -> None:
+        """当已打开的三维文档标签数 > 4 时，自动将最久未激活的后台标签页重型二级 VBO 休眠（保留最近 4 页热缓存）。"""
+        docs_3d = [d for d in self._docs if d.get("loaded") and d.get("canvas") is not None]
+        if len(docs_3d) <= 4:
+            return
+        inactive = [d for d in docs_3d if d is not active_doc]
+        inactive.sort(key=lambda d: int(d.get("_last_active_seq", 0)))
+        for old_doc in inactive[:-3]:
+            cv = old_doc.get("canvas")
+            if cv is not None and hasattr(cv, "hibernate_secondary_buffers"):
+                try:
+                    cv.hibernate_secondary_buffers()
+                except Exception:  # noqa: BLE001
+                    swallowed("app.main._hibernate_excess_background_tabs")

@@ -19,6 +19,11 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from shiboken6 import isValid
+from core.cancellation import CancellationToken, cancellation_scope, checkpoint
+from core.i18n import tr
+from core import ui_tokens as T
+from core.tasks import run_in_background
 import file_output
 import parsing
 
@@ -35,7 +40,7 @@ MODULE_INFO = {
 
 def batch_summarize_outputs(paths: list[str | Path]) -> tuple[list[dict], list[dict]]:
     """批量解析多份输出文件，返回 (rows, composite_pairs)。"""
-    res = parsing.parse_files(paths, write_json=False)
+    res = parsing.parse_files(paths, write_json=False, summary_only=True)
     rows: list[dict] = []
     for doc in res["documents"]:
         freqs = doc.get("frequencies") or []
@@ -62,6 +67,7 @@ def batch_extract_xyz(paths: list[str | Path], output_dir: str | Path) -> list[f
     out_dir = Path(output_dir)
     results: list[file_output.OutputResult] = []
     for raw_p in paths:
+        checkpoint()
         p = Path(raw_p)
         try:
             doc = parsing.parse_file(p, write_json=False, summary_only=True)
@@ -89,6 +95,7 @@ def batch_xyz_to_inp(xyz_paths: list[str | Path], output_dir: str | Path, *,
     results: list[file_output.OutputResult] = []
     clean_route = route.strip().lstrip("!").strip() or "B3LYP def2-SVP Opt"
     for raw_p in xyz_paths:
+        checkpoint()
         p = Path(raw_p)
         try:
             doc = parsing.parse_file(p, write_json=False, summary_only=True)
@@ -119,6 +126,7 @@ def batch_rewrite_inputs(paths: list[str | Path], *, nprocs: int | None = None,
     """批量改写多份 `.inp` 文件（核数/内存/关键词替换），全量经 file_output 写出。"""
     results: list[file_output.OutputResult] = []
     for raw_p in paths:
+        checkpoint()
         p = Path(raw_p)
         text = p.read_text(encoding="utf-8", errors="replace")
         if replace_from:
@@ -143,7 +151,7 @@ class BatchProcessorDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("ORCA 批处理工具")
+        self.setWindowTitle(tr("ORCA 批处理工具"))
         self.resize(860, 500)
         self._rows: list[dict] = []
         self._out_paths: list[str] = []
@@ -151,50 +159,55 @@ class BatchProcessorDialog(QDialog):
         self._xyz_paths: list[str] = []
 
         lay = QVBoxLayout(self)
-        tabs = QTabWidget()
+        tabs = self._tabs = QTabWidget()
         lay.addWidget(tabs, 1)
+        self._task = None
+        self._stop = QPushButton(tr("取消批处理"), self)
+        self._stop.clicked.connect(self._cancel)
+        self._stop.hide()
+        lay.addWidget(self._stop)
 
         # 页 1：输出批量汇总 + 批量提取最终结构
         p1 = QWidget()
         l1 = QVBoxLayout(p1)
         bbar = QHBoxLayout()
-        b_pick = QPushButton("选择多个 .out / .log 文件…")
+        b_pick = QPushButton(tr("选择多个 .out / .log 文件…"))
         b_pick.clicked.connect(self._pick_outputs)
         bbar.addWidget(b_pick)
-        b_exp = QPushButton("导出汇总表…")
+        b_exp = QPushButton(tr("导出汇总表…"))
         b_exp.clicked.connect(self._export_summary)
         bbar.addWidget(b_exp)
-        b_ext_xyz = QPushButton("批量提取最终 .xyz…")
+        b_ext_xyz = QPushButton(tr("批量提取最终 .xyz…"))
         b_ext_xyz.clicked.connect(self._extract_xyz)
         bbar.addWidget(b_ext_xyz)
         self.lbl_comp = QLabel("")
-        self.lbl_comp.setStyleSheet("color: #1D4ED8;")
+        self.lbl_comp.setStyleSheet(f"color: {T.ACCENT_HOVER};")
         bbar.addWidget(self.lbl_comp, 1)
         l1.addLayout(bbar)
 
         self.tbl = QTableWidget(0, 7)
-        self.tbl.setHorizontalHeaderLabels(["文件", "任务", "最终能量 (Eh)", "正常结束", "虚频数", "Gibbs (Eh)", "峰值内存 (MB)"])
+        self.tbl.setHorizontalHeaderLabels([tr("文件"), tr("任务"), tr("最终能量 (Eh)"), tr("正常结束"), tr("虚频数"), "Gibbs (Eh)", tr("峰值内存 (MB)")])
         self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         l1.addWidget(self.tbl, 1)
-        tabs.addTab(p1, "输出批量汇总")
+        tabs.addTab(p1, tr("输出批量汇总"))
 
         # 页 2：输入批量改写
         p2 = QWidget()
         l2 = QVBoxLayout(p2)
         r_in = QHBoxLayout()
-        b_in = QPushButton("选择多个 .inp 文件…")
+        b_in = QPushButton(tr("选择多个 .inp 文件…"))
         b_in.clicked.connect(self._pick_inputs)
         r_in.addWidget(b_in)
-        self.lbl_in_cnt = QLabel("已选 0 个 .inp")
+        self.lbl_in_cnt = QLabel(tr("已选 0 个 .inp"))
         r_in.addWidget(self.lbl_in_cnt, 1)
         l2.addLayout(r_in)
 
         r_opt = QHBoxLayout()
-        r_opt.addWidget(QLabel("统一核数 (0=不改)"))
+        r_opt.addWidget(QLabel(tr("统一核数 (0=不改)")))
         self.spin_np = QSpinBox()
         self.spin_np.setRange(0, 256)
         r_opt.addWidget(self.spin_np)
-        r_opt.addWidget(QLabel("统一 MaxCore MB (0=不改)"))
+        r_opt.addWidget(QLabel(tr("统一 MaxCore MB (0=不改)")))
         self.spin_mc = QSpinBox()
         self.spin_mc.setRange(0, 512_000)
         self.spin_mc.setSingleStep(512)
@@ -202,47 +215,47 @@ class BatchProcessorDialog(QDialog):
         l2.addLayout(r_opt)
 
         r_rep = QHBoxLayout()
-        r_rep.addWidget(QLabel("关键词替换"))
+        r_rep.addWidget(QLabel(tr("关键词替换")))
         self.ed_from = QLineEdit()
-        self.ed_from.setPlaceholderText("原字符串（如 def2-SVP）")
+        self.ed_from.setPlaceholderText(tr("原字符串（如 def2-SVP）"))
         self.ed_to = QLineEdit()
-        self.ed_to.setPlaceholderText("替换为（如 def2-TZVP）")
+        self.ed_to.setPlaceholderText(tr("替换为（如 def2-TZVP）"))
         r_rep.addWidget(self.ed_from)
         r_rep.addWidget(QLabel("→"))
         r_rep.addWidget(self.ed_to)
         l2.addLayout(r_rep)
 
-        b_run = QPushButton("执行批量改写（输出到选定目录）…")
+        b_run = QPushButton(tr("执行批量改写（输出到选定目录）…"))
         b_run.clicked.connect(self._run_rewrite)
         l2.addWidget(b_run)
         l2.addStretch(1)
-        tabs.addTab(p2, "输入文件批量改写")
+        tabs.addTab(p2, tr("输入文件批量改写"))
 
         # 页 3：批量 .xyz → .inp 模板生成
         p3 = QWidget()
         l3 = QVBoxLayout(p3)
         r_x = QHBoxLayout()
-        b_xyz = QPushButton("选择多个 .xyz 结构文件…")
+        b_xyz = QPushButton(tr("选择多个 .xyz 结构文件…"))
         b_xyz.clicked.connect(self._pick_xyzs)
         r_x.addWidget(b_xyz)
-        self.lbl_xyz_cnt = QLabel("已选 0 个 .xyz")
+        self.lbl_xyz_cnt = QLabel(tr("已选 0 个 .xyz"))
         r_x.addWidget(self.lbl_xyz_cnt, 1)
         l3.addLayout(r_x)
 
         r_rt = QHBoxLayout()
-        r_rt.addWidget(QLabel("计算路由 (!)"))
+        r_rt.addWidget(QLabel(tr("计算路由 (!)")))
         self.ed_route = QLineEdit("B3LYP D3BJ def2-SVP Opt Freq")
         r_rt.addWidget(self.ed_route, 1)
         l3.addLayout(r_rt)
 
         r_cm = QHBoxLayout()
-        r_cm.addWidget(QLabel("电荷"))
+        r_cm.addWidget(QLabel(tr("电荷")))
         self.spin_chg = QSpinBox(); self.spin_chg.setRange(-10, 10); self.spin_chg.setValue(0)
         r_cm.addWidget(self.spin_chg)
-        r_cm.addWidget(QLabel("多重度"))
+        r_cm.addWidget(QLabel(tr("多重度")))
         self.spin_mult = QSpinBox(); self.spin_mult.setRange(1, 12); self.spin_mult.setValue(1)
         r_cm.addWidget(self.spin_mult)
-        r_cm.addWidget(QLabel("核数"))
+        r_cm.addWidget(QLabel(tr("核数")))
         self.spin_x_np = QSpinBox(); self.spin_x_np.setRange(1, 256); self.spin_x_np.setValue(8)
         r_cm.addWidget(self.spin_x_np)
         r_cm.addWidget(QLabel("MaxCore (MB)"))
@@ -250,26 +263,74 @@ class BatchProcessorDialog(QDialog):
         r_cm.addWidget(self.spin_x_mc)
         l3.addLayout(r_cm)
 
-        b_gen = QPushButton("批量生成 .inp（输出到选定目录）…")
+        b_gen = QPushButton(tr("批量生成 .inp（输出到选定目录）…"))
         b_gen.clicked.connect(self._run_xyz_to_inp)
         l3.addWidget(b_gen)
         l3.addStretch(1)
-        tabs.addTab(p3, "批量结构转输入 (.xyz→.inp)")
+        tabs.addTab(p3, tr("批量结构转输入 (.xyz→.inp)"))
+
+    def _cancel(self):
+        if self._task is not None:
+            self._task.cancel()
+            self._stop.setText(tr("正在取消，已完成的文件将保留…"))
+            self._stop.setEnabled(False)
+
+    def done(self, code):
+        self._cancel()
+        super().done(code)
+
+    def _submit(self, work, show):
+        if self._task is not None:
+            return
+        token = self._task = CancellationToken()
+        self._tabs.setEnabled(False)
+        self._stop.setText(tr("取消批处理"))
+        self._stop.setEnabled(True)
+        self._stop.show()
+
+        def run():
+            with cancellation_scope(token.cancelled):
+                return work()
+
+        def ready(result, err):
+            if not isValid(self) or self._task is not token:
+                return
+            self._task = None
+            self._tabs.setEnabled(True)
+            self._stop.hide()
+            if not token.cancelled():
+                if err:
+                    QMessageBox.warning(self, tr("批处理失败"), str(err))
+                else:
+                    show(result)
+
+        run_in_background(run, on_done=ready)
+
+    def _write_files(self, fn, *args, **kwargs):
+        def report(results):
+            count = sum(1 for item in results if item.ok)
+            QMessageBox.information(self, tr("批处理完成"), tr(
+                "已写出 {ok} 个文件，共选择 {total} 个。", ok=count, total=len(args[0])))
+
+        self._submit(lambda: fn(*args, **kwargs), report)
 
     def _pick_outputs(self):
         paths, _ = QFileDialog.getOpenFileNames(
-            self, "选择输出文件", "", "ORCA 输出 (*.out *.log);;所有文件 (*)")
+            self, tr("选择输出文件"), "", tr("ORCA 输出 (*.out *.log);;所有文件 (*)"))
         if not paths:
             return
+        self._submit(lambda: batch_summarize_outputs(paths), lambda result: self._show_rows(paths, result))
+
+    def _show_rows(self, paths, result):
         self._out_paths = list(paths)
-        self._rows, pairs = batch_summarize_outputs(paths)
-        self.lbl_comp.setText(f"自动识别 {len(pairs)} 组热力学组合配对" if pairs else "")
+        self._rows, pairs = result
+        self.lbl_comp.setText(tr("自动识别 {n} 组热力学组合配对", n=len(pairs)) if pairs else "")
         self.tbl.setRowCount(len(self._rows))
         for i, row in enumerate(self._rows):
             vals = [
                 row["file"], row["task"],
                 f"{row['energy_eh']:.8f}" if row["energy_eh"] is not None else "—",
-                "是" if row["terminated"] else "否",
+                tr("是") if row["terminated"] else tr("否"),
                 str(row["n_imag"]),
                 f"{row['gibbs_eh']:.8f}" if row["gibbs_eh"] is not None else "—",
                 f"{row['memory_mb']:.1f}" if row["memory_mb"] is not None else "—",
@@ -282,42 +343,38 @@ class BatchProcessorDialog(QDialog):
     def _extract_xyz(self):
         if not self._out_paths:
             return
-        out_dir = QFileDialog.getExistingDirectory(self, "选择 .xyz 批量输出目录")
+        out_dir = QFileDialog.getExistingDirectory(self, tr("选择 .xyz 批量输出目录"))
         if not out_dir:
             return
-        results = batch_extract_xyz(self._out_paths, out_dir)
-        ok_n = sum(1 for r in results if r.ok)
-        QMessageBox.information(self, "批量提取完成", f"已成功提取 {ok_n}/{len(self._out_paths)} 个 .xyz 结构至 {out_dir}")
+        self._write_files(batch_extract_xyz, list(self._out_paths), out_dir)
 
     def _pick_xyzs(self):
         paths, _ = QFileDialog.getOpenFileNames(
-            self, "选择多个 .xyz 结构文件", "", "XYZ 结构 (*.xyz);;所有文件 (*)")
+            self, tr("选择多个 .xyz 结构文件"), "", tr("XYZ 结构 (*.xyz);;所有文件 (*)"))
         if paths:
             self._xyz_paths = list(paths)
-            self.lbl_xyz_cnt.setText(f"已选 {len(paths)} 个 .xyz")
+            self.lbl_xyz_cnt.setText(tr("已选 {n} 个 .xyz", n=len(paths)))
 
     def _run_xyz_to_inp(self):
         if not self._xyz_paths:
             return
-        out_dir = QFileDialog.getExistingDirectory(self, "选择 .inp 批量输出目录")
+        out_dir = QFileDialog.getExistingDirectory(self, tr("选择 .inp 批量输出目录"))
         if not out_dir:
             return
-        results = batch_xyz_to_inp(
-            self._xyz_paths, out_dir,
+        self._write_files(batch_xyz_to_inp,
+            list(self._xyz_paths), out_dir,
             route=self.ed_route.text(),
             charge=self.spin_chg.value(),
             multiplicity=self.spin_mult.value(),
             nprocs=self.spin_x_np.value(),
             maxcore_mb=self.spin_x_mc.value(),
         )
-        ok_n = sum(1 for r in results if r.ok)
-        QMessageBox.information(self, "批量生成完成", f"已成功生成 {ok_n}/{len(self._xyz_paths)} 个 .inp 文件至 {out_dir}")
 
     def _export_summary(self):
         if not self._rows:
             return
         path, _ = QFileDialog.getSaveFileName(
-            self, "导出批量汇总", "batch_summary.csv", "CSV (*.csv);;TXT (*.txt)")
+            self, tr("导出批量汇总"), "batch_summary.csv", "CSV (*.csv);;TXT (*.txt)")
         if not path:
             return
         fmt = "txt" if path.lower().endswith(".txt") else "csv"
@@ -326,31 +383,29 @@ class BatchProcessorDialog(QDialog):
                  r["gibbs_eh"], r["memory_mb"]] for r in self._rows]
         res = file_output.export_table(path, headers, data, fmt=fmt, overwrite=True)
         if res.ok:
-            QMessageBox.information(self, "导出完成", f"已导出：{res.path}")
+            QMessageBox.information(self, tr("导出完成"), tr("已导出 {path}", path=res.path))
 
     def _pick_inputs(self):
         paths, _ = QFileDialog.getOpenFileNames(
-            self, "选择输入文件", "", "ORCA 输入 (*.inp);;所有文件 (*)")
+            self, tr("选择输入文件"), "", tr("ORCA 输入 (*.inp);;所有文件 (*)"))
         if paths:
             self._inp_paths = paths
-            self.lbl_in_cnt.setText(f"已选 {len(paths)} 个 .inp")
+            self.lbl_in_cnt.setText(tr("已选 {n} 个 .inp", n=len(paths)))
 
     def _run_rewrite(self):
         if not self._inp_paths:
             return
-        out_dir = QFileDialog.getExistingDirectory(self, "选择批量输出目录")
+        out_dir = QFileDialog.getExistingDirectory(self, tr("选择批量输出目录"))
         if not out_dir:
             return
-        results = batch_rewrite_inputs(
-            self._inp_paths,
+        self._write_files(batch_rewrite_inputs,
+            list(self._inp_paths),
             nprocs=self.spin_np.value() or None,
             maxcore_mb=self.spin_mc.value() or None,
             replace_from=self.ed_from.text(),
             replace_to=self.ed_to.text(),
             output_dir=out_dir,
         )
-        ok_n = sum(1 for r in results if r.ok)
-        QMessageBox.information(self, "批量改写完成", f"成功写出 {ok_n}/{len(results)} 个 .inp 到 {out_dir}")
 
 
 def open_dialog(parent=None) -> BatchProcessorDialog:

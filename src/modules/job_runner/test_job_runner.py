@@ -165,6 +165,24 @@ class SnapshotTests(unittest.TestCase):
         self.assertTrue(s["converged"])
         self.assertTrue(s["terminated"])
 
+    def test_language_changes_only_presentation(self):
+        from unittest.mock import patch
+        from core.i18n import tr
+        samples = (OPT_OUT, FREQ_TEXT, TDDFT_TEXT)
+        with patch("core.i18n.get_language", return_value="zh_CN"):
+            original = [parse_snapshot(text) for text in samples]
+        with patch("core.i18n.get_language", return_value="en_US"):
+            english = [parse_snapshot(text) for text in samples]
+            self.assertEqual(tr("✓ 已完成"), "✓ Completed")
+            self.assertEqual(tr("实时日志"), "Live log")
+        for cn, en in zip(original, english):
+            for key in ("task", "energies", "freq", "tddft", "error_terminated", "terminated"):
+                self.assertEqual(cn[key], en[key])
+            self.assertEqual([s["id"] for s in cn["stages"]], [s["id"] for s in en["stages"]])
+            for message in [en["current_stage"], *en["warnings"],
+                            *(e["text"] for e in en["milestones"]), *(s["label"] for s in en["stages"])]:
+                self.assertNotRegex(message, "[一-龟]")
+
     def test_freq(self):
         s = parse_snapshot(FREQ_TEXT)
         f = s["freq"]
@@ -270,6 +288,27 @@ class WindowTests(unittest.TestCase):
         win.close()
         del win
         app.processEvents()
+
+    def test_dark_desktop_keeps_light_monitor_tables_legible(self):
+        from PySide6.QtGui import QColor, QPalette
+        from PySide6.QtWidgets import QApplication
+        from core import ui_tokens as T
+        from modules.job_runner import JobRunnerWindow
+        app = QApplication.instance() or QApplication([])
+        old = app.palette()
+        dark = QPalette(old)
+        dark.setColor(QPalette.Text, QColor(T.SURFACE))
+        app.setPalette(dark)
+        self.addCleanup(app.setPalette, old)
+        win = JobRunnerWindow(self._write("states.out", TDDFT_TEXT), auto_start=False)
+        self.addCleanup(win.close)
+        win.show()
+        win._tick()
+        app.processEvents()
+        for table in (win._tddft_table, win._proc_table):
+            table.ensurePolished()
+            self.assertEqual(table.palette().color(QPalette.Text), QColor(T.TEXT))
+        self.assertEqual(win._tddft_table.item(0, 0).text(), "S1")
 
     def test_sync_button_reloads_latest_output_in_main_window(self):
         from PySide6.QtWidgets import QApplication

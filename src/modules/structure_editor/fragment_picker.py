@@ -109,12 +109,16 @@ def _same_site(a, b) -> bool:
     return norm(a) == norm(b)
 
 
-def _push_recent(entry_key: str) -> None:
+def _push_recent(entry_key: str, site=None) -> None:
+    from .wheel_tools import remember
     recent = settings.get(fragment_library.RECENT_KEY, []) or []
     recent = [k for k in recent if isinstance(k, str) and k != entry_key]
     recent.insert(0, entry_key)
-    settings.set(fragment_library.RECENT_KEY, recent[:_RECENT_MAX])
-    settings.set(_LAST_KEY, entry_key)
+    extra = {fragment_library.RECENT_KEY: recent[:_RECENT_MAX], _LAST_KEY: entry_key}
+    if site is None:
+        settings.update(extra)
+    else:
+        remember("ring", entry_key, site, **extra)
 
 
 def attached_formula(symbols: list[str], *, remove_h: bool = True) -> str:
@@ -493,7 +497,31 @@ class FragmentSiteView(QWidget):
         self.set_site([i, None])
 
 
-def render_fragment_icon(struct, site, size: QSize) -> QIcon:
+def library_icon(entry, lib, size):
+    svg = None if entry.custom else _preview_catalog().get(entry.key)
+    if svg:
+        w, h = size.width(), size.height()
+        pix = QPixmap(w * 2, h * 2)
+        pix.setDevicePixelRatio(2.0)
+        pix.fill(Qt.GlobalColor.transparent)
+        renderer = QSvgRenderer(svg.encode("utf-8"))
+        painter = QPainter(pix)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        vb = renderer.viewBoxF()
+        s = min(w / vb.width(), h / vb.height()) if vb.width() > 0 and vb.height() > 0 else 1.0
+        tw, th = vb.width() * s, vb.height() * s
+        renderer.render(painter, QRectF((w - tw) / 2, (h - th) / 2, tw, th))
+        painter.end()
+        icon = QIcon(pix)
+    else:
+        try:
+            icon = render_fragment_icon(lib.structure(entry.key), entry.site, size)
+        except Exception:  # noqa: BLE001
+            icon = QIcon()
+    return icon
+
+
+def render_fragment_icon(struct, site, size: QSize, *, mark_site=False) -> QIcon:
     """无预烘焙键线图（自定义片段）时，用三维投影球棍图作为卡片缩略图。"""
     view = FragmentSiteView(interactive=False)
     view.background = False
@@ -505,6 +533,28 @@ def render_fragment_icon(struct, site, size: QSize) -> QIcon:
     pix.fill(Qt.GlobalColor.transparent)
     from PySide6.QtGui import QRegion
     view.render(pix, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+    if mark_site:
+        # 所有位点使用同一相机。圈表示环中心，实心点表示连接原子，橙线标出特定氢。
+        parsed = fragment_attach.parse_site(struct, site)
+        _, scr, _ = view._layout()
+        painter = QPainter(pix)
+        painter.setRenderHint(QPainter.Antialiasing)
+        if isinstance(parsed, RingSite):
+            center = scr[list(view.rings()[parsed.ring])].mean(axis=0)
+            painter.setPen(QPen(QColor(T.ACCENT), 2))
+            painter.drawEllipse(QPointF(*center), 5, 5)
+        else:
+            point = QPointF(*scr[parsed.atom])
+            if parsed.hydrogen is not None:
+                other = QPointF(*scr[parsed.hydrogen])
+                painter.setPen(QPen(QColor(T.WARNING), 2.5))
+                painter.drawLine(point, other)
+                painter.setBrush(QColor(T.WARNING))
+                painter.drawEllipse(other, 1.5, 1.5)
+            painter.setBrush(QColor(T.ACCENT))
+            painter.setPen(QPen(QColor(T.SURFACE), 1))
+            painter.drawEllipse(point, 3, 3)
+        painter.end()
     view.deleteLater()
     return QIcon(pix)
 
@@ -1252,26 +1302,7 @@ class FragmentPickerPopover(Popover):
         if icon is not None:
             return icon
         size = QSize(92, 58)
-        svg = None if entry.custom else _preview_catalog().get(entry.key)
-        if svg:
-            w, h = size.width(), size.height()
-            pix = QPixmap(w * 2, h * 2)
-            pix.setDevicePixelRatio(2.0)
-            pix.fill(Qt.GlobalColor.transparent)
-            renderer = QSvgRenderer(svg.encode("utf-8"))
-            painter = QPainter(pix)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            vb = renderer.viewBoxF()
-            s = min(w / vb.width(), h / vb.height()) if vb.width() > 0 and vb.height() > 0 else 1.0
-            tw, th = vb.width() * s, vb.height() * s
-            renderer.render(painter, QRectF((w - tw) / 2, (h - th) / 2, tw, th))
-            painter.end()
-            icon = QIcon(pix)
-        else:
-            try:
-                icon = render_fragment_icon(self.lib.structure(entry.key), entry.site, size)
-            except Exception:  # noqa: BLE001
-                icon = QIcon()
+        icon = library_icon(entry, self.lib, size)
         self._icons[entry.key] = icon
         return icon
 
@@ -1563,7 +1594,9 @@ class FragmentPickerPopover(Popover):
             return
         self.btn_place.setEnabled(True)
         self._struct = struct
-        self.site_view.set_fragment(struct, remembered_site(entry.key, entry.site))
+        from .wheel_tools import site_default, site_options
+        site = site_default(entry, struct, site_options(struct))
+        self.site_view.set_fragment(struct, site if site is not None else entry.site)
         self._refresh_meta()
         self._refresh_site_label()
         self._show_default_hint()
@@ -1608,7 +1641,8 @@ class FragmentPickerPopover(Popover):
         self._set_hint(f"{self._action_hint}\n{base}" if self._action_hint else base, T.TEXT_3)
 
     def _on_site_changed(self, site) -> None:
-        if self._current is not None and self._struct is not None:
+        if (self._current is not None and self._struct is not None
+                and getattr(self, "wheel_entry", None) is None):
             default = fragment_attach.site_to_json(fragment_attach.parse_site(self._struct, self._current.site))
             _remember_site(self._current.key, site, default)
         self._refresh_site_label()
@@ -1632,9 +1666,18 @@ class FragmentPickerPopover(Popover):
     def _commit_current(self) -> None:
         if self._committed or self._current is None or self._struct is None or self.grid.currentItem() is None:
             return
-        self._committed = True
         site = self.site_view.site()
-        _push_recent(self._current.key)
+        if getattr(self, "wheel_entry", None) is not None:
+            from .wheel_tools import site_options, verified_site
+            fresh = FragmentLibrary()
+            current = fresh.entry(self._current.key)
+            st = fresh.structure(current.key) if current else None
+            if st is None or verified_site(st, site, site_options(st)) is None:
+                self._on_reject(tr("连接位点已失效，请在片段库中重新选择。"))
+                return
+            _remember_site(current.key, site, verified_site(st, current.site, site_options(st)))
+        self._committed = True
+        _push_recent(self._current.key, site)
         cat_key = self._current_cat_key()
         if not self.search_edit.text().strip() and cat_key and cat_key != RECENT:
             settings.set(_LAST_CAT_KEY, cat_key)

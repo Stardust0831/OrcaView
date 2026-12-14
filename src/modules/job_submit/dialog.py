@@ -32,8 +32,7 @@ from core import ui_tokens as T
 from core.elements import hill_formula
 from core.i18n import tr
 from core.orca_scheduler import (
-    find_orca_exe, get_shared_scheduler, set_shared_scheduler_interval,
-    set_shared_scheduler_running,
+    get_shared_scheduler, set_shared_scheduler_interval,
 )
 from display.ui_kit import (
     FormGrid, GhostButton, PrimaryButton, SecondaryButton, SegmentedControl,
@@ -51,7 +50,7 @@ from .data import (
     GEOM_INHESS_OPTIONS, GEOM_STEP_ALGOS, GEOM_UPDATERS, GRID_LEVELS,
     IRC_DIRECTIONS, IRC_INITHESS, METHOD_CATEGORIES, METHOD_MIN_VERSION, METHODS,
     MULTI_JOB_PRESETS, OPT_PRESET_THRESHOLDS, ORCA_VERSIONS, PNO_LEVELS, PRESETS,
-    PRINT_LEVELS, QUICK_EXTRA_KEYWORDS, QUICK_SOLVENTS, REFERENCE_TYPES,
+    PRINT_LEVELS, QUICK_SOLVENTS, REFERENCE_TYPES,
     RELATIVISTIC_MIN_VERSION, RELATIVISTIC_OPTIONS, RI_OPTIONS, SCF_GUESSES,
     SCF_STRATEGIES, SCF_STRATEGY_MIN_VERSION, SOLVENT_INFO, SOLVENTS, SOLVENT_MODELS,
     SYMMETRY, TASK_MIN_VERSION, TASKS, basis_covers, basis_family_index,
@@ -73,15 +72,8 @@ from .templates import (
     strip_geometry_from_inp,
 )
 
-TASK_KEYWORDS = {key: kw for _label, kw, key in TASKS}
 TASK_INDEX_BY_KEY = {key: i for i, (_l, _k, key) in enumerate(TASKS)}
-_OPT_TASKS = {"opt", "copt", "lopt", "lopth", "optfreq", "optts", "opttsfreq", "scan", "scants"}
-_FREQ_TASKS = {"freq", "numfreq", "optfreq", "opttsfreq"}
-_TS_TASKS = {"optts", "opttsfreq", "scants"}
-_TD_TASKS = {"tddft", "optci"}
 _FGRID_W = 116  # 统一表单左列标签宽度，防止中文/英文关键词标签截断
-_NEB_TASKS = {"neb", "nebci"}
-_GEOM_PLACEHOLDER_RE = re.compile(r"^# <<< GEOMETRY_JOB_(\d+): .*? >>>$", re.MULTILINE)
 _SPIN_NAMES = {
     1: "单重态", 2: "双重态", 3: "三重态", 4: "四重态",
     5: "五重态", 6: "六重态", 7: "七重态", 8: "八重态",
@@ -140,14 +132,6 @@ def _populate_versioned_combo(
         combo.setCurrentIndex(target_idx)
     combo.blockSignals(False)
     return fell_back
-
-
-_BAD_SPIN_QSS = (
-    f"QSpinBox {{ border: 1.5px solid {T.DANGER}; background: {T.DANGER_SOFT}; border-radius: 6px; }}"
-)
-_BAD_COMBO_QSS = (
-    f"QComboBox {{ border: 1.5px solid {T.DANGER}; background: {T.DANGER_SOFT}; border-radius: 6px; }}"
-)
 
 
 def _fmt_actual_number(val: float) -> str:
@@ -225,16 +209,6 @@ class _ActualFloatEdit(QLineEdit):
             )
         else:
             self.setStyleSheet("")
-
-
-def _mono_font(size: float = 9.0) -> QFont:
-    f = QFont()
-    try:
-        f.setFamilies(list(T.MONO_FAMILIES))
-    except AttributeError:
-        f.setFamily("Cascadia Mono")
-    f.setPointSizeF(size)
-    return f
 
 
 def _section_label(text: str, parent: QWidget) -> QLabel:
@@ -315,10 +289,43 @@ class _WheelGuard(QObject):
         return False
 
 
-class JobSubmitDialog(QDialog):
+
+from modules.job_submit.form_rules import (
+    TASK_KEYWORDS,
+    _BAD_COMBO_QSS,
+    _BAD_SPIN_QSS,
+    _FREQ_TASKS,
+    _GEOM_PLACEHOLDER_RE,
+    _NEB_TASKS,
+    _OPT_TASKS,
+    _TD_TASKS,
+    _TS_TASKS,
+    _mono_font,
+)
+from modules.job_submit.job_preview import JobPreviewMixin
+from modules.job_submit.parallel_queue import ParallelQueueMixin
+from .job_chain import JobChainMixin
+from .cluster_submit import TargetMixin
+from .keyword_options import KeywordOptionsMixin
+from .keyword_help import KeywordHelpMixin
+from modules.job_submit.input_generation import InputGenerationMixin
+from modules.job_submit.submission import SubmissionMixin
+
+
+class JobSubmitDialog(
+    JobPreviewMixin,
+    TargetMixin,
+    KeywordOptionsMixin,
+    ParallelQueueMixin,
+    JobChainMixin,
+    KeywordHelpMixin,
+    InputGenerationMixin,
+    SubmissionMixin,
+    QDialog,
+):
     """ORCA 计算输入生成器：左侧 6 个一级平行标签 + 右侧实时 .inp 预览。"""
 
-    def __init__(self, structure: dict, parent=None, *, run_requested=None,
+    def __init__(self, structure: dict, parent=None, *, run_requested=None, cluster_monitor=None,
                  pick_atoms=None, initial_tab: str | None = None,
                  memory_path: Path | None = None):
         super().__init__(parent)
@@ -331,6 +338,7 @@ class JobSubmitDialog(QDialog):
             f" QWidget#jsLeftPane {{ background: {T.SURFACE}; }}"
         )
         self._run_requested = run_requested
+        self._cluster_monitor = cluster_monitor
         self._pick_atoms = pick_atoms
         self._memory_store_path: Path | None = Path(memory_path) if memory_path else None
 
@@ -387,6 +395,7 @@ class JobSubmitDialog(QDialog):
         )
 
         self._build_ui()
+        self._target_changed()
         self._wheel_guard = _WheelGuard(self)
         for _cls in (QComboBox, QSpinBox, QDoubleSpinBox):
             for _w in self.findChildren(_cls):
@@ -1703,17 +1712,10 @@ class JobSubmitDialog(QDialog):
         lbl_solv_title.setStyleSheet(f"color: {T.TEXT}; background: transparent; border: none;")
         hdr_top.addWidget(lbl_solv_title)
         hdr_top.addStretch(1)
-        self._solv_state_badge = QLabel(tr("当前：气相真空"), hdr_bar)
-        self._solv_state_badge.setFont(make_font(T.FONT_CAPTION, 500))
-        self._solv_state_badge.setStyleSheet(
-            f"background: {T.SURFACE}; color: {T.TEXT_2}; border: 1px solid {T.LINE};"
-            f" border-radius: 9px; padding: 1px 9px;"
-        )
-        hdr_top.addWidget(self._solv_state_badge)
         hdr_lay.addLayout(hdr_top)
 
         self._seg_solv_model = SegmentedControl(
-            [("", tr("气相")), ("CPCM", "CPCM"), ("SMD", "SMD")],
+            [("", tr("气相（无）")), ("CPCM", "CPCM"), ("SMD", "SMD")],
             hdr_bar,
         )
         self._seg_solv_model.set_current("", emit=False)
@@ -1789,15 +1791,6 @@ class JobSubmitDialog(QDialog):
         sv = QVBoxLayout(self._solvent_picker_box)
         sv.setContentsMargins(14, 12, 14, 14)
         sv.setSpacing(10)
-
-        self._solv_model_desc_lbl = QLabel("", self._solvent_picker_box)
-        self._solv_model_desc_lbl.setWordWrap(True)
-        self._solv_model_desc_lbl.setFont(make_font(T.FONT_CAPTION))
-        self._solv_model_desc_lbl.setStyleSheet(
-            f"background: {T.ACCENT_SOFT}; color: {T.ACCENT_TEXT_DARK};"
-            f" border: 1px solid {T.ACCENT_BORDER}; border-radius: 7px; padding: 7px 10px;"
-        )
-        sv.addWidget(self._solv_model_desc_lbl)
 
         sform = FormGrid(self._solvent_picker_box, label_width=_FGRID_W)
         solv_sel_wrap = QWidget(self._solvent_picker_box)
@@ -1905,6 +1898,7 @@ class JobSubmitDialog(QDialog):
         self._default_nprocs = def_nprocs
         self._default_maxcore = def_maxcore
 
+        self._build_target(lay, page)
         lay.addWidget(_section_label(tr("并行核数与单核内存"), page))
         rform = FormGrid(page, label_width=_FGRID_W)
 
@@ -1951,62 +1945,28 @@ class JobSubmitDialog(QDialog):
         self.print_level_combo = QComboBox(page)
         self.print_level_combo.setFixedHeight(30)
         for lbl_pl, key_pl in PRINT_LEVELS:
-            self.print_level_combo.addItem(lbl_pl, key_pl)
+            self.print_level_combo.addItem(tr(lbl_pl), key_pl)
         eform.add_row(tr("输出详略级别"), self.print_level_combo)
 
         self.extra_kw_edit = QLineEdit(page)
         self.extra_kw_edit.setFixedHeight(30)
-        self.extra_kw_edit.setPlaceholderText(tr("追加到关键词行末尾，例如：SlowConv KDIIS PrintBasis"))
+        self.extra_kw_edit.setPlaceholderText(tr("空格分隔，如 EField SlowConv PrintBasis"))
         eform.add_row(tr("附加关键词"), self.extra_kw_edit)
         lay.addWidget(eform)
+        self._build_keyword_parameters(lay, page, _FGRID_W)
+        self._keyword_grid(lay, page, 0, 12)
 
         lay.addWidget(_hline(page))
         self.chk_adv_res = self._make_adv_checkbox(page)
         lay.addWidget(self.chk_adv_res)
 
-        # 独立高级设置面板（波函数性质开关、快捷芯片与自定义输入块）
         self._res_adv_box = self._make_adv_panel(page)
         rv = QVBoxLayout(self._res_adv_box)
         rv.setContentsMargins(10, 10, 10, 10)
         rv.setSpacing(8)
-        rv.addWidget(_section_label(tr("波函数性质与附加输入块"), self._res_adv_box))
-
-        prop_grid = QGridLayout()
-        prop_grid.setContentsMargins(0, 0, 0, 0)
-        prop_grid.setHorizontalSpacing(10)
-        prop_grid.setVerticalSpacing(4)
-        self.chk_print_basis = ToggleSwitch(tr("输出基组参数"), self._res_adv_box)
-        self.chk_print_mos = ToggleSwitch(tr("输出轨道系数"), self._res_adv_box)
-        self.chk_keep_dens = ToggleSwitch(tr("保留电子密度"), self._res_adv_box)
-        self.chk_output_aim = ToggleSwitch(tr("波函数拓扑文件"), self._res_adv_box)
-        self.chk_pop_hirshfeld = ToggleSwitch("Hirshfeld", self._res_adv_box)
-        self.chk_pop_chelpg = ToggleSwitch("CHELPG", self._res_adv_box)
-        self.chk_pop_mayer = ToggleSwitch("Mayer", self._res_adv_box)
-        self.chk_pop_npa = ToggleSwitch("NPA", self._res_adv_box)
-        for idx_p, chk in enumerate((
-            self.chk_print_basis, self.chk_print_mos, self.chk_keep_dens, self.chk_output_aim,
-            self.chk_pop_hirshfeld, self.chk_pop_chelpg, self.chk_pop_mayer, self.chk_pop_npa,
-        )):
-            prop_grid.addWidget(chk, idx_p // 4, idx_p % 4)
-        rv.addLayout(prop_grid)
-
-        # 常用 ORCA 关键词快捷点选芯片
-        kw_grid = QGridLayout()
-        kw_grid.setContentsMargins(0, 0, 0, 0)
-        kw_grid.setSpacing(4)
-        for idx_k, (kw_tok, kw_tip) in enumerate(QUICK_EXTRA_KEYWORDS):
-            btn_k = QPushButton(kw_tok, self._res_adv_box)
-            btn_k.setFixedHeight(24)
-            btn_k.setToolTip(kw_tip)
-            btn_k.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_k.setStyleSheet(
-                f"QPushButton {{ background: {T.SURFACE}; color: {T.TEXT_2};"
-                f" border: 1px solid {T.LINE}; border-radius: 6px; padding: 0 6px; font-size: 11px; }}"
-                f"QPushButton:hover {{ background: {T.ACCENT_SOFT}; color: {T.ACCENT}; border-color: {T.ACCENT_RING}; }}"
-            )
-            btn_k.clicked.connect(lambda _=False, tok=kw_tok: self._toggle_extra_keyword(tok))
-            kw_grid.addWidget(btn_k, idx_k // 4, idx_k % 4)
-        rv.addLayout(kw_grid)
+        self._keyword_grid(rv, self._res_adv_box, 12, None)
+        self.extra_kw_edit.textChanged.connect(self._sync_keyword_options)
+        self._restore_keyword_options({})
 
         lbl_blk = QLabel(tr("附加输入块（可选）"), self._res_adv_box)
         lbl_blk.setFont(make_font(T.FONT_CAPTION))
@@ -2016,7 +1976,7 @@ class JobSubmitDialog(QDialog):
         self.extra_blocks_edit = QPlainTextEdit(self._res_adv_box)
         self.extra_blocks_edit.setFont(_mono_font(8.8))
         self.extra_blocks_edit.setFixedHeight(104)
-        self.extra_blocks_edit.setPlaceholderText("例如：\n%output\n  Print[P_Basis] 2\nend")
+        self.extra_blocks_edit.setPlaceholderText("%output\n  Print[P_Basis] 2\nend")
         rv.addWidget(self.extra_blocks_edit)
         lay.addWidget(self._res_adv_box)
 
@@ -2033,6 +1993,9 @@ class JobSubmitDialog(QDialog):
         lay.setSpacing(10)
         lay.setAlignment(Qt.AlignmentFlag.AlignTop)
 
+        self.queue_target = SegmentedControl([("local", tr("本机")), ("ssh", tr("超算集群 · SSH"))], page)
+        self.queue_target.currentChanged.connect(lambda key: self.target.set_current(key, emit=True))
+        lay.addWidget(self.queue_target)
         self._seg_queue_mode = SegmentedControl(
             [
                 ("serial", tr("单文件串联队列")),
@@ -2044,9 +2007,7 @@ class JobSubmitDialog(QDialog):
         lay.addWidget(self._seg_queue_mode)
 
         self._queue_mode_stack = QStackedWidget(page)
-        self._seg_queue_mode.currentChanged.connect(
-            lambda key: self._queue_mode_stack.setCurrentIndex(1 if key == "parallel" else 0)
-        )
+        self._seg_queue_mode.currentChanged.connect(self._switch_queue_page)
 
         # ---- 子页 0：单文件多步串联执行 ----
         serial_page = QWidget(self._queue_mode_stack)
@@ -2254,6 +2215,7 @@ class JobSubmitDialog(QDialog):
         )
         play.addWidget(self.sched_table, 1)
         self._queue_mode_stack.addWidget(par_page)
+        self._queue_mode_stack.addWidget(self._build_ssh_batch())
 
         lay.addWidget(self._queue_mode_stack, 1)
         return page
@@ -2527,8 +2489,6 @@ class JobSubmitDialog(QDialog):
             self.geom_numhess_check, self.opt_h_check, self.freeze_h_check,
             self.mass2016_check, self.neb_preopt_check, self.cpcm_draco_check,
             self.stability_check,
-            self.chk_print_basis, self.chk_print_mos, self.chk_keep_dens, self.chk_output_aim,
-            self.chk_pop_hirshfeld, self.chk_pop_chelpg, self.chk_pop_mayer, self.chk_pop_npa,
             self.rb_int,
         ):
             chk.toggled.connect(self._refresh_summary)
@@ -2895,8 +2855,6 @@ class JobSubmitDialog(QDialog):
             self.maxcore_spin.setValue(self._default_maxcore)
             self.print_level_combo.setCurrentIndex(0)
             for chk in (
-                self.chk_print_basis, self.chk_print_mos, self.chk_keep_dens, self.chk_output_aim,
-                self.chk_pop_hirshfeld, self.chk_pop_chelpg, self.chk_pop_mayer, self.chk_pop_npa,
             ):
                 chk.setChecked(False)
             self.tda_check.setChecked(False)
@@ -2905,7 +2863,7 @@ class JobSubmitDialog(QDialog):
             self._seg_coord.set_current("xyz", emit=True)
             self.symmetry_combo.setCurrentIndex(0)
             self.title_edit.clear()
-            self.extra_kw_edit.clear()
+            self._restore_keyword_options({})
             self.extra_blocks_edit.clear()
             self._select_method_by_name("B3LYP")
             self._select_task_by_key("optfreq")
@@ -3192,14 +3150,6 @@ class JobSubmitDialog(QDialog):
         if path:
             self.moinp_edit.setText(Path(path).name)
 
-    def _toggle_extra_keyword(self, token: str) -> None:
-        toks = self.extra_kw_edit.text().split()
-        if token in toks:
-            toks = [t for t in toks if t != token]
-        else:
-            toks.append(token)
-        self.extra_kw_edit.setText(" ".join(toks))
-
     def _on_method_changed(self, *_a) -> None:
         name = str(self.method_combo.currentData() or self.method_combo.currentText())
         self._basis_hidden = method_is_composite(name)
@@ -3296,27 +3246,6 @@ class JobSubmitDialog(QDialog):
         self._solv_body_stack.setCurrentIndex(1 if model else 0)
         cur_solv = (self.solvent_combo.currentText() or "").strip()
         info = SOLVENT_INFO.get(cur_solv)
-        if not model:
-            self._solv_state_badge.setText(tr("当前：气相真空"))
-            self._solv_state_badge.setStyleSheet(
-                f"background: {T.SURFACE}; color: {T.TEXT_2}; border: 1px solid {T.LINE};"
-                f" border-radius: 9px; padding: 1px 9px;"
-            )
-            return
-        zh_nm = info[0] if info else (cur_solv or tr("未指定"))
-        self._solv_state_badge.setText(f"{model} · {zh_nm}")
-        self._solv_state_badge.setStyleSheet(
-            f"background: {T.ACCENT_SOFT}; color: {T.ACCENT_TEXT_DARK}; border: 1px solid {T.ACCENT_BORDER};"
-            f" border-radius: 9px; padding: 1px 9px; font-weight: 600;"
-        )
-        if model == "SMD":
-            self._solv_model_desc_lbl.setText(
-                tr("基于电子密度的通用溶剂化自由能模型：同时包含静电极化与空穴-色散-溶剂结构重排非静电项，适合精确计算溶液相自由能。")
-            )
-        else:
-            self._solv_model_desc_lbl.setText(
-                tr("导体类极化连续介质模型：数值平滑、收敛极快，适合常规溶液相几何结构优化、振动频率分析与激发态光谱计算。")
-            )
         if info:
             self._solvent_prop_lbl.setText(f"{info[0]} · ε = {info[1]:.2f} · n = {info[2]:.3f}")
         else:
@@ -3377,602 +3306,7 @@ class JobSubmitDialog(QDialog):
         gb = (nprocs * mb) / 1024.0
         self._mem_total_lbl.setText(tr("总计约 {gb:.1f} GB").format(gb=gb))
 
-    def _on_summary_text_changed(self, *_a) -> None:
-        if self._updating_summary:
-            return
-        self._user_modified_any = True
-        self._memory_cleared_by_reset = False
-        self._summary_user_edited = True
-        self._sync_badge.setText(tr("已手动编辑"))
-        self._sync_badge.setStyleSheet(
-            f"background: {T.WARNING_SOFT}; color: {T.ORANGE_ACCENT}; border-radius: 9px; padding: 1px 7px;"
-        )
-        self._btn_resync.setEnabled(True)
 
-    def _force_refresh(self) -> None:
-        self._active_raw_template = None
-        self._summary_user_edited = False
-        self._sync_badge.setText(tr("实时同步"))
-        self._sync_badge.setStyleSheet(
-            f"background: {T.SUCCESS_SOFT}; color: {T.SUCCESS}; border-radius: 9px; padding: 1px 7px;"
-        )
-        self._btn_resync.setEnabled(False)
-        self._refresh_summary()
-
-    def _refresh_summary(self, *_a) -> None:
-        if self._syncing_controls:
-            return
-        self._user_modified_any = True
-        self._memory_cleared_by_reset = False
-        settings = self._sync_active_job()
-        self._update_geom_preview(settings)
-        if self._summary_user_edited:
-            return
-        self._updating_summary = True
-        self.summary_edit.setPlainText(build_multi_job_summary(self._jobs, self.n_atoms))
-        self._updating_summary = False
-
-    # ------------------------------------------------------------ 多任务串联（$new_job）
-
-    def _job_display_label(self, idx: int, cfg: dict) -> str:
-        task_key = cfg.get("task") or "sp"
-        task_kw = TASK_KEYWORDS.get(task_key) or (task_key.upper() if task_key else "SP")
-        method = (cfg.get("method") or "B3LYP").strip()
-        basis = (cfg.get("basis") or "").strip()
-        lvl = f"{method}/{basis}" if basis else method
-        return tr("任务 {idx} · {task} ({lvl})").format(idx=idx + 1, task=task_kw, lvl=lvl)
-
-    def _sync_active_job(self) -> dict:
-        settings = self.collect_settings()
-        if not self._jobs:
-            self._jobs = [settings]
-            self._active_job_idx = 0
-        else:
-            idx = max(0, min(self._active_job_idx, len(self._jobs) - 1))
-            self._active_job_idx = idx
-            self._jobs[idx] = settings
-        if self.job_selector.count() == len(self._jobs):
-            lbl = self._job_display_label(self._active_job_idx, settings)
-            self.job_selector.setItemText(self._active_job_idx, lbl)
-            if self.serial_step_list.count() == len(self._jobs):
-                it = self.serial_step_list.item(self._active_job_idx)
-                if it is not None:
-                    it.setText(lbl)
-        return settings
-
-    def _rebuild_job_selector(self) -> None:
-        self.job_selector.blockSignals(True)
-        self.serial_step_list.blockSignals(True)
-        self.job_selector.clear()
-        self.serial_step_list.clear()
-        for i, cfg in enumerate(self._jobs):
-            lbl = self._job_display_label(i, cfg)
-            self.job_selector.addItem(lbl, i)
-            self.serial_step_list.addItem(lbl)
-        if self._jobs:
-            self._active_job_idx = max(0, min(self._active_job_idx, len(self._jobs) - 1))
-            self.job_selector.setCurrentIndex(self._active_job_idx)
-            self.serial_step_list.setCurrentRow(self._active_job_idx)
-        self.serial_step_list.blockSignals(False)
-        self.job_selector.blockSignals(False)
-
-    def _on_serial_list_clicked(self, row: int) -> None:
-        if 0 <= row < self.job_selector.count() and row != self.job_selector.currentIndex():
-            self.job_selector.setCurrentIndex(row)
-
-    # ------------------------------------------------------------ 多作业动态并联调度（合并至「任务队列」）
-
-    def _enqueue_current_input_to_scheduler(self) -> None:
-        if not self._validate_all_jobs():
-            return
-        text = self._final_text()
-        suggested = self.structure.get("suggested_input", "job.inp")
-        sug_p = Path(suggested)
-        seq = 2
-        while self._scheduler.find_active(sug_p):
-            sug_p = Path(suggested).with_name(f"{Path(suggested).stem}_{seq}{Path(suggested).suffix or '.inp'}")
-            seq += 1
-        path, _ = QFileDialog.getSaveFileName(
-            self, tr("保存输入文件并加入动态调度队列"), str(sug_p), tr("ORCA 输入 (*.inp);;所有文件 (*)")
-        )
-        if not path:
-            return
-        if not path.lower().endswith(".inp"):
-            path += ".inp"
-        if self._scheduler.find_active(path):
-            QMessageBox.warning(
-                self,
-                tr("文件已在调度队列中"),
-                tr("该输入文件正处于排队或运行状态，请另存为新文件名以免覆盖待运行输入。"),
-            )
-            return
-        import file_output
-        res = file_output.export_inp(Path(path), text, overwrite=True)
-        if not res.ok:
-            QMessageBox.warning(self, tr("写入失败"), res.message)
-            return
-        self._persist_job_memory(extra_paths=[path])
-        self._scheduler.add_job(
-            path,
-            override=self.chk_sched_override.isChecked(),
-            nprocs=self.spin_sched_job_cores.value(),
-            maxcore_mb=self.spin_sched_job_mem.value(),
-        )
-        self._refresh_parallel_queue_table()
-
-    def _add_files_to_scheduler(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(
-            self, tr("选择要加入动态调度队列的输入文件"), "", tr("ORCA 输入 (*.inp);;所有文件 (*)")
-        )
-        for p in paths:
-            self._scheduler.add_job(
-                p,
-                override=self.chk_sched_override.isChecked(),
-                nprocs=self.spin_sched_job_cores.value(),
-                maxcore_mb=self.spin_sched_job_mem.value(),
-            )
-        self._refresh_parallel_queue_table()
-
-    def _toggle_parallel_scheduler(self) -> None:
-        from core import settings as _settings
-        if not self._scheduler.is_running:
-            if not find_orca_exe():
-                exe, _ = QFileDialog.getOpenFileName(
-                    self, tr("指定 ORCA 可执行文件"), "", "ORCA (orca.exe orca);;All Files (*)"
-                )
-                if not exe:
-                    return
-                _settings.set("orca_exe", exe)
-            set_shared_scheduler_running(True)
-        else:
-            set_shared_scheduler_running(False)
-        self._refresh_parallel_queue_table()
-
-    def _move_sched_row(self, delta: int) -> None:
-        row = self.sched_table.currentRow()
-        if row < 0:
-            return
-        new_row = self._scheduler.move_job(row, delta)
-        self._refresh_parallel_queue_table()
-        if 0 <= new_row < self.sched_table.rowCount():
-            self.sched_table.selectRow(new_row)
-
-    def _cancel_sched_row(self) -> None:
-        row = self.sched_table.currentRow()
-        if row < 0:
-            return
-        if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
-            ans = QMessageBox.question(
-                self, tr("终止作业"), tr("确定终止所选作业吗？正在运行的进程将被停止。"),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Cancel,
-            )
-            if ans != QMessageBox.StandardButton.Yes:
-                return
-        self._scheduler.cancel_job(row)
-        self._refresh_parallel_queue_table()
-
-    def _remove_sched_row(self) -> None:
-        row = self.sched_table.currentRow()
-        if row < 0:
-            return
-        self._scheduler.remove_job(row)
-        self._refresh_parallel_queue_table()
-
-    def _refresh_parallel_queue_table(self) -> None:
-        if not hasattr(self, "sched_table"):
-            return
-        self.btn_sched_toggle.setText(
-            tr("暂停动态调度") if self._scheduler.is_running else tr("启动动态调度")
-        )
-        used_c, used_m = self._scheduler.used_resources()
-        self.lbl_sched_usage.setText(
-            tr("占用：{uc}/{mc} 核 · {um}/{mm} MB").format(
-                uc=used_c, mc=self._scheduler.max_cores,
-                um=used_m, mm=self._scheduler.max_memory_mb,
-            )
-        )
-        self.sched_table.setRowCount(len(self._scheduler.jobs))
-        for i, job in enumerate(self._scheduler.jobs):
-            vals = (
-                job.inp_path.name,
-                f"{job.nprocs}",
-                f"{job.maxcore_mb} MB",
-                f"{job.total_mem_mb} MB",
-                self._scheduler.status_text(job),
-            )
-            for c, txt in enumerate(vals):
-                it = QTableWidgetItem(txt)
-                it.setTextAlignment(
-                    Qt.AlignmentFlag.AlignCenter if c > 0
-                    else (Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-                )
-                self.sched_table.setItem(i, c, it)
-
-    # ------------------------------------------------------------ 使用帮助（第 6 标签页）
-
-    def _refresh_help_table(self) -> None:
-        query = self.kw_search_edit.text() if hasattr(self, "kw_search_edit") else ""
-        cat = str(self.kw_cat_combo.currentData() or "all") if hasattr(self, "kw_cat_combo") else "all"
-        entries = filter_orca_keywords(query, cat)
-        self._filtered_help_entries = entries
-        self.lbl_kw_count.setText(tr("共 {n} 条").format(n=len(entries)))
-        self.kw_table.blockSignals(True)
-        self.kw_table.setRowCount(len(entries))
-        for r, entry in enumerate(entries):
-            it_kw = QTableWidgetItem(entry.keyword)
-            it_kw.setFont(_mono_font(8.8))
-            it_cat = QTableWidgetItem(CATEGORY_LABEL_BY_KEY.get(entry.category, entry.category))
-            it_sum = QTableWidgetItem(entry.summary)
-            self.kw_table.setItem(r, 0, it_kw)
-            self.kw_table.setItem(r, 1, it_cat)
-            self.kw_table.setItem(r, 2, it_sum)
-        self.kw_table.blockSignals(False)
-        if entries:
-            self.kw_table.selectRow(0)
-            self._on_help_row_selected(0)
-        else:
-            self._on_help_row_selected(-1)
-
-    def _selected_help_entry(self) -> OrcaKeywordEntry | None:
-        row = self.kw_table.currentRow()
-        if 0 <= row < len(self._filtered_help_entries):
-            return self._filtered_help_entries[row]
-        return None
-
-    def _on_help_row_selected(self, row: int) -> None:
-        if not (0 <= row < len(self._filtered_help_entries)):
-            self.lbl_kw_title.setText(tr("未找到匹配的关键词"))
-            self.lbl_kw_badge.setText("")
-            self.lbl_kw_detail.setText(tr("请尝试更换搜索词或切换至「全部分类」。"))
-            self.lbl_kw_syntax.setText("")
-            self.btn_kw_insert.setEnabled(False)
-            self.btn_kw_copy.setEnabled(False)
-            return
-        entry = self._filtered_help_entries[row]
-        self.lbl_kw_title.setText(entry.keyword)
-        self.lbl_kw_badge.setText(
-            tr("行内关键词") if entry.placement == "bang" else tr("输入块指令")
-        )
-        self.lbl_kw_detail.setText(entry.detail)
-        syntax_preview = f"! ... {entry.insert_text}" if entry.placement == "bang" else entry.insert_text
-        self.lbl_kw_syntax.setText(syntax_preview)
-        self.btn_kw_insert.setEnabled(True)
-        self.btn_kw_copy.setEnabled(True)
-
-    def _copy_selected_help_keyword(self) -> None:
-        entry = self._selected_help_entry()
-        if entry is None:
-            return
-        cb = QApplication.clipboard()
-        if cb is not None:
-            cb.setText(entry.insert_text)
-            self._sync_badge.setText(tr("已复制关键词"))
-
-    def _insert_selected_help_keyword(self) -> None:
-        entry = self._selected_help_entry()
-        if entry is None:
-            return
-        if entry.placement == "bang":
-            toks = self.extra_kw_edit.text().split()
-            if entry.insert_text not in toks:
-                toks.append(entry.insert_text)
-                self.extra_kw_edit.setText(" ".join(toks))
-        else:
-            if not self.chk_adv_res.isChecked():
-                self.chk_adv_res.setChecked(True)
-            cur_blk = self.extra_blocks_edit.toPlainText().strip()
-            if entry.insert_text not in cur_blk:
-                joined = f"{cur_blk}\n\n{entry.insert_text}".strip() if cur_blk else entry.insert_text
-                self.extra_blocks_edit.setPlainText(joined)
-        self._refresh_summary()
-        self._sync_badge.setText(tr("已插入关键词"))
-
-    def _update_chain_controls(self) -> None:
-        self.btn_remove_job.setEnabled(len(self._jobs) > 1)
-        self._inherit_geom_row.setVisible(self._active_job_idx > 0)
-
-    def _load_job_into_controls(self, cfg: dict) -> None:
-        """将指定任务配置字典回填到左侧 5 个标签页控件（不触发中间预览覆盖）。"""
-        self._syncing_controls = True
-        try:
-            self._select_task_by_key(str(cfg.get("task") or "sp"))
-            self.title_edit.setText(str(cfg.get("title") or ""))
-            self.inherit_geom_check.setChecked(bool(cfg.get("inherit_geometry", True)))
-
-            opt_mode = str(cfg.get("opt") or "none")
-            self._opt_base_preset = opt_mode if opt_mode in OPT_PRESET_THRESHOLDS else "none"
-            oi = self.opt_combo.findData(opt_mode)
-            self.opt_combo.setCurrentIndex(max(0, oi))
-            self._fill_opt_tolerances(OPT_PRESET_THRESHOLDS[self._opt_base_preset])
-            oc = cfg.get("opt_custom") or {}
-            ovr_keys = cfg.get("opt_custom_overrides")
-            for k, w in self._opt_tol_widgets.items():
-                if k in oc and (ovr_keys is None or k in ovr_keys):
-                    w.setValue(float(oc[k]))
-            active_ovr = self._sync_opt_tol_highlights()
-
-            self.recalc_hess_spin.setValue(int(cfg.get("recalc_hess") or 0))
-            mi_cfg = int(cfg.get("geom_maxiter") or 0)
-            self.geom_maxiter_spin.setValue(mi_cfg if mi_cfg > 0 else self._default_geom_maxiter)
-            self.geom_maxstep_spin.setValue(float(cfg.get("geom_maxstep") or 0.0))
-            self.geom_trust_spin.setValue(float(cfg.get("geom_trust") or 0.0))
-            self.geom_step_combo.setCurrentIndex(max(0, self.geom_step_combo.findData(cfg.get("geom_step") or "")))
-            self.geom_update_combo.setCurrentIndex(max(0, self.geom_update_combo.findData(cfg.get("geom_update") or "")))
-            self.geom_coordsys_combo.setCurrentIndex(max(0, self.geom_coordsys_combo.findData(cfg.get("geom_coordsys") or "")))
-            ih_val = cfg.get("geom_inhess") or ""
-            self.geom_inhess_combo.setCurrentIndex(max(0, self.geom_inhess_combo.findData(ih_val)))
-            self.geom_inhess_name_edit.setText(str(cfg.get("geom_inhess_name") or ""))
-            self._inhess_file_row.setVisible(ih_val == "Read")
-            self.geom_numhess_check.setChecked(bool(cfg.get("geom_numhess", False)))
-            self.opt_h_check.setChecked(bool(cfg.get("optimize_hydrogens", False)))
-            self.freeze_h_check.setChecked(bool(cfg.get("freeze_hydrogens", False)))
-            self.hybrid_hess_edit.setText(str(cfg.get("hybrid_hess_atoms") or ""))
-            self.ts_mode_edit.setText(str(cfg.get("ts_mode") or ""))
-
-            self.freq_temp_spin.setValue(float(cfg.get("freq_temp") or 298.15))
-            self.freq_press_spin.setValue(float(cfg.get("freq_pressure") or 1.0))
-            self.freq_scale_spin.setValue(float(cfg.get("freq_scale") or 1.0))
-            self.freq_cutoff_spin.setValue(float(cfg.get("freq_cutoff") or 0.0))
-            self.freq_qrrho_combo.setCurrentIndex(max(0, self.freq_qrrho_combo.findData(cfg.get("freq_qrrho") or "")))
-            self.mass2016_check.setChecked(bool(cfg.get("mass2016", False)))
-
-            has_task_adv = bool(
-                cfg.get("title")
-                or cfg.get("coord_mode") == "int"
-                or cfg.get("symmetry")
-                or (opt_mode not in ("", "none"))
-                or bool(active_ovr)
-                or int(cfg.get("recalc_hess") or 0) > 0
-                or float(cfg.get("geom_maxstep") or 0.0) > 0
-                or abs(float(cfg.get("geom_trust") or 0.0)) > 1e-9
-                or cfg.get("geom_step") or cfg.get("geom_update")
-                or cfg.get("geom_coordsys") or cfg.get("geom_inhess")
-                or cfg.get("geom_numhess") or cfg.get("optimize_hydrogens") or cfg.get("freeze_hydrogens")
-                or cfg.get("hybrid_hess_atoms") or cfg.get("ts_mode")
-                or float(cfg.get("freq_cutoff") or 0.0) > 0
-                or cfg.get("freq_qrrho") or cfg.get("mass2016")
-                or int(cfg.get("tddft_iroot") or 0) > 0 or int(cfg.get("tddft_maxdim") or 0) > 0
-                or cfg.get("tddft_triplets") or cfg.get("tddft_donto")
-                or int(cfg.get("irc_maxiter") or 0) > 0 or cfg.get("irc_direction") or cfg.get("irc_inithess")
-                or int(cfg.get("neb_nimages") or 0) > 0 or cfg.get("neb_preopt_ends")
-            )
-            has_method_adv = bool(
-                cfg.get("ref_type") or cfg.get("relativistic") or cfg.get("finite_nucleus")
-                or cfg.get("pno_level") or cfg.get("ri_approx") or cfg.get("autoaux")
-                or (cfg.get("scf") not in (None, "", "none"))
-                or cfg.get("grid") or int(cfg.get("scf_maxiter") or 0) > 0
-                or cfg.get("scf_strategy") or cfg.get("scf_guess")
-                or cfg.get("broken_sym") or cfg.get("stability_check")
-            )
-            has_solv_adv = bool(
-                float(cfg.get("cpcm_epsilon") or 0.0) > 0
-                or float(cfg.get("cpcm_refrac") or 0.0) > 0
-                or cfg.get("cpcm_draco")
-            )
-            has_res_adv = bool(
-                cfg.get("print_basis") or cfg.get("print_mos")
-                or cfg.get("keep_dens") or cfg.get("output_aim")
-                or cfg.get("pop_hirshfeld") or cfg.get("pop_chelpg") or cfg.get("pop_mayer") or cfg.get("pop_npa")
-                or str(cfg.get("extra_blocks") or "").strip()
-            )
-            self.chk_adv_task.setChecked(has_task_adv)
-            self._task_adv_panel.setVisible(has_task_adv)
-            self.chk_adv_method.setChecked(has_method_adv)
-            self._method_adv_panel.setVisible(has_method_adv)
-            self.chk_adv_solv.setChecked(has_solv_adv)
-            self._solv_adv_box.setVisible(has_solv_adv)
-            self.chk_adv_res.setChecked(has_res_adv)
-            self._res_adv_box.setVisible(has_res_adv)
-
-            self.tddft_iroot_spin.setValue(int(cfg.get("tddft_iroot") or 0))
-            self.tddft_maxdim_spin.setValue(int(cfg.get("tddft_maxdim") or 0))
-            self.tddft_triplets_check.setChecked(bool(cfg.get("tddft_triplets", False)))
-            self.tddft_donto_check.setChecked(bool(cfg.get("tddft_donto", False)))
-
-            self.irc_maxiter_spin.setValue(int(cfg.get("irc_maxiter") or 0))
-            self.irc_dir_combo.setCurrentIndex(max(0, self.irc_dir_combo.findData(cfg.get("irc_direction") or "")))
-            self.irc_hess_combo.setCurrentIndex(max(0, self.irc_hess_combo.findData(cfg.get("irc_inithess") or "")))
-
-            self.neb_end_edit.setText(str(cfg.get("neb_end_xyz") or ""))
-            self.neb_nimages_spin.setValue(int(cfg.get("neb_nimages") or 0))
-            self.neb_preopt_check.setChecked(bool(cfg.get("neb_preopt_ends", False)))
-
-            self.ref_type_combo.setCurrentIndex(max(0, self.ref_type_combo.findData(cfg.get("ref_type") or "")))
-            self.rel_combo.setCurrentIndex(max(0, self.rel_combo.findData(cfg.get("relativistic") or "")))
-            self.finite_nuc_check.setChecked(bool(cfg.get("finite_nucleus", False)))
-            self.pno_combo.setCurrentIndex(max(0, self.pno_combo.findData(cfg.get("pno_level") or "")))
-            self.ri_combo.setCurrentIndex(max(0, self.ri_combo.findData(cfg.get("ri_approx") or "")))
-            self.autoaux_check.setChecked(bool(cfg.get("autoaux", False)))
-
-            self.cpcm_eps_spin.setValue(float(cfg.get("cpcm_epsilon") or 0.0))
-            self.cpcm_refrac_spin.setValue(float(cfg.get("cpcm_refrac") or 0.0))
-            self.cpcm_draco_check.setChecked(bool(cfg.get("cpcm_draco", False)))
-
-            self.scf_maxiter_spin.setValue(int(cfg.get("scf_maxiter") or 0))
-            self.scf_strategy_combo.setCurrentIndex(max(0, self.scf_strategy_combo.findData(cfg.get("scf_strategy") or "")))
-            sg_val = cfg.get("scf_guess") or ""
-            self.scf_guess_combo.setCurrentIndex(max(0, self.scf_guess_combo.findData(sg_val)))
-            self.moinp_edit.setText(str(cfg.get("moinp_file") or ""))
-            self._moinp_row.setVisible(sg_val == "MORead")
-            self.broken_sym_edit.setText(str(cfg.get("broken_sym") or ""))
-            self.stability_check.setChecked(bool(cfg.get("stability_check", False)))
-
-            self.print_level_combo.setCurrentIndex(max(0, self.print_level_combo.findData(cfg.get("print_level") or "")))
-            self.chk_print_basis.setChecked(bool(cfg.get("print_basis", False)))
-            self.chk_print_mos.setChecked(bool(cfg.get("print_mos", False)))
-            self.chk_keep_dens.setChecked(bool(cfg.get("keep_dens", False)))
-            self.chk_output_aim.setChecked(bool(cfg.get("output_aim", False)))
-            self.chk_pop_hirshfeld.setChecked(bool(cfg.get("pop_hirshfeld", False)))
-            self.chk_pop_chelpg.setChecked(bool(cfg.get("pop_chelpg", False)))
-            self.chk_pop_mayer.setChecked(bool(cfg.get("pop_mayer", False)))
-            self.chk_pop_npa.setChecked(bool(cfg.get("pop_npa", False)))
-            self._constraints = list(cfg.get("constraints") or [])
-            self.constraints_label.setText(
-                tr("已设 {n} 条约束").format(n=len(self._constraints))
-                if self._constraints else tr("未设置")
-            )
-            self._scan = copy.deepcopy(cfg.get("scan"))
-            if self._scan:
-                kind = {"D": tr("二面角"), "A": tr("键角"), "B": tr("键长")}.get(
-                    self._scan.get("kind", "D"), "D"
-                )
-                atoms = " ".join(str(a + 1) for a in self._scan.get("atoms", []))
-                self.scan_label.setText(
-                    tr("{kind} 原子 {atoms} · {s}→{e} × {n} 步").format(
-                        kind=kind, atoms=atoms,
-                        s=self._scan.get("start"), e=self._scan.get("end"),
-                        n=self._scan.get("steps"),
-                    )
-                )
-            else:
-                self.scan_label.setText(tr("未定义"))
-
-            self.nroots_spin.setValue(int(cfg.get("nroots") or 10))
-            self.tda_check.setChecked(bool(cfg.get("tda", False)))
-
-            self.charge_spin.setValue(int(cfg.get("charge") or 0))
-            self.mult_spin.setValue(max(1, int(cfg.get("mult") or 1)))
-            self._select_method_by_name(str(cfg.get("method") or "B3LYP"))
-            di = self.dispersion_combo.findData(cfg.get("dispersion") or "")
-            self.dispersion_combo.setCurrentIndex(max(0, di))
-
-            basis = cfg.get("basis") or DEFAULT_BASIS
-            if basis:
-                self._select_basis_by_name(basis)
-            self._refresh_version_constraints(allow_fallback=False)
-            self.def2j_check.setChecked(bool(cfg.get("def2j", False)))
-            self._aux_basis = str(cfg.get("aux_basis") or "")
-            self.aux_label.setText(self._aux_basis or tr("未指定"))
-            self._custom_basis = copy.deepcopy(cfg.get("custom_basis") or [])
-            self.custom_label.setText(
-                tr("已设 {n} 条").format(n=len(self._custom_basis))
-                if self._custom_basis else tr("未设置")
-            )
-
-            sm = str(cfg.get("solvent_model") or "")
-            self._seg_solv_model.set_current(sm, emit=False)
-            smi = self.solvent_model_combo.findData(sm)
-            self.solvent_model_combo.setCurrentIndex(max(0, smi))
-            if cfg.get("solvent"):
-                sv_txt = str(cfg["solvent"]).strip()
-                si = self.solvent_combo.findText(sv_txt)
-                if si >= 0:
-                    self.solvent_combo.setCurrentIndex(si)
-                else:
-                    self.solvent_combo.setEditText(sv_txt)
-            self._sync_quick_solvent_chips()
-            self._refresh_solvent_card_meta()
-
-            scfi = self.scf_combo.findData(cfg.get("scf") or "none")
-            self.scf_combo.setCurrentIndex(max(0, scfi))
-            sc = cfg.get("scf_custom") or {}
-            if "etol" in sc:
-                self.scf_etol.setValue(float(sc["etol"]))
-            if "rtol" in sc:
-                self.scf_rtol.setValue(float(sc["rtol"]))
-            if "diis" in sc:
-                self.scf_diis.setValue(float(sc["diis"]))
-            if "maxiter" in sc:
-                self.scf_maxdisk.setValue(int(sc["maxiter"]))
-            if "extra" in sc:
-                self.scf_extra.setValue(float(sc["extra"]))
-            gi = self.grid_combo.findData(cfg.get("grid") or "")
-            self.grid_combo.setCurrentIndex(max(0, gi))
-
-            cm = "int" if cfg.get("coord_mode") == "int" else "xyz"
-            self._seg_coord.set_current(cm, emit=False)
-            self.rb_int.setChecked(cm == "int")
-            self.rb_none.setChecked(cm != "int")
-            symi = self.symmetry_combo.findData(cfg.get("symmetry") or "")
-            self.symmetry_combo.setCurrentIndex(max(0, symi))
-
-            self.nprocs_spin.setValue(max(1, int(cfg.get("nprocs") or self._default_nprocs)))
-            if cfg.get("maxcore"):
-                self.maxcore_spin.setValue(int(cfg["maxcore"]))
-            self.extra_kw_edit.setText(str(cfg.get("extra_keywords") or ""))
-            self.extra_blocks_edit.setPlainText(str(cfg.get("extra_blocks") or ""))
-
-            # 同步可见性状态
-            self._refresh_task_method_templates(cfg.get("task") or "optfreq")
-            self._on_method_changed()
-            self._on_task_changed()
-            self._on_scf_changed()
-            self._on_opt_changed()
-        finally:
-            self._syncing_controls = False
-        self._update_chain_controls()
-        self._update_mol_badge()
-        self._update_mem_hint()
-        self._validate_basis_covers()
-
-    def _on_job_selected(self, idx: int) -> None:
-        if self._syncing_controls or idx < 0 or idx >= len(self._jobs):
-            return
-        if idx == self._active_job_idx:
-            return
-        self._sync_active_job()
-        self._active_job_idx = idx
-        self._load_job_into_controls(self._jobs[idx])
-        self._refresh_summary()
-
-    def _add_chained_job(self) -> None:
-        self._sync_active_job()
-        prev = copy.deepcopy(self._jobs[-1])
-        next_task = "sp" if prev.get("task") in _OPT_TASKS or prev.get("task") in ("freq", "numfreq") else "freq"
-        prev["task"] = next_task
-        prev["task_keyword"] = TASK_KEYWORDS.get(next_task, "")
-        prev["title"] = f"Step {len(self._jobs) + 1}: {prev['task_keyword'] or 'SP'}"
-        prev["inherit_geometry"] = True
-        prev["recalc_hess"] = 0
-        prev["opt"] = "none"
-        prev["constraints"] = []
-        prev["scan"] = None
-        self._jobs.append(prev)
-        self._active_job_idx = len(self._jobs) - 1
-        self._rebuild_job_selector()
-        self._load_job_into_controls(prev)
-        self._force_refresh()
-
-    def _remove_current_job(self) -> None:
-        if len(self._jobs) <= 1:
-            return
-        self._jobs.pop(self._active_job_idx)
-        self._active_job_idx = max(0, min(self._active_job_idx, len(self._jobs) - 1))
-        self._jobs[0]["inherit_geometry"] = False
-        self._rebuild_job_selector()
-        self._load_job_into_controls(self._jobs[self._active_job_idx])
-        self._force_refresh()
-
-    def _on_chain_preset_changed(self, _idx: int) -> None:
-        preset_jobs = self.chain_preset_combo.currentData()
-        if not preset_jobs:
-            return
-        base = self._sync_active_job()
-        new_jobs: list[dict] = []
-        for i, spec in enumerate(preset_jobs):
-            cfg = copy.deepcopy(base)
-            cfg["task"] = spec.get("task", "sp")
-            cfg["task_keyword"] = TASK_KEYWORDS.get(cfg["task"], "")
-            cfg["method"] = spec.get("method", cfg.get("method", "B3LYP"))
-            cfg["basis"] = "" if method_is_composite(cfg["method"]) else (spec.get("basis") or DEFAULT_BASIS)
-            cfg["dispersion"] = spec.get("dispersion", "")
-            cfg["title"] = spec.get("title", f"Step {i + 1}")
-            cfg["nroots"] = int(spec.get("nroots", cfg.get("nroots", 10)))
-            cfg["recalc_hess"] = int(spec.get("recalc_hess", 0))
-            cfg["inherit_geometry"] = bool(spec.get("inherit_geometry", i > 0)) if i > 0 else False
-            if i > 0:
-                cfg["constraints"] = []
-                cfg["scan"] = None
-            new_jobs.append(cfg)
-        self._jobs = new_jobs
-        self._active_job_idx = 0
-        self.chain_preset_combo.blockSignals(True)
-        self.chain_preset_combo.setCurrentIndex(0)
-        self.chain_preset_combo.blockSignals(False)
-        self._rebuild_job_selector()
-        self._load_job_into_controls(self._jobs[0])
-        self._force_refresh()
 
     def _update_geom_preview(self, settings: dict) -> None:
         mode = "int" if settings.get("coord_mode") == "int" else "xyz"
@@ -4017,175 +3351,6 @@ class JobSubmitDialog(QDialog):
         if self.btn_run is not None:
             self.btn_run.setEnabled(enabled)
 
-    def _validate_charge_mult(self) -> bool:
-        ok = parity_ok(
-            self.structure["symbols"],
-            self.charge_spin.value(),
-            self.mult_spin.value(),
-        )
-        if ok:
-            self.charge_spin.setStyleSheet("")
-            self.mult_spin.setStyleSheet("")
-            self.err_label.setText("")
-        else:
-            ne = n_electrons(self.structure["symbols"], self.charge_spin.value())
-            self.charge_spin.setStyleSheet(_BAD_SPIN_QSS)
-            self.mult_spin.setStyleSheet(_BAD_SPIN_QSS)
-            self.err_label.setText(
-                f"电荷与多重度奇偶不一致：当前电子数 = {ne}，"
-                f"多重度应为 {'奇' if ne % 2 == 0 else '偶'}数"
-            )
-        self._set_submit_enabled(ok)
-        return ok
-
-    def _validate_basis_covers(self) -> bool:
-        if self._basis_hidden or self._custom_basis:
-            self.basis_combo.setStyleSheet("")
-            return self._validate_charge_mult()
-        basis = self.basis_combo.currentData()
-        if not basis:
-            return True
-        ok, missing = basis_covers(basis, self.structure["symbols"])
-        if not ok:
-            self.basis_combo.setStyleSheet(_BAD_COMBO_QSS)
-            self.err_label.setText(
-                f"基组 {basis} 未覆盖元素 {', '.join(missing)}，请更换基组或配置混合/自定义基组"
-            )
-            self._set_submit_enabled(False)
-        else:
-            self.basis_combo.setStyleSheet("")
-            self._validate_charge_mult()
-        return ok
-
-    # ------------------------------------------------------------ 收集设置
-
-    def collect_settings(self) -> dict:
-        task_key = self.task_combo.currentData()
-        adv_task = self.chk_adv_task.isChecked()
-        adv_method = self.chk_adv_method.isChecked()
-        adv_solv = self.chk_adv_solv.isChecked()
-        adv_res = self.chk_adv_res.isChecked()
-        is_opt = task_key in _OPT_TASKS
-        is_freq = task_key in _FREQ_TASKS
-        is_ts = task_key in _TS_TASKS
-        is_td = task_key in _TD_TASKS
-        is_neb = task_key in _NEB_TASKS
-        opt_adv = is_opt and adv_task
-        freq_adv = is_freq and adv_task
-        td_adv = is_td and adv_task
-        irc_adv = (task_key == "irc") and adv_task
-        neb_adv = is_neb and adv_task
-        has_solv = bool(self.solvent_model_combo.currentData())
-        return {
-            "task": task_key,
-            "task_keyword": TASK_KEYWORDS.get(task_key, ""),
-            "nroots": self.nroots_spin.value(),
-            "tda": self.tda_check.isChecked(),
-            "tddft_iroot": self.tddft_iroot_spin.value() if td_adv else 0,
-            "tddft_maxdim": self.tddft_maxdim_spin.value() if td_adv else 0,
-            "tddft_triplets": self.tddft_triplets_check.isChecked() if td_adv else False,
-            "tddft_donto": self.tddft_donto_check.isChecked() if td_adv else False,
-            "scan": self._scan if task_key in ("scan", "scants") else None,
-            "nprocs": int(self.nprocs_spin.value()),
-            "maxcore": self.maxcore_spin.value(),
-            "charge": self.charge_spin.value(),
-            "mult": self.mult_spin.value(),
-            "method": str(self.method_combo.currentData() or self.method_combo.currentText()),
-            "dispersion": self.dispersion_combo.currentData(),
-            "ref_type": self.ref_type_combo.currentData() if adv_method else "",
-            "relativistic": self.rel_combo.currentData() if adv_method else "",
-            "finite_nucleus": self.finite_nuc_check.isChecked() if adv_method else False,
-            "pno_level": self.pno_combo.currentData() if adv_method else "",
-            "basis": "" if self._basis_hidden else self.basis_combo.currentData(),
-            "ri_approx": self.ri_combo.currentData() if adv_method else "",
-            "autoaux": self.autoaux_check.isChecked() if adv_method else False,
-            "aux_basis": self._aux_basis,
-            "custom_basis": self._custom_basis,
-            "title": self.title_edit.text(),
-            "coord_mode": "int" if self.rb_int.isChecked() else "xyz",
-            "symmetry": self.symmetry_combo.currentData(),
-            "scf": self.scf_combo.currentData(),
-            "scf_maxiter": self.scf_maxiter_spin.value() if adv_method else 0,
-            "scf_strategy": self.scf_strategy_combo.currentData() if adv_method else "",
-            "scf_guess": self.scf_guess_combo.currentData() if adv_method else "",
-            "moinp_file": self.moinp_edit.text().strip() if adv_method else "",
-            "broken_sym": self.broken_sym_edit.text().strip() if adv_method else "",
-            "stability_check": self.stability_check.isChecked() if adv_method else False,
-            "scf_custom": {
-                "etol": self.scf_etol.value(),
-                "rtol": self.scf_rtol.value(),
-                "diis": self.scf_diis.value(),
-                "maxiter": self.scf_maxdisk.value(),
-                "extra": self.scf_extra.value(),
-            },
-            "opt": (self.opt_combo.currentData() or "none") if opt_adv else "none",
-            "opt_custom": {
-                "energy": self.opt_energy.value(),
-                "maxgrad": self.opt_maxgrad.value(),
-                "rmsgrad": self.opt_rmsgrad.value(),
-                "maxstep": self.opt_maxstep.value(),
-                "rmsstep": self.opt_rmsstep.value(),
-            },
-            "opt_custom_overrides": self._current_opt_overrides() if opt_adv else [],
-            "geom_maxiter": (
-                0 if int(self.geom_maxiter_spin.value()) == self._default_geom_maxiter
-                else int(self.geom_maxiter_spin.value())
-            ) if is_opt else 0,
-            "_n_atoms": self.n_atoms,
-            "geom_maxstep": self.geom_maxstep_spin.value() if opt_adv else 0.0,
-            "geom_trust": self.geom_trust_spin.value() if opt_adv else 0.0,
-            "geom_step": self.geom_step_combo.currentData() if opt_adv else "",
-            "geom_update": self.geom_update_combo.currentData() if opt_adv else "",
-            "geom_coordsys": self.geom_coordsys_combo.currentData() if opt_adv else "",
-            "geom_inhess": self.geom_inhess_combo.currentData() if opt_adv else "",
-            "geom_inhess_name": self.geom_inhess_name_edit.text().strip() if opt_adv else "",
-            "geom_numhess": self.geom_numhess_check.isChecked() if opt_adv else False,
-            "optimize_hydrogens": self.opt_h_check.isChecked() if opt_adv else False,
-            "freeze_hydrogens": self.freeze_h_check.isChecked() if opt_adv else False,
-            "hybrid_hess_atoms": self.hybrid_hess_edit.text().strip() if (opt_adv and is_ts) else "",
-            "ts_mode": self.ts_mode_edit.text().strip() if (opt_adv and is_ts) else "",
-            "recalc_hess": self.recalc_hess_spin.value() if opt_adv else 0,
-            "freq_temp": self.freq_temp_spin.value() if is_freq else 298.15,
-            "freq_pressure": self.freq_press_spin.value() if is_freq else 1.0,
-            "freq_scale": self.freq_scale_spin.value() if is_freq else 1.0,
-            "freq_cutoff": self.freq_cutoff_spin.value() if freq_adv else 0.0,
-            "freq_qrrho": self.freq_qrrho_combo.currentData() if freq_adv else "",
-            "mass2016": self.mass2016_check.isChecked() if freq_adv else False,
-            "irc_maxiter": self.irc_maxiter_spin.value() if irc_adv else 0,
-            "irc_direction": self.irc_dir_combo.currentData() if irc_adv else "",
-            "irc_inithess": self.irc_hess_combo.currentData() if irc_adv else "",
-            "neb_end_xyz": self.neb_end_edit.text().strip() if is_neb else "",
-            "neb_nimages": self.neb_nimages_spin.value() if neb_adv else 0,
-            "neb_preopt_ends": self.neb_preopt_check.isChecked() if neb_adv else False,
-            "def2j": self.def2j_check.isChecked(),
-            "grid": self.grid_combo.currentData() if adv_method else "",
-            "solvent_model": self.solvent_model_combo.currentData(),
-            "solvent": (
-                self.solvent_combo.currentText().strip()
-                if has_solv
-                else ""
-            ),
-            "cpcm_epsilon": self.cpcm_eps_spin.value() if (has_solv and adv_solv) else 0.0,
-            "cpcm_refrac": self.cpcm_refrac_spin.value() if (has_solv and adv_solv) else 0.0,
-            "cpcm_draco": self.cpcm_draco_check.isChecked() if (has_solv and adv_solv) else False,
-            "constraints": list(self._constraints) if is_opt else [],
-            "print_level": str(self.print_level_combo.currentData() or ""),
-            "print_basis": self.chk_print_basis.isChecked() if adv_res else False,
-            "print_mos": self.chk_print_mos.isChecked() if adv_res else False,
-            "keep_dens": self.chk_keep_dens.isChecked() if adv_res else False,
-            "output_aim": self.chk_output_aim.isChecked() if adv_res else False,
-            "pop_hirshfeld": self.chk_pop_hirshfeld.isChecked() if adv_res else False,
-            "pop_chelpg": self.chk_pop_chelpg.isChecked() if adv_res else False,
-            "pop_mayer": self.chk_pop_mayer.isChecked() if adv_res else False,
-            "pop_npa": self.chk_pop_npa.isChecked() if adv_res else False,
-            "extra_keywords": self.extra_kw_edit.text(),
-            "extra_blocks": self.extra_blocks_edit.toPlainText(),
-            "inherit_geometry": (
-                bool(self.inherit_geom_check.isChecked())
-                if self._active_job_idx > 0
-                else False
-            ),
-        }
 
     # ------------------------------------------------------------ 子对话框与原子群导入
 
@@ -4280,96 +3445,6 @@ class JobSubmitDialog(QDialog):
             )
             self._refresh_summary()
 
-    # ------------------------------------------------------------ 写出 .inp
-
-    def _final_text(self) -> str:
-        self._sync_active_job()
-        if self._active_raw_template is not None and self._summary_user_edited:
-            return render_raw_template(
-                self.summary_edit.toPlainText(), self._jobs[0], self.structure
-            )
-        if len(self._jobs) <= 1:
-            summary = self.summary_edit.toPlainText().rstrip("\n")
-            if "# <<< TEMPLATE_GEOMETRY >>>" in summary:
-                return render_raw_template(summary, self._jobs[0], self.structure)
-            geom = build_geometry(self._jobs[0], self.structure)
-            pre_s, post_s = split_post_geometry_blocks(summary)
-            assembled = pre_s + "\n\n" + "\n".join(geom)
-            if post_s:
-                assembled += "\n\n" + post_s
-            return assembled + "\n"
-        if not self._summary_user_edited:
-            return build_multi_job_input(self._jobs, self.structure)
-        text = self.summary_edit.toPlainText()
-        replaced = False
-
-        def _repl(match: re.Match[str]) -> str:
-            nonlocal replaced
-            j_idx = int(match.group(1)) - 1
-            cfg = self._jobs[j_idx] if 0 <= j_idx < len(self._jobs) else self._jobs[0]
-            replaced = True
-            return "\n".join(build_geometry(cfg, self.structure))
-
-        expanded = _GEOM_PLACEHOLDER_RE.sub(_repl, text).rstrip("\n")
-        if not replaced and "* xyz" not in expanded.lower() and "* int" not in expanded.lower():
-            geom0 = "\n".join(build_geometry(self._jobs[0], self.structure))
-            pos = expanded.find("$new_job")
-            if pos >= 0:
-                expanded = expanded[:pos].rstrip("\n") + "\n\n" + geom0 + "\n\n" + expanded[pos:]
-            else:
-                expanded = expanded + "\n\n" + geom0
-        return expanded + "\n"
-
-    def _validate_all_jobs(self) -> bool:
-        self._sync_active_job()
-        for idx, cfg in enumerate(self._jobs):
-            q = int(cfg.get("charge") or 0)
-            m = int(cfg.get("mult") or 1)
-            if not parity_ok(self.structure["symbols"], q, m):
-                if idx != self._active_job_idx:
-                    self._active_job_idx = idx
-                    self._rebuild_job_selector()
-                    self._load_job_into_controls(cfg)
-                self._validate_charge_mult()
-                return False
-            basis = cfg.get("basis") or ""
-            if basis and not method_is_composite(str(cfg.get("method") or "")) and not cfg.get("custom_basis"):
-                ok, _missing = basis_covers(basis, self.structure["symbols"])
-                if not ok:
-                    if idx != self._active_job_idx:
-                        self._active_job_idx = idx
-                        self._rebuild_job_selector()
-                        self._load_job_into_controls(cfg)
-                    self._validate_basis_covers()
-                    return False
-        return True
-
-    def export_memory_state(self) -> dict:
-        """导出当前输入构建器完整配置快照，供同一文件下次打开时原样恢复。"""
-        self._sync_active_job()
-        return {
-            "n_atoms": self.n_atoms,
-            "orca_version": self.current_orca_version(),
-            "jobs": copy.deepcopy(self._jobs),
-            "active_job_idx": self._active_job_idx,
-            "summary_user_edited": bool(self._summary_user_edited),
-            "raw_summary": (
-                strip_geometry_from_inp(self.summary_edit.toPlainText())
-                if self._summary_user_edited else ""
-            ),
-        }
-
-    def _persist_job_memory(self, *, extra_paths: list[str] | None = None) -> dict:
-        state = self.export_memory_state()
-        targets: list[str] = []
-        if self._memory_source_path:
-            targets.append(self._memory_source_path)
-        for p in (extra_paths or ()):
-            if p:
-                targets.append(p)
-        for p in targets:
-            save_file_job_memory(p, state, store_path=self._memory_store_path)
-        return state
 
     def showEvent(self, event) -> None:
         self._close_finalized = False
@@ -4394,6 +3469,8 @@ class JobSubmitDialog(QDialog):
         super().closeEvent(event)
 
     def _on_generate(self, *, run: bool = False) -> None:
+        if run and not self._target_available(warn=True):
+            return
         if not self._validate_all_jobs():
             return
         text = self._final_text()
@@ -4406,7 +3483,7 @@ class JobSubmitDialog(QDialog):
         if not path.lower().endswith(".inp"):
             path += ".inp"
         target = Path(path)
-        if run and (target.with_suffix(".out").exists() or target.with_suffix(".gbw").exists()):
+        if run and not self.uses_ssh and (target.with_suffix(".out").exists() or target.with_suffix(".gbw").exists()):
             QMessageBox.warning(
                 self, tr("作业文件已存在"), tr("请选择另一个文件名，以保留已有计算结果。")
             )
@@ -4419,6 +3496,9 @@ class JobSubmitDialog(QDialog):
         self.saved_path = path
         self._memory_cleared_by_reset = False
         self._persist_job_memory(extra_paths=[path])
+        if run and self.uses_ssh:
+            self._submit_remote([(target, text)])
+            return
         if run:
             try:
                 self._run_requested(path)
@@ -4428,10 +3508,10 @@ class JobSubmitDialog(QDialog):
         self.accept()
 
 
-def build_dialog(parent, structure: dict, *, run_requested=None, pick_atoms=None,
+def build_dialog(parent, structure: dict, *, run_requested=None, pick_atoms=None, cluster_monitor=None,
                  initial_tab: str | None = None, memory_path: Path | None = None) -> QDialog:
     """对 UI 壳暴露的唯一入口：构建作业提交对话框（未 exec，由调用方决定）。"""
     return JobSubmitDialog(
         structure, parent=parent, run_requested=run_requested, pick_atoms=pick_atoms,
-        initial_tab=initial_tab, memory_path=memory_path,
+        initial_tab=initial_tab, memory_path=memory_path, cluster_monitor=cluster_monitor,
     )

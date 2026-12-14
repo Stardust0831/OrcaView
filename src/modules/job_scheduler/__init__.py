@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
     QMessageBox, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
-    QVBoxLayout,
+    QVBoxLayout, QTabWidget, QWidget,
 )
 
 from core import settings, ui_tokens as T
@@ -43,7 +43,7 @@ def _write_inp(path: Path, text: str) -> object:
 class JobSchedulerDialog(QDialog):
     """动态智能调度管理窗口（与输入生成器第 5 标签页「任务队列」共享同一后台队列）。"""
 
-    def __init__(self, parent=None, *, shared: bool = True):
+    def __init__(self, parent=None, *, shared: bool = True, ssh_panel=None):
         super().__init__(parent)
         self.setWindowTitle(tr("任务队列与动态调度"))
         self.resize(840, 480)
@@ -55,6 +55,13 @@ class JobSchedulerDialog(QDialog):
         )
 
         lay = QVBoxLayout(self)
+        if ssh_panel is not None:
+            tabs = QTabWidget()
+            lay.addWidget(tabs)
+            local = QWidget()
+            tabs.addTab(local, tr("本机"))
+            tabs.addTab(ssh_panel, tr("超算集群 · SSH"))
+            lay = QVBoxLayout(local)
 
         # 全局资源上限行
         r1 = QHBoxLayout()
@@ -252,8 +259,8 @@ class JobSchedulerDialog(QDialog):
         super().closeEvent(e)
 
 
-def open_dialog(parent=None) -> JobSchedulerDialog:
-    dlg = JobSchedulerDialog(parent=parent)
+def open_dialog(parent=None, *, ssh_panel=None) -> JobSchedulerDialog:
+    dlg = JobSchedulerDialog(parent=parent, ssh_panel=ssh_panel)
     dlg.show()
     return dlg
 

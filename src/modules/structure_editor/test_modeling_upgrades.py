@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""modules.structure_editor.test_modeling_upgrades —— 分子建模 10 项系统升级全链路回归测试。"""
+"""modules.structure_editor.test_modeling_upgrades —— 分子编辑 10 项系统升级全链路回归测试。"""
 from __future__ import annotations
 
 import os
@@ -404,6 +404,40 @@ class ModelingUITests(unittest.TestCase):
         vc._on_key(SimpleNamespace(key=vkeys.ENTER, text="", modifiers=()))
         self.assertEqual(vc.measure_mode, "angle")
         self.assertEqual(vc.measure_picks, [0, 1, 5])
+
+    def test_delete_attached_terminal_h_only_and_undo(self):
+        for mode in ("连续删除", "选区"):
+            with self.subTest(mode=mode):
+                struct = _ethane()
+                struct.add_bond(2, 1)       # 桥氢
+                struct.remove_bond(0, 3)    # 显式断键，虽在成键距离内也应保留
+                struct.add_atom("H", 8., 0., 0.)
+                struct.add_atom("H", 8.74, 0., 0.)
+                struct.add_bond(8, 9)
+                vc = _make_stub_vc(struct)
+                vc._selected = [0]
+                vc._hidden = {4, 6, 9}
+                if mode == "连续删除":
+                    vc._builder_delete_clicked()
+                else:
+                    vc._mutate("删除原子", vc._delete_selected)
+                self.assertEqual(vc.struct.n_atoms, 8)
+                self.assertEqual(vc._hidden, {4, 7})
+                self.assertEqual(vc.struct.neighbors(0), [1, 3, 4, 5])
+                self.assertEqual(vc.struct.neighbors(2), [])
+                self.assertEqual(vc.struct.neighbors(6), [7])
+                vc._undo()
+                self.assertEqual(vc.struct.to_xyz(), struct.to_xyz())
+                vc._redo()
+                self.assertEqual(vc.struct.n_atoms, 8)
+
+    def test_delete_hydrogen_does_not_delete_parent_or_other_hydrogens(self):
+        vc = _make_stub_vc(_ethane())
+        vc._selected = [3]
+        vc._builder_delete_clicked()
+        self.assertEqual(vc.struct.n_atoms, 7)
+        self.assertEqual(len(vc.struct.neighbors(0)), 3)
+        self.assertEqual(len(vc.struct.neighbors(1)), 4)
 
     def test_delete_mode_removes_open_valence_guide(self):
         s = Structure([Atom("C", 0.0, 0.0, 0.0)])

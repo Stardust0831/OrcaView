@@ -194,6 +194,13 @@ JOB_MARKER_RE = re.compile(r"\${4,}\s*JOB NUMBER\s+(\d+)\s*\${2,}")
 _ENERGY_RE = re.compile(rf"FINAL SINGLE POINT ENERGY\s+({_NUM})")
 
 
+def job_bounds(marks):
+    """ORCA may print either the first banner or only subsequent job banners."""
+    if marks and marks[0][1] == 1:
+        marks = marks[1:]
+    return [(0, 1), *marks] if marks else []
+
+
 def split_jobs(text: str) -> list[dict]:
     """按 ORCA「JOB NUMBER n」分隔线把多作业输出切段，给出各作业的偏移、任务关键词与末能量。
 
@@ -202,7 +209,7 @@ def split_jobs(text: str) -> list[dict]:
     marks = [(m.start(), int(m.group(1))) for m in JOB_MARKER_RE.finditer(text)]
     if not marks:
         return []
-    bounds = [(0, 1)] + marks
+    bounds = job_bounds(marks)
     jobs: list[dict] = []
     for k, (start, num) in enumerate(bounds):
         end = bounds[k + 1][0] if k + 1 < len(bounds) else len(text)
@@ -254,9 +261,10 @@ def parse_soc_absorption(text: str) -> list[dict]:
 
 def parse_phosphorescence(text: str) -> dict | None:
     """ESD(PHOSP) 磷光：辐射速率常数（各 Ms 分量与平均）与光谱峰表（若有）。"""
-    i = text.find("PHOSPHORESCENCE")
-    if i < 0:
+    marker = re.search(r"PHOSPHORESCENCE|phosphorescence rate constant", text)
+    if not marker:
         return None
+    i = marker.start()
     seg = text[i:i + 200_000]
     rates = [_f(m.group(1)) for m in re.finditer(
         rf"phosphorescence rate constant(?: is)?\s*:?\s*({_NUM})\s*s-?1", seg, re.I)]

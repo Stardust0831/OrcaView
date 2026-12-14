@@ -13,6 +13,8 @@
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 
 from vispy.gloo import IndexBuffer, Texture2D, VertexBuffer
@@ -302,6 +304,14 @@ def _material_matcap_params(material: str) -> dict:
     return {}
 
 
+@lru_cache(maxsize=4)
+def _static_matcap(material):
+    # Cache only the CPU data (at most 16 MiB). Each GL context owns its texture.
+    image = make_matcap_texture(size=512, **_material_matcap_params(material))
+    image.flags.writeable = False
+    return image
+
+
 def _matcap_texture(
     material,
     *,
@@ -311,6 +321,8 @@ def _matcap_texture(
     ambient_scale: float = 1.0,
     fill_scale: float = 1.0,
 ) -> Texture2D:
+    if size == 512 and key_dir is None and fill_dir is None and ambient_scale == fill_scale == 1.0:
+        return Texture2D(_static_matcap(str(material)), interpolation="linear")
     params = _material_matcap_params(str(material))
     tex = make_matcap_texture(
         size=size,
@@ -328,9 +340,18 @@ class MatcapFilter(Filter):
 
     def __init__(self, spec_scale: float = 1.0, *, depth_cue=0.0,
                  background=(1.0, 1.0, 1.0), material="standard",
-                 scene_center=(0.0, 0.0, 0.0), scene_radius: float = 4.0):
+                 scene_center=(0.0, 0.0, 0.0), scene_radius: float = 4.0, shader_normal=None,
+                 shader_disk=None):
         vfunc = Function(_VERTEX)
-        ffunc = Function(_FRAGMENT)
+        fragment = _FRAGMENT
+        if shader_disk is not None:
+            fragment = fragment.replace("if (!gl_FrontFacing)", """
+    if ($disk.z > 0.5) {
+        n = vec3($disk.xy, sqrt(max(0., 1. - dot($disk.xy, $disk.xy))));
+    } else if (!gl_FrontFacing)""")
+        ffunc = Function(fragment)
+        if shader_disk is not None:
+            ffunc["disk"] = shader_disk
         self._nview_varying = Varying('v_matcap_nview', 'vec3')
         self._vz_varying = Varying('v_matcap_vz', 'float')
         vfunc['v_nview'] = self._nview_varying
@@ -354,7 +375,8 @@ class MatcapFilter(Filter):
         self._ambient_scale = 1.0
         self._fill_scale = 1.0
 
-        vfunc['normal'] = self._normals
+        self._shader_normal = shader_normal
+        vfunc['normal'] = self._normals if shader_normal is None else shader_normal
         vfunc['u_scene_center'] = self._scene_center
         ffunc['u_spec_scale'] = self._spec_scale
         ffunc['u_spec_gain'] = self._spec_gain
@@ -385,6 +407,8 @@ class MatcapFilter(Filter):
         self.fshader['u_depth_cue'] = self._depth_cue
         self.fshader['u_scene_radius'] = self._scene_radius
         self.fshader['u_background'] = self._background
+        if self._shader_normal is not None:
+            return
         if self._visual.mesh_data is not None:
             self._on_data()
         visual.events.data_updated.connect(self._on_data)
@@ -483,7 +507,8 @@ def apply_matcap(mesh, camera=None, spec_scale: float = 1.0, *,
         mesh.shading_filter = None
     f = MatcapFilter(spec_scale, depth_cue=depth_cue, background=background,
                      material=material, scene_center=scene_center,
-                     scene_radius=scene_radius)
+                     scene_radius=scene_radius, shader_normal=getattr(mesh, "shader_normal", None),
+                     shader_disk=getattr(mesh, "shader_disk", None))
     mesh.attach(f)
     mesh.shading_filter = f
     return f
@@ -1549,6 +1574,12 @@ void main() {
         float out_a = clamp(a + r_spec * (1.0 - a), 0.0, 1.0);
         vec3 premul_rgb = vec3(r_spec) + (1.0 - r_spec) * lit_c * a;
         gl_FragColor = vec4(clamp(premul_rgb, 0.0, out_a), out_a);
+        if ($u_accumulate > 0.5) {
+            // Summed optical thickness gives product transmittance. The
+            // color average is approximate, independent of phase order.
+            float tau = -log(max(1.0 - out_a, 0.0001));
+            gl_FragColor = vec4(gl_FragColor.rgb * (tau / max(0.0001, out_a)), tau);
+        }
     }
 }
 """
@@ -1623,7 +1654,7 @@ class _IndexedOrbitalDepthPassVisual(Visual):
 
     def _prepare_draw(self, view):
         ow = self._owner
-        return bool(ow._phase_active and ow._has_geometry and ow._opacity < 0.995)
+        return bool(ow._phase_active and ow._has_geometry and ow._opacity < 0.995 and not ow._oit_stage)
 
 
 _IndexedOrbitalDepthNode = create_visual_node(_IndexedOrbitalDepthPassVisual)
@@ -1654,7 +1685,20 @@ class _IndexedOrbitalPassVisual(Visual):
         vp["doc2scene"] = tr.get_transform("document", "scene")
 
     def _prepare_draw(self, view):
-        return bool(self._owner._phase_active and self._owner._has_geometry)
+        owner = self._owner
+        if owner._oit_stage == 1 or not (owner._phase_active and owner._has_geometry):
+            return False
+        self.shared_program.frag["u_accumulate"] = float(owner._oit_stage == 2)
+        return True
+
+    def _configure_gl_state(self):
+        if self._owner._oit_stage == 2:
+            from vispy import gloo
+            gloo.set_state("translucent", depth_test=True, depth_func="less", depth_mask=False,
+                           cull_face="back", blend_func=("one", "one"),
+                           color_mask=(True, True, True, True))
+        else:
+            super()._configure_gl_state()
 
 
 class _IndexedOrbitalCompoundVisual(CompoundVisual):
@@ -1673,6 +1717,7 @@ class _IndexedOrbitalCompoundVisual(CompoundVisual):
         self._vbo_ao = VertexBuffer(np.ones((1,), dtype=np.float32))
         self._ibo_faces = IndexBuffer(np.zeros((3,), dtype=np.uint32))
 
+        self._oit_stage = 0
         self._n_verts = 0
         self._has_geometry = False
         self._phase_active = False
@@ -1752,6 +1797,7 @@ class _IndexedOrbitalCompoundVisual(CompoundVisual):
         vp["u_scene_center"] = self._scene_center
         fp["u_base_color"] = self._base_color
         fp["u_opacity"] = self._opacity
+        fp["u_accumulate"] = 0.
         fp["u_transmode"] = self._effective_transmode()
         fp["u_ambient"] = self._ambient
         fp["u_diffuse"] = self._diffuse

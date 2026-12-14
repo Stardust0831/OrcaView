@@ -106,7 +106,7 @@ def draw_line_icon(name: str, size: int = T.ICON_SIZE, color: str = T.TEXT_2) ->
         "info", "check", "eye", "eye_off", "undo", "redo", "reset_view",
         "cursor", "box_select", "lasso", "trash", "save", "sparkle",
         "settings", "help", "dock_in", "pop_out", "globe", "sliders",
-        "cpu", "mouse", "folder", "wrench",
+        "cpu", "mouse", "folder", "wrench", "history",
     }
     if name not in known:
         return QIcon()
@@ -148,6 +148,11 @@ def draw_line_icon(name: str, size: int = T.ICON_SIZE, color: str = T.TEXT_2) ->
         path.lineTo(15.0, 12.0)
         path.lineTo(9.5, 17.5)
         p.drawPath(path)
+
+    elif name == "history":
+        p.drawEllipse(QPointF(12, 12), 9, 9)
+        p.drawLine(QPointF(12, 6.5), QPointF(12, 12))
+        p.drawLine(QPointF(12, 12), QPointF(16, 14.5))
 
     elif name == "more":
         p.setPen(Qt.PenStyle.NoPen)
@@ -938,7 +943,7 @@ class SegmentedControl(QFrame):
         key = str(key or "")
         if key and key not in self._btns:
             return
-        if not key and not self._allow_deselect:
+        if not key and key not in self._btns and not self._allow_deselect:
             return
         changed = (self._current != key)
         self._current = key

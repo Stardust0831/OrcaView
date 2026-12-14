@@ -119,6 +119,46 @@ class SettingsAndI18nTests(unittest.TestCase):
         self.assertEqual((b1, n1), (0, 0))
         self.assertEqual(settings.get("energy_unit"), "eV")
 
+    def test_single_write_and_only_dirty_controls_are_published(self):
+        dlg = SettingsDialog(initial_tab="display")
+        self.addCleanup(dlg.close)
+        changes = []
+        dlg.settings_applied.connect(changes.append)
+        dlg._select_combo(dlg.combo_preset, "graphite_satin")
+        with patch.object(settings, "_write_data", wraps=settings._write_data) as write:
+            dlg._apply_changes()
+            write.assert_called_once()
+            self.assertEqual(set(changes[-1]), {"appearance", "display_preset", "bg_color"})
+            dlg._apply_changes()
+            self.assertEqual(changes[-1], {})
+            write.assert_called_once()
+            dlg.spin_nprocs.setValue(3)
+            dlg._apply_changes()
+            self.assertEqual(changes[-1], {"default_nprocs": 3})
+            self.assertEqual(write.call_count, 2)
+
+    def test_storage_and_directory_checks_ignore_obsolete_results(self):
+        with patch("display.settings_dialog.run_in_background") as runner:
+            dlg = SettingsDialog(initial_tab="display")
+            self.addCleanup(dlg.close)
+            self.assertFalse(any(c.args[0] is settings.cache_usage for c in runner.call_args_list))
+            dlg.open_tab("storage")
+            first = runner.call_args.kwargs["on_done"]
+            dlg._refresh_cache_usage()
+            second = runner.call_args.kwargs["on_done"]
+            second((1000, 13), None)
+            first((2000, 25), None)
+            self.assertIn("13", dlg.lbl_cache_usage.text())
+            dlg.edit_orca_dir.setText("A")
+            dlg._run_probe()
+            stale = runner.call_args.kwargs["on_done"]
+            dlg.edit_orca_dir.setText("B")
+            dlg._run_probe()
+            runner.call_args.kwargs["on_done"]({"orca": True}, None)
+            current = dlg._orca_badges["orca"].text()
+            stale({"orca": False}, None)
+            self.assertEqual(dlg._orca_badges["orca"].text(), current)
+
     def test_settings_storage_atomic_and_corruption_safe(self):
         settings.set("energy_unit", "eV")
         appearance = settings.get("appearance", {}) or {}
@@ -191,6 +231,25 @@ class SettingsAndI18nTests(unittest.TestCase):
         self.assertTrue(dlg._collect_payload()["table_value_coloring"])
         dlg.chk_table_coloring.setChecked(False)
         self.assertFalse(dlg._collect_payload()["table_value_coloring"])
+
+    def test_graphics_options_snapshot_and_reset(self):
+        from PySide6.QtWidgets import QMessageBox
+        keys = {"view_detail", "view_ssao", "view_oit", "adaptive_preview"}
+        dlg = SettingsDialog()
+        self.addCleanup(dlg.close)
+        self.assertEqual(set(dlg._view_options), keys)
+        for switch in dlg._view_options.values():
+            self.assertFalse(switch.isChecked())
+            switch.setChecked(True)
+        snap = dlg._collect_payload(draft=True)
+        dlg._apply_changes()
+        for key in keys:
+            self.assertIs(settings.get(key), True)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            dlg._on_reset_clicked()
+        self.assertFalse(any(s.isChecked() for s in dlg._view_options.values()))
+        dlg._apply_snapshot_to_widgets(snap)
+        self.assertTrue(all(s.isChecked() for s in dlg._view_options.values()))
 
     def test_triad_scale_slider_persistence_and_reset(self):
         dlg = SettingsDialog()

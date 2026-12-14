@@ -10,7 +10,7 @@ import numpy as np
 from PySide6.QtWidgets import QApplication
 
 from modules.structure_editor import fragment_catalog as fc
-from modules.structure_editor import fragment_library, fragment_picker
+from modules.structure_editor import fragment_library, fragment_picker, wheel_tools
 from modules.structure_editor.fragment_library import FAVORITES, FragmentLibrary, structure_from_selection
 from modules.structure_editor.fragment_picker import FragmentPickerPopover, attached_formula
 from modules.structure_editor.model import Atom, Structure
@@ -27,10 +27,13 @@ class _MemSettings:
     def set(self, key, value):
         self.data[key] = value
 
+    def update(self, values):
+        self.data.update(values)
+
 
 def _patched_settings(testcase):
     mem = _MemSettings()
-    for mod in (fragment_picker, fragment_library):
+    for mod in (fragment_picker, fragment_library, wheel_tools):
         p = patch.object(mod, "settings", mem)
         p.start()
         testcase.addCleanup(p.stop)

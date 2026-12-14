@@ -17,6 +17,8 @@ import codecs
 import os
 import re
 
+from core.i18n import tr
+
 FLOAT = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][-+]?\d+)?"
 
 _OPT_TASK_PAT = (
@@ -846,18 +848,19 @@ def _parse_diagnostics(
 
     # 衍生化学告警：虚频、显著自旋污染、Trust Radius 过小
     if freq.get("imaginary", 0) > 0:
-        msg = f"检测到 {freq['imaginary']} 个虚频（最低 {min(freq['frequencies']):.1f} cm⁻¹）"
+        msg = tr("检测到 {n} 个虚频（最低 {low:.1f} cm⁻¹）",
+                 n=freq['imaginary'], low=min(freq['frequencies']))
         if msg not in seen_w:
             warnings.append(msg)
     s2_dev = spin.get("deviation")
     if s2_dev is not None and abs(s2_dev) >= 0.10:
-        msg = f"自旋污染偏高：<S²> = {spin['s2']:.4f}（偏差 +{s2_dev:.4f}）"
+        msg = tr("自旋污染偏高：<S²> = {s:.4f}（偏差 {dev:+.4f}）", s=spin['s2'], dev=s2_dev)
         if msg not in seen_w:
             warnings.append(msg)
     if opt_cycles:
         last_tr = opt_cycles[-1].get("trust_radius")
         if last_tr is not None and last_tr <= 0.015:
-            warnings.append(f"优化信赖半径收缩至 {last_tr:.4f} Bohr，势能面可能较平坦或震荡")
+            warnings.append(tr("优化信赖半径收缩至 {radius:.4f} Bohr，势能面可能较平坦或震荡", radius=last_tr))
 
     return warnings, errors, error_terminated
 
@@ -884,19 +887,19 @@ def _build_stages(
     has_scan = task == "scan" or bool(scan)
     has_neb = task == "neb" or bool(neb)
 
-    stage_defs: list[tuple[str, str]] = [("startup", "初始化")]
-    stage_defs.append(("scf", "SCF 求解"))
+    stage_defs: list[tuple[str, str]] = [("startup", tr("初始化"))]
+    stage_defs.append(("scf", tr("SCF 求解")))
     if has_opt:
-        stage_defs.append(("opt", "几何优化"))
+        stage_defs.append(("opt", tr("几何优化")))
     if has_scan:
-        stage_defs.append(("scan", "势能面扫描"))
+        stage_defs.append(("scan", tr("势能面扫描")))
     if has_neb:
-        stage_defs.append(("neb", "NEB 路径"))
+        stage_defs.append(("neb", tr("NEB 路径")))
     if has_tddft:
-        stage_defs.append(("tddft", "激发态求解"))
+        stage_defs.append(("tddft", tr("激发态求解")))
     if has_freq:
-        stage_defs.append(("freq", "频率分析"))
-    stage_defs.append(("finish", "完成"))
+        stage_defs.append(("freq", tr("频率分析")))
+    stage_defs.append(("finish", tr("完成")))
 
     saw_startup = bool(text.strip())
     saw_scf = bool(scf_blocks) or ("SCF ITERATIONS" in text) or ("SCF CONVERGED" in text)
@@ -935,7 +938,7 @@ def _build_stages(
     }
 
     stages: list[dict] = []
-    active_label = "等待输出"
+    active_label = tr("等待输出")
     for sid, label in stage_defs:
         if terminated:
             st = "done"
@@ -957,7 +960,7 @@ def _build_stages(
             for s in active_stages[:-1]:
                 s["state"] = "done"
         elif error_terminated:
-            active_label = "错误终止"
+            active_label = tr("错误终止")
         else:
             for s in stages:
                 if s["state"] == "pending":
@@ -965,9 +968,9 @@ def _build_stages(
                     active_label = s["label"]
                     break
     elif terminated:
-        active_label = "正常结束"
+        active_label = tr("正常结束")
     elif error_terminated:
-        active_label = "错误终止"
+        active_label = tr("错误终止")
 
     return stages, active_label
 
@@ -993,20 +996,21 @@ def _build_milestones(
         if version:
             parts.append(f"ORCA {version}")
         if job_meta.get("nprocs"):
-            parts.append(f"{job_meta['nprocs']} 核并行")
+            parts.append(tr("{n} 核并行", n=job_meta['nprocs']))
         if job_meta.get("maxcore_mb"):
-            parts.append(f"MaxCore {job_meta['maxcore_mb']:.0f} MB/核")
+            parts.append(tr("MaxCore {mb:.0f} MB/核", mb=job_meta['maxcore_mb']))
         if job_meta.get("n_atoms"):
-            parts.append(f"{job_meta['n_atoms']} 原子")
+            parts.append(tr("{n} 原子", n=job_meta['n_atoms']))
         events.append({"kind": "info", "text": " · ".join(parts)})
 
     if scf_blocks:
         last_scf = scf_blocks[-1]
         algos = " → ".join(last_scf["algos"]) if last_scf["algos"] else "SCF"
-        st = "已收敛" if last_scf["converged"] else "迭代中"
+        st = tr("已收敛") if last_scf["converged"] else tr("迭代中")
         events.append({
             "kind": "ok" if last_scf["converged"] else "info",
-            "text": f"最新 SCF（第 {last_scf['index']} 轮 · {algos}）：{len(last_scf['rows'])} 步，{st}",
+            "text": tr("最新 SCF（第 {index} 轮 · {algos}）：{n} 步，{status}",
+                       index=last_scf['index'], algos=algos, n=len(last_scf['rows']), status=st),
         })
 
     if opt_cycles:
@@ -1017,27 +1021,27 @@ def _build_milestones(
             f" · ΔE {last_opt['delta_e_kcal']:+.2f} kcal/mol"
             if last_opt.get("delta_e_kcal") is not None else ""
         )
-        crit_str = f" · 收敛项 {c_ok}/{c_tot}" if c_tot else ""
+        crit_str = tr(" · 收敛项 {ok}/{total}", ok=c_ok, total=c_tot) if c_tot else ""
         events.append({
             "kind": "ok" if last_opt.get("all_converged") else "info",
-            "text": f"几何优化第 {last_opt['cycle']} 步{de_str}{crit_str}",
+            "text": tr("几何优化第 {step} 步{de}{crit}", step=last_opt['cycle'], de=de_str, crit=crit_str),
         })
 
     if converged:
-        events.append({"kind": "ok", "text": "几何优化与路径求解已收敛"})
+        events.append({"kind": "ok", "text": tr("几何优化与路径求解已收敛")})
 
     if freq.get("found", 0) > 0:
         imag = freq.get("imaginary", 0)
         events.append({
             "kind": "warn" if imag > 0 else "ok",
-            "text": f"频率分析完成：{freq['found']} 个振动模式（{imag} 个虚频）",
+            "text": tr("频率分析完成：{n} 个振动模式（{imag} 个虚频）", n=freq['found'], imag=imag),
         })
     elif freq.get("numfreq_done", 0) > 0:
         tot = freq.get("numfreq_total")
         s_tot = f"/{tot}" if tot else ""
         events.append({
             "kind": "info",
-            "text": f"数值频率位移进度：{freq['numfreq_done']}{s_tot}",
+            "text": tr("数值频率位移进度：{done}{total}", done=freq['numfreq_done'], total=s_tot),
         })
 
     if tddft:
@@ -1046,12 +1050,12 @@ def _build_milestones(
             events.append({
                 "kind": "ok",
                 "text": (
-                    f"TD-DFT 解析 {len(tddft)} 个激发态 · 最强跃迁 S{bright['state']} "
-                    f"({bright['wavelength_nm']:.1f} nm, f={bright['fosc']:.4f})"
+                    tr("TD-DFT 解析 {n} 个激发态 · 最强跃迁 S{state} ", n=len(tddft), state=bright['state'])
+                    + f"({bright['wavelength_nm']:.1f} nm, f={bright['fosc']:.4f})"
                 ),
             })
         else:
-            events.append({"kind": "info", "text": f"TD-DFT 已求得 {len(tddft)} 个激发态"})
+            events.append({"kind": "info", "text": tr("TD-DFT 已求得 {n} 个激发态", n=len(tddft))})
 
     for e in errors[:4]:
         events.append({"kind": "error", "text": e})
@@ -1059,10 +1063,10 @@ def _build_milestones(
         events.append({"kind": "warn", "text": w})
 
     if terminated:
-        rt = f" · 总耗时 {total_run_time}" if total_run_time else ""
-        events.append({"kind": "ok", "text": f"ORCA 正常结束{rt}"})
+        rt = tr(" · 总耗时 {time}", time=total_run_time) if total_run_time else ""
+        events.append({"kind": "ok", "text": tr("ORCA 正常结束{time}", time=rt)})
     elif error_terminated:
-        events.append({"kind": "error", "text": "ORCA 异常终止，请检查实时日志中的错误位置"})
+        events.append({"kind": "error", "text": tr("ORCA 异常终止，请检查实时日志中的错误位置")})
 
     return events
 

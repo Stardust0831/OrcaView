@@ -35,22 +35,17 @@ from core.logs import swallowed
 from core.i18n import tr
 from core.elements import atomic_mass, hill_formula, lookup
 from core.tasks import run_in_background
+from core.cancellation import CancellationToken
 from app import theme
 from app.analysis_mixin import AnalysisMixin
 from app.v2_bridge_mixin import V2BridgeMixin
 from display.left_toolbar import ChemToolSidebar
 
-APP_NAME = "OrcaView"
-VERSION = get_version()
 
 # ---- 现代浅色主题（色值集中在 app/theme.py；行为活化能：跟随电脑默认白色） ----
-BG = theme.BG
 BG_2 = theme.SURFACE
-BORDER = theme.BORDER
 TXT = theme.TXT
-TXT_DIM = theme.TXT_DIM
 ACCENT = theme.ACCENT
-VIEW_BG = "#FFFFFF"
 
 # dock 标题栏高度：足够容纳 12px 中文标题（「优化曲线（opt）」纵向完整显示，绝不被裁切/缩扁）
 _DOCK_TITLE_H = 52
@@ -152,7 +147,32 @@ class DropArea(QWidget):
             QTimer.singleShot(0, lambda ps=urls: self.win.open_files(ps))
 
 
-class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
+
+from app.window_constants import (
+    APP_NAME,
+    BG,
+    BORDER,
+    TXT_DIM,
+    VERSION,
+    VIEW_BG,
+)
+from app.document_tabs import DocumentTabsMixin
+from app.document_loading import DocumentLoadingMixin
+from app.workspace import WorkspaceMixin
+from app.playback import PlaybackMixin
+from app.monitoring import MonitoringMixin
+
+
+class MainWindow(
+    DocumentTabsMixin,
+    DocumentLoadingMixin,
+    WorkspaceMixin,
+    PlaybackMixin,
+    MonitoringMixin,
+    V2BridgeMixin,
+    AnalysisMixin,
+    QMainWindow,
+):
     def __init__(self):
         super().__init__()
         self._init_v2_bridge()
@@ -198,7 +218,8 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
         self._vib_signature: tuple | None = None
         self._vib_t: float = 0.0
         self._vib_timer = QTimer(self)
-        self._vib_timer.setInterval(20)
+        self._vib_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._vib_timer.setInterval(16)
         self._vib_timer.timeout.connect(self._vibration_tick)
 
         root = QWidget()
@@ -251,11 +272,12 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
         sb.setContentsMargins(4, 0, 6, 1)
         self.setStatusBar(sb)
         self.lbl_status = QLabel(tr("就绪"))
+        self.lbl_status.setTextFormat(Qt.TextFormat.PlainText)
         self.lbl_symmetry = QPushButton("")
         self.lbl_symmetry.setFlat(True)
         self.lbl_symmetry.setFixedHeight(20)
         self.lbl_symmetry.setCursor(Qt.PointingHandCursor)
-        self.lbl_symmetry.setToolTip(tr("当前点群与建模对称性约束状态"))
+        self.lbl_symmetry.setToolTip(tr("当前点群与分子编辑对称性约束状态"))
         self.lbl_symmetry.setStyleSheet(
             f"QPushButton {{ color: {T.ACCENT}; background: {T.ACCENT_SOFT}; border: 1px solid {T.ACCENT_BORDER};"
             " border-radius: 10px; font-size: 11px; font-weight: 600; min-height: 0px; max-height: 20px;"
@@ -378,6 +400,9 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
         if not self._confirm_unsaved():
             event.ignore()
             return
+        for doc in self._docs:
+            if doc.get("_load_token"):
+                doc["_load_token"].cancel()
         cb = getattr(self, "_i18n_cb", None)
         if cb is not None:
             i18n.unregister_listener(cb)
@@ -593,6 +618,9 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
 
     def _open_settings(self, initial_tab: str = "general") -> None:
         from display.settings_dialog import SettingsDialog
+        chooser = getattr(self, "_toolbar_chooser", None)
+        if chooser is not None:
+            chooser.reject()
         existing = getattr(self, "_settings_dlg", None)
         if existing is not None:
             try:
@@ -603,7 +631,11 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
                 return
             except RuntimeError:
                 self._settings_dlg = None
+        from modules.structure_editor.element_bar import ElementPreferences
+        from modules.structure_editor.wheel_tools import WheelPreferences
         dlg = SettingsDialog(self, initial_tab=initial_tab)
+        dlg.wheel_dialog = WheelPreferences
+        dlg.elements_dialog = ElementPreferences
         dlg.settings_applied.connect(self._apply_settings_payload)
         self._settings_dlg = dlg
         self._track_child_window(dlg, delete_on_close=True)
@@ -624,6 +656,8 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
         skip_orbital=None,
         skip_surface=None,
         from_settings_dialog: bool = False,
+        view_options: dict | None = None,
+        quality: str | None = None,
     ) -> None:
         """统一将三维外观样式即时同步到所有打开标签、编辑态画布、轨道/表面面板与设置中心。"""
         from vendor.orcaview.molecule import (
@@ -657,16 +691,20 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
             preset_key = "motong"
         resolved["preset"] = preset_key
 
+        style_changed = bool(preset or appearance or bg)
+        if quality:
+            self._quality = quality
         if persist:
-            try:
-                settings.set("appearance", dict(resolved))
-                settings.set("appearance_rev", APPEARANCE_REV)
-                if show_axes is not None:
-                    settings.set("show_axes", bool(show_axes))
-                if show_nonbonded is not None:
-                    settings.set("show_nonbonded", bool(show_nonbonded))
-            except Exception:  # noqa: BLE001
-                swallowed("app.main._sync_appearance_to_all_views")
+            prefs = {}
+            if style_changed:
+                prefs.update(appearance=dict(resolved), appearance_rev=APPEARANCE_REV)
+            if show_axes is not None:
+                prefs["show_axes"] = bool(show_axes)
+            if show_nonbonded is not None:
+                prefs["show_nonbonded"] = bool(show_nonbonded)
+            if quality:
+                prefs["mesh_quality"] = quality
+            settings.update(prefs)
 
         canvases: list = []
         seen_ids: set[int] = set()
@@ -676,72 +714,80 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
                 seen_ids.add(id(cv))
                 canvases.append(cv)
             holder = d.get("holder")
-            if holder is not None and resolved.get("bg"):
+            if style_changed and holder is not None and resolved.get("bg"):
                 try:
-                    holder.setStyleSheet(f"background: {resolved['bg']};")
+                    css = f"background: {resolved['bg']};"
+                    if holder.styleSheet() != css:
+                        holder.setStyleSheet(css)
                 except Exception:  # noqa: BLE001
                     swallowed("app.main._sync_appearance_to_all_views")
         if getattr(self, "canvas", None) is not None and id(self.canvas) not in seen_ids:
             seen_ids.add(id(self.canvas))
             canvases.append(self.canvas)
 
-        patch = {k: resolved[k] for k in DEFAULT_APPEARANCE if k in resolved}
+        patch = {k: resolved[k] for k in DEFAULT_APPEARANCE if style_changed and k in resolved}
         for cv in canvases:
-            if cv is not skip_canvas:
-                try:
-                    cv.set_appearance(persist=False, **patch)
-                except Exception:  # noqa: BLE001
-                    swallowed("app.main._sync_appearance_to_all_views")
-                if show_axes is not None and hasattr(cv, "set_show_axes"):
-                    try:
-                        cv.set_show_axes(bool(show_axes))
-                    except Exception:  # noqa: BLE001
-                        swallowed("app.main._sync_appearance_to_all_views")
-                if show_nonbonded is not None and hasattr(cv, "set_show_nonbonded"):
-                    try:
-                        cv.set_show_nonbonded(bool(show_nonbonded))
-                    except Exception:  # noqa: BLE001
-                        swallowed("app.main._sync_appearance_to_all_views")
-
-        if getattr(self, "_editing", False) and getattr(self, "_editor_vc", None) is not None:
+            if cv is skip_canvas:
+                continue
             try:
-                self._editor_vc.apply_appearance(
-                    dict(resolved),
-                    material=preset_material(preset_key),
-                    show_axes=show_axes,
-                )
+                if hasattr(cv, "apply_display_settings"):
+                    cv.apply_display_settings(patch, quality=quality, options=view_options,
+                                              axes=show_axes, nonbonded=show_nonbonded)
+                else:
+                    if quality and hasattr(cv, "set_mesh_quality"):
+                        cv.set_mesh_quality(quality)
+                    if view_options and hasattr(cv, "set_view_options"):
+                        cv.set_view_options(view_options, rebuild=not patch)
+                    if patch:
+                        cv.set_appearance(persist=False, **patch)
+                    if show_axes is not None and hasattr(cv, "set_show_axes"):
+                        cv.set_show_axes(bool(show_axes))
+                    if show_nonbonded is not None and hasattr(cv, "set_show_nonbonded"):
+                        cv.set_show_nonbonded(bool(show_nonbonded))
             except Exception:  # noqa: BLE001
                 swallowed("app.main._sync_appearance_to_all_views")
-            if getattr(self, "_edit_container", None) is not None and resolved.get("bg"):
-                try:
-                    self._edit_container.setStyleSheet(
-                        f"QWidget#editContainer {{ background: {resolved['bg']}; }}"
-                    )
-                except Exception:  # noqa: BLE001
-                    swallowed("app.main._sync_appearance_to_all_views")
+
+        if (style_changed or quality or show_axes is not None) and getattr(self, "_editing", False) and getattr(self, "_editor_vc", None) is not None:
+            try:
+                self._editor_vc.apply_appearance(
+                    dict(resolved) if style_changed else None,
+                    material=preset_material(preset_key) if style_changed else None,
+                    show_axes=show_axes, quality=quality,
+                )
+                container = getattr(self, "_edit_container", None)
+                if style_changed and container is not None and resolved.get("bg"):
+                    css = f"QWidget#editContainer {{ background: {resolved['bg']}; }}"
+                    if container.styleSheet() != css:
+                        container.setStyleSheet(css)
+            except Exception:  # noqa: BLE001
+                swallowed("app.main._sync_appearance_to_all_views")
 
         for d in getattr(self, "_docs", ()):
             orb_p = d.get("orbital_panel")
-            if orb_p is not None and orb_p is not skip_orbital and hasattr(orb_p, "sync_skeleton_preset"):
+            if quality and hasattr(orb_p, "sync_from_canvas"):
+                orb_p.sync_from_canvas(d.get("canvas"), mesh_quality=quality)
+            if style_changed and orb_p is not None and orb_p is not skip_orbital and hasattr(orb_p, "sync_skeleton_preset"):
                 try:
                     orb_p.sync_skeleton_preset(preset_key)
                 except Exception:  # noqa: BLE001
                     swallowed("app.main._sync_appearance_to_all_views")
-            orb_w = d.get("orbital_win")
-            if orb_w is not None and hasattr(orb_w, "sync_skeleton_preset"):
-                try:
+        windows = [d.get("orbital_win") for d in getattr(self, "_docs", ())]
+        windows.extend(getattr(self, "_orbital_windows", ()))
+        for orb_w in windows:
+            if orb_w is None or id(orb_w) in seen_ids:
+                continue
+            seen_ids.add(id(orb_w))
+            try:
+                canvas = getattr(orb_w, "canvas", None)
+                if view_options and hasattr(canvas, "set_view_options"):
+                    canvas.set_view_options(view_options)
+                if style_changed and hasattr(orb_w, "sync_skeleton_preset"):
                     orb_w.sync_skeleton_preset(preset_key)
-                except Exception:  # noqa: BLE001
-                    swallowed("app.main._sync_appearance_to_all_views")
-        for orb_w in getattr(self, "_orbital_windows", ()):
-            if orb_w is not None and hasattr(orb_w, "sync_skeleton_preset"):
-                try:
-                    orb_w.sync_skeleton_preset(preset_key)
-                except Exception:  # noqa: BLE001
-                    swallowed("app.main._sync_appearance_to_all_views")
+            except Exception:  # noqa: BLE001
+                swallowed("app.main._sync_appearance_to_all_views")
 
         surf_dock = getattr(self, "_structure_panels", {}).get("surfaces")
-        if surf_dock is not None:
+        if style_changed and surf_dock is not None:
             surf_w = surf_dock.widget() if hasattr(surf_dock, "widget") else None
             if surf_w is not None and surf_w is not skip_surface and hasattr(surf_w, "sync_skeleton_preset"):
                 try:
@@ -749,6 +795,9 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
                 except Exception:  # noqa: BLE001
                     swallowed("app.main._sync_appearance_to_all_views")
 
+        quick = getattr(self, "_appearance_dlg", None)
+        if quick is not None and skip_canvas is None and hasattr(quick, "sync_controls"):
+            quick.sync_controls()
         if not from_settings_dialog and getattr(self, "_settings_dlg", None) is not None:
             try:
                 if hasattr(self._settings_dlg, "sync_from_settings"):
@@ -762,16 +811,13 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
             return
         self._sync_appearance_to_all_views(preset=str(preset_key), persist=True)
 
-    def _on_appearance_dialog_changed(self, _change: dict) -> None:
-        """显示设置弹窗实时微调回调：镜像同步至编辑画布、其他标签页、轨道/表面面板与系统设置。"""
-        canvas = self.canvas
-        if canvas is None:
-            return
+    def _on_appearance_dialog_changed(self, change: dict) -> None:
+        """Mirror the source canvas without rebuilding it twice."""
+        canvas = change["source"]
         self._sync_appearance_to_all_views(
-            appearance=dict(canvas.appearance),
-            show_axes=getattr(canvas, "_show_axes", None),
-            show_nonbonded=getattr(canvas, "_show_nonbonded", None),
-            persist=True,
+            appearance=dict(canvas.appearance) if "appearance_patch" in change else None,
+            show_axes=change.get("show_axes"),
+            show_nonbonded=change.get("show_nonbonded"),
             skip_canvas=canvas,
         )
 
@@ -779,18 +825,18 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
         """将设置中心的修改即时同步到全部打开标签、编辑态画布、轨道/表面面板与主窗口。"""
         if not isinstance(payload, dict):
             return
-        mesh_q = payload.get("mesh_quality")
-        if mesh_q and mesh_q != getattr(self, "_quality", None):
-            self._on_quality(str(mesh_q))
-        self._sync_appearance_to_all_views(
-            preset=payload.get("display_preset"),
-            appearance=payload.get("appearance"),
-            bg=payload.get("bg_color"),
-            show_axes=payload.get("show_axes"),
-            show_nonbonded=payload.get("show_nonbonded"),
-            persist=True,
-            from_settings_dialog=True,
-        )
+        options = {k: payload[k] for k in ("view_detail", "view_ssao", "view_oit") if k in payload}
+        if options or payload.keys() & {"mesh_quality", "appearance", "display_preset", "bg_color",
+                                       "show_axes", "show_nonbonded"}:
+            self._sync_appearance_to_all_views(
+                preset=payload.get("display_preset"),
+                appearance=payload.get("appearance"),
+                bg=payload.get("bg_color"),
+                show_axes=payload.get("show_axes"),
+                show_nonbonded=payload.get("show_nonbonded"),
+                quality=payload.get("mesh_quality"),
+                persist=False, from_settings_dialog=True, view_options=options,
+            )
         if "ui_font_size" in payload:
             from app import theme as _theme
             _theme.apply_font_size(QApplication.instance(), float(payload["ui_font_size"]))
@@ -814,19 +860,23 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
                 and not (callable(is_max_fn) and is_max_fn())
             ):
                 apply_geo_fn(width=new_w, height=new_h)
+        if ("editor_toolbar" in payload or "editor_toolbar_positions" in payload) and getattr(self, "_editing", False):
+            self._editor_vc.builder_dock().configure()
         if "triad_scale" in payload and getattr(self, "_editing", False):
             vc = getattr(self, "_editor_vc", None)
             if vc is not None and hasattr(vc, "gimbal_active") and vc.gimbal_active():
                 vc._update_gimbal()
-        self._apply_file_watch_setting()
+        if "auto_detect_file_changes" in payload:
+            self._apply_file_watch_setting()
         if "auto_show_results_on_open" in payload and getattr(self, "_v2_priority_dock", None) is not None:
             doc = self._doc_by_path(None)
             if bool(payload["auto_show_results_on_open"]) and doc is not None and doc.get("loaded"):
                 doc.pop("_results_manually_closed", None)
                 self._refresh_v2_priority_panel(self._meta, doc=doc)
-        if hasattr(self, "_refresh_all_table_colors"):
+        if "table_value_coloring" in payload and hasattr(self, "_refresh_all_table_colors"):
             self._refresh_all_table_colors()
-        self._retranslate_ui()
+        if "language" in payload:
+            self._retranslate_ui()
 
     def _open_data_dir(self) -> None:
         import subprocess
@@ -936,116 +986,6 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
 
         run_in_background(collect, (), on_done=ready)
 
-    def _launch_and_monitor_orca(self) -> None:
-        """无黑框启动 ORCA 计算并实时监控收敛信息、内存与磁盘读写。"""
-        from pathlib import Path
-        from PySide6.QtWidgets import QFileDialog, QMessageBox
-
-        start_dir = settings.get("last_dir", "")
-        cur_path = ""
-        if self._doc and getattr(self._doc, "get", None):
-            cur_path = str(self._doc.get("path") or "")
-        if cur_path and os.path.isfile(cur_path):
-            start_dir = os.path.dirname(cur_path)
-
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            tr("选择 ORCA 输入文件以启动计算"),
-            cur_path if cur_path.lower().endswith(".inp") and os.path.isfile(cur_path) else start_dir,
-            tr("ORCA 输入文件 (*.inp);;所有文件 (*)"),
-        )
-        if not path:
-            return
-        settings.set("last_dir", os.path.dirname(os.path.abspath(path)))
-
-        p = Path(path).resolve()
-        out_p = p.with_suffix(".out")
-        gbw_p = p.with_suffix(".gbw")
-        if out_p.exists() or gbw_p.exists():
-            ans = QMessageBox.question(
-                self,
-                tr("检测到已有计算文件"),
-                tr("目录中已存在同名 .out 或 .gbw 文件：\n{name}\n\n"
-                   "选择「是」直接打开已有输出实时监控；选择「否」取消，以免误覆盖已有计算结果。").format(
-                    name=p.name
-                ),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            )
-            if ans == QMessageBox.StandardButton.Yes:
-                self._show_job_monitor(str(out_p if out_p.exists() else p), require_start=False)
-            return
-
-        try:
-            self._show_job_monitor(str(p), require_start=True)
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(
-                self,
-                tr("启动 ORCA 计算失败"),
-                str(exc),
-            )
-
-    def _open_job_monitor(self) -> None:
-        """作业监控（4.8）：选 .inp 启动 ORCA 并监控，或选 .out 仅监控。"""
-        from PySide6.QtWidgets import QFileDialog
-        last = settings.get("last_dir", "")
-        path, _ = QFileDialog.getOpenFileName(
-            self, tr("选择作业输入 / 输出"), last,
-            tr("ORCA 文件 (*.inp *.out);;所有文件 (*)"))
-        if not path:
-            return
-        self._show_job_monitor(path)
-
-    def _show_job_monitor(self, path, *, require_start=False):
-        from modules.job_runner import JobRunnerWindow
-        from pathlib import Path
-
-        path = str(Path(path).resolve())
-        output = str(Path(path).with_suffix(".out")) if path.lower().endswith(".inp") else path
-        for window in list(self._child_windows):
-            if isinstance(window, JobRunnerWindow):
-                # 清理已关闭且非运行状态的旧监控窗，避免定时器停转复用与内存滞留
-                if not window.isVisible() and not window._is_running():
-                    self._untrack_child_window(window)
-                    window.deleteLater()
-                    continue
-                if window.output_path == output:
-                    if require_start:
-                        raise FileExistsError("此作业已打开，请使用新的输入文件名。")
-                    window.show()
-                    window.raise_()
-                    window.activateWindow()
-                    return
-        if not require_start and Path(output).is_file():
-            path = output
-        if path.lower().endswith(".inp"):
-            if not self._ensure_orca_dir(require_2mkl=False, reason=f"提交 ORCA 计算 {os.path.basename(path)}"):
-                self.lbl_status.setText("已取消提交计算：未指定 ORCA 安装目录")
-                return
-        win = JobRunnerWindow(
-            path,
-            parent=self,
-            auto_start=False,
-            on_open_result=self.open_file,
-            on_sync_result=self._sync_from_job_monitor,
-            on_select_step=self._select_step_from_job_monitor,
-        )
-        if require_start:
-            try:
-                win.start_orca(raise_error=True)
-            except OSError:
-                win.close()
-                win.deleteLater()
-                raise
-        elif path.lower().endswith(".inp"):
-            win.start_orca()
-        self._track_child_window(win, delete_on_close=False)
-        win.show()
-        win.raise_()
-        self.lbl_status.setText(f"已打开作业监控：{os.path.basename(path)}")
-
-    def _run_generated_job(self, path):
-        self._show_job_monitor(path, require_start=True)
 
     # ---------------------------------------------------------------- 同名文档重新载入与外部修改检测
 
@@ -1301,6 +1241,9 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
             "kind": doc.get("kind"),
             "title": doc.get("title") or os.path.basename(key),
         }
+        if doc.get("_ssh_mirror"):
+            keep["_ssh_mirror"] = doc["_ssh_mirror"]
+            keep["_ssh_context"] = doc.get("_ssh_context")
         if prev_result_tab:
             keep["active_result_tab"] = prev_result_tab
             keep["_user_picked_right_tab"] = True
@@ -1646,6 +1589,7 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
         dlg = build_dialog(
             self, structure,
             run_requested=self._run_generated_job,
+            cluster_monitor=self._open_remote_output,
             pick_atoms=self._pick_atoms_from_viewport,
             initial_tab=initial_tab,
         )
@@ -2102,1412 +2046,6 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
             e.acceptProposedAction()
             QTimer.singleShot(0, lambda ps=paths: self.open_files(ps))
 
-    # ---------------------------------------------------------------- 文件
-
-    def _pick_file(self):
-        from PySide6.QtWidgets import QFileDialog
-        last = settings.get("last_dir", "")
-        paths, _ = QFileDialog.getOpenFileNames(
-            self, "打开结构或 ORCA 文件", last,
-            "ORCA / 结构文件 (*.out *.inp *.xyz *.trj *.mol *.sdf *.sd *.mol2 *.pdb *.ent "
-            "*.cif *.mmcif *.cml *.gjf *.com *.mae *.c3xml *.c3d *.c3t *.cc1 *.cc2 "
-            "*.alc *.ct *.mcm *.msm *.smd *.sml *.mop *.mopin *.int *.gro *.vasp "
-            "*.cdxml *.cdx *.molden *.cube *.gbw *.hess *.log *.txt);;所有文件 (*)")
-        if paths:
-            self.open_files(paths)
-
-    def _add_file_tab(self, path: str) -> int | None:
-        """为文件创建（或定位已有）标签页，不立即触发载入，供批量拖入与单文件打开复用。"""
-        kind = sniff.sniff(path)
-        if kind == sniff.KIND_UNKNOWN:
-            self.lbl_status.setText(f"无法识别文件类型：{os.path.basename(path)}")
-            return None
-
-        key = os.path.abspath(path)
-        for i, doc in enumerate(self._docs):
-            if doc["path"] == key:
-                return i
-
-        doc = {"path": key, "kind": kind, "title": os.path.basename(path),
-               "orbital_win": None, "frame_idx": 0, "vib_offsets": {}}
-        self._docs.append(doc)
-        return self._add_chrome_tab(doc["title"], key)
-
-    def open_file(self, path: str):
-        # 编辑模式下打开新文件：先退出编辑（编辑结果已回写当前文档），再打开
-        if getattr(self, "_editing", False):
-            self._exit_edit_mode()
-        idx = self._add_file_tab(path)
-        if idx is None:
-            return
-        self._refresh_document_tab_names()
-        self._tab_strip.show()
-        doc = self._docs[idx]
-        if idx == self._active:
-            if not doc.get("loaded") and not doc.get("loading"):
-                self._activate_doc(idx)
-            return
-        # 切到新标签会触发 _on_tab_changed → 加载
-        self._tabbar.setCurrentIndex(idx)
-        if self._active != idx:
-            self._on_tab_changed(idx)
-
-    def _add_chrome_tab(self, title: str, tooltip: str) -> int:
-        """向顶部 Chrome 标签栏添加一页，并挂载清晰可见的 × 关闭按钮。"""
-        idx = self._tabbar.addTab(title)
-        self._tabbar.setTabToolTip(idx, tooltip)
-        btn = QPushButton("×")
-        btn.setFixedSize(16, 16)
-        btn.setCursor(Qt.PointingHandCursor)
-        btn.setToolTip("关闭此标签页")
-        btn.setStyleSheet(
-            f"QPushButton {{ background: transparent; color: {TXT_DIM}; border: none;"
-            " border-radius: 8px; font-size: 12px; font-weight: 600; padding: 0px 0px 1px 0px; }"
-            " QPushButton:hover { background: #E2E8F0; color: #DC2626; }")
-
-        def _on_close(_checked=False, b=btn):
-            for ti in range(self._tabbar.count()):
-                if self._tabbar.tabButton(ti, QTabBar.RightSide) is b:
-                    self._close_doc(ti)
-                    return
-
-        btn.clicked.connect(_on_close)
-        self._tabbar.setTabButton(idx, QTabBar.RightSide, btn)
-        return idx
-
-    def _doc_by_path(self, path: str) -> dict | None:
-        if not path:
-            idx = getattr(self, "_active", -1)
-            if 0 <= idx < len(self._docs):
-                return self._docs[idx]
-            return None
-        key = os.path.abspath(path)
-        for d in self._docs:
-            if d["path"] == key:
-                return d
-        return None
-
-    def _refresh_document_tab_names(self) -> None:
-        from pathlib import Path
-
-        groups = {}
-        for idx, doc in enumerate(self._docs):
-            groups.setdefault(doc["title"].casefold(), []).append((idx, doc))
-        for group in groups.values():
-            def context(doc):
-                parts = Path(doc["path"]).parent.parts if doc["path"] else ()
-                if len(parts) >= 3 and parts[-3].startswith("ORCA_"):
-                    molecule, sep, tag = parts[-1].rpartition("_")
-                    if sep and len(tag) == 10 and all(c in "0123456789abcdef" for c in tag.lower()):
-                        return (*parts[:-2], f"{parts[-2]} {molecule}", tag)
-                return parts
-
-            full = [context(doc) for _, doc in group]
-            short = [parts[:-1] if len(parts) >= 2 and len(parts[-1]) == 10
-                     and all(c in "0123456789abcdef" for c in parts[-1].lower()) else parts
-                     for parts in full]
-            for (idx, doc), parts, raw in zip(group, short, full):
-                title = doc["title"]
-                if len(group) > 1 and parts:
-                    short_parts = parts
-                    parents = short
-                    if short.count(parts) > 1:
-                        parts, parents = raw, full
-                    depth = next((n for n in range(1, len(parts) + 1)
-                                  if sum(p[-n:] == parts[-n:] for p in parents) == 1), len(parts))
-                    suffix_parts = parts[-depth:]
-                    if parts != short_parts and depth == 1:
-                        suffix_parts = parts[-2:]
-                    suffix = " / ".join(suffix_parts)
-                    title = f"{suffix} · {title}"
-                self._tabbar.setTabText(idx, title)
-
-    def _save_active_state(self):
-        """切换标签前快照当前文档的全部视图/分析状态（不销毁画布/曲线，切回时秒切）。"""
-        idx = getattr(self, "_active", -1)
-        if not (0 <= idx < len(self._docs)):
-            return
-        doc = self._docs[idx]
-        if not doc.get("loaded"):
-            return
-        # 暂停正在跑的振动定时器（不清空用户已设的偏移量）
-        if getattr(self, "_vib_timer", None) is not None and self._vib_timer.isActive():
-            self._vib_timer.stop()
-            if self.canvas is not None and getattr(self, "vib_panel", None) is not None:
-                self.vib_panel.set_playing(False)
-                self._on_vibration_changed()
-        doc["frame_idx"] = getattr(self, "_frame_idx", 0)
-        doc["frames"] = getattr(self, "_frames", [])
-        doc["meta"] = getattr(self, "_meta", {})
-        doc["vib_modes"] = getattr(self, "_vib_modes", [])
-        doc["vib_base"] = getattr(self, "_vib_base", None)
-        doc["vib_active"] = getattr(self, "_vib_active", None)
-        doc["vib_signature"] = getattr(self, "_vib_signature", None)
-        doc["status_text"] = self.lbl_status.text()
-        doc["stats_text"] = self.lbl_stats.text()
-        doc["window_title"] = self.windowTitle()
-        if getattr(self, "spectra_panel", None) is not None:
-            doc["has_spectra"] = not self.spectra_panel.isHidden()
-        if getattr(self, "opt_dock", None) is not None:
-            doc["has_opt"] = (doc.get("opt_widget") is not None
-                              and not self.opt_dock.isHidden())
-            if doc["has_opt"]:
-                doc["opt_collapsed"] = self.opt_dock._is_collapsed()
-                doc["opt_width"] = self.opt_dock.width()
-        if getattr(self, "vib_panel", None) is not None:
-            try:
-                doc["vib_offsets"] = dict(self.vib_panel.offsets)
-            except Exception:  # noqa: BLE001
-                doc["vib_offsets"] = {}
-
-    def _trim_process_memory(self) -> None:
-        """显式处理延迟销毁的 Qt/OpenGL 对象，触发 GC 并向操作系统归还空闲内存。"""
-        try:
-            from PySide6.QtCore import QEvent
-            QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
-        except Exception:  # noqa: BLE001
-            swallowed("app.main._trim_process_memory")
-        gc.collect()
-        gc.collect()
-        if sys.platform == "win32" and os.environ.get("ORCAVIEW_TRIM_WORKING_SET"):
-            # 换出整个工作集会让下一次交互明显卡顿，仅在显式开启时执行
-            try:
-                import ctypes
-                ctypes.windll.kernel32.SetProcessWorkingSetSize(-1, -1, -1)
-            except Exception:  # noqa: BLE001
-                swallowed("app.main._trim_process_memory")
-
-    def _dispose_doc_widgets(self, doc: dict) -> None:
-        """关闭标签页时彻底释放该页的 3D 画布 / 轨道缓存 / 数据面板 / 能量曲线，避免内存泄漏。"""
-        if getattr(self, "_v2_priority_panel", None) is not None and hasattr(self._v2_priority_panel, "dispose_owner"):
-            try:
-                self._v2_priority_panel.dispose_owner(id(doc))
-            except Exception:  # noqa: BLE001
-                swallowed("app.main._dispose_doc_widgets")
-        win = doc.get("orbital_win")
-        if win is not None:
-            try:
-                win.close()
-                win.deleteLater()
-            except Exception:  # noqa: BLE001
-                swallowed("app.main._dispose_doc_widgets")
-        orb_p = doc.get("orbital_panel")
-        if orb_p is not None:
-            sub = getattr(self, "_orbital_sub_sidebar", None)
-            if sub is not None and sub.widget() is getattr(orb_p, "advanced_widget", None):
-                sub.detach(self._workspace)
-            try:
-                orb_p.stop_background()
-            except Exception:  # noqa: BLE001
-                swallowed("app.main._dispose_doc_widgets")
-            if getattr(self, "_v2_priority_panel", None) is not None:
-                idx_m = self._v2_priority_panel.tabs.indexOf(orb_p)
-                if idx_m >= 0:
-                    self._v2_priority_panel.tabs.removeTab(idx_m)
-            try:
-                orb_p.setParent(None)
-                orb_p.deleteLater()
-            except Exception:  # noqa: BLE001
-                swallowed("app.main._dispose_doc_widgets")
-        group_dock = doc.pop("group_dock", None)
-        if group_dock is not None:
-            doc.pop("view_groups")._closed = True
-            if hasattr(group_dock, "detach"):
-                group_dock.detach(None)
-            else:
-                group_dock.hide()
-                self._workspace.removeDockWidget(group_dock)
-            group_dock.deleteLater()
-        canvas = doc.get("canvas")
-        if canvas is not None:
-            for card in list(getattr(self, "_structure_panels", {}).values()):
-                if getattr(card, "_host", None) is getattr(canvas, "native", None) and hasattr(card, "detach"):
-                    card.detach(self._workspace)
-            try:
-                if hasattr(canvas, "dispose"):
-                    canvas.dispose()
-                else:
-                    canvas.set_surface(None)
-                    canvas.close()
-            except Exception:  # noqa: BLE001
-                swallowed("app.main._dispose_doc_widgets")
-        holder = doc.get("holder")
-        if holder is not None and self._canvas_stack is not None:
-            try:
-                self._canvas_stack.removeWidget(holder)
-                holder.setParent(None)
-                holder.deleteLater()
-            except Exception:  # noqa: BLE001
-                swallowed("app.main._dispose_doc_widgets")
-        bundle = doc.get("spectra_bundle")
-        if bundle is not None:
-            if getattr(self, "_v2_priority_panel", None) is not None:
-                for tid in ("vib", "nmr", "raman", "uvvis"):
-                    w_tab = bundle.get({"vib": "vib_panel", "nmr": "nmr_table",
-                                        "raman": "raman_table", "uvvis": "uv_table"}[tid])
-                    if w_tab is not None:
-                        idx_t = self._v2_priority_panel.tabs.indexOf(w_tab)
-                        if idx_t >= 0:
-                            self._v2_priority_panel.tabs.removeTab(idx_t)
-            if getattr(self, "_spectra_stack", None) is not None:
-                try:
-                    self._spectra_stack.removeWidget(bundle["body"])
-                    bundle["body"].setParent(None)
-                    bundle["body"].deleteLater()
-                except Exception:  # noqa: BLE001
-                    swallowed("app.main._dispose_doc_widgets")
-            for k in ("vib_panel", "nmr_table", "raman_table", "uv_table", "thermo_table"):
-                w_sub = bundle.get(k)
-                if w_sub is not None:
-                    try:
-                        w_sub.setParent(None)
-                        w_sub.deleteLater()
-                    except Exception:  # noqa: BLE001
-                        swallowed("app.main._dispose_doc_widgets")
-            bundle.clear()
-        opt_w = doc.get("opt_widget")
-        if opt_w is not None:
-            if getattr(self, "_v2_priority_panel", None) is not None:
-                idx_o = self._v2_priority_panel.tabs.indexOf(opt_w)
-                if idx_o >= 0:
-                    self._v2_priority_panel.tabs.removeTab(idx_o)
-            try:
-                opt_w.setParent(None)
-                opt_w.deleteLater()
-            except Exception:  # noqa: BLE001
-                swallowed("app.main._dispose_doc_widgets")
-        ov_w = doc.get("_overview_widget")
-        if ov_w is not None:
-            if getattr(self, "_v2_priority_panel", None) is not None:
-                idx_ov = self._v2_priority_panel.tabs.indexOf(ov_w)
-                if idx_ov >= 0:
-                    self._v2_priority_panel.tabs.removeTab(idx_ov)
-            if getattr(self, "_overview_widget", None) is ov_w:
-                self._overview_widget = None
-            try:
-                ov_w.setParent(None)
-                ov_w.deleteLater()
-            except Exception:  # noqa: BLE001
-                swallowed("app.main._dispose_doc_widgets")
-        # 断开文档字典全部强引用（含 meta / frames / vib_modes / load_result）
-        doc.clear()
-
-    def _on_tab_changed(self, idx: int):
-        if idx < 0 or idx >= len(self._docs) or idx == self._active:
-            return
-        if getattr(self, "_editing", False):
-            self._exit_edit_mode()
-        self._save_active_state()
-        self._active = idx
-        self._activate_doc(idx)
-
-    def _on_tab_moved(self, source: int, destination: int):
-        active = self._doc_by_path(None)
-        self._docs.insert(destination, self._docs.pop(source))
-        if active is not None:
-            self._active = next(i for i, doc in enumerate(self._docs) if doc is active)
-
-    def _close_doc(self, idx: int):
-        if not self._confirm_unsaved(doc_idx=idx):
-            return
-        if idx == getattr(self, "_active", -1) and getattr(self, "_editing", False):
-            self._exit_edit_mode()
-        active = self._doc_by_path(None)
-        closing_active = 0 <= idx < len(self._docs) and self._docs[idx] is active
-        if closing_active:
-            self._close_structure_panels()
-        if closing_active and getattr(self, "frame_dot_strip", None) is not None:
-            self.frame_dot_strip.pause()
-        if 0 <= idx < len(self._docs):
-            doc = self._docs.pop(idx)
-            self._dispose_doc_widgets(doc)
-        self._tabbar.blockSignals(True)
-        self._tabbar.removeTab(idx)
-        self._refresh_document_tab_names()
-        self._check_composite_thermo_pairs()
-        if self._docs:
-            new_idx = (min(idx, len(self._docs) - 1) if closing_active else
-                       next(i for i, item in enumerate(self._docs) if item is active))
-            self._tabbar.setCurrentIndex(new_idx)
-            self._tabbar.blockSignals(False)
-            self._active = new_idx
-            if closing_active:
-                self._activate_doc(new_idx)
-            elif not self._editing:
-                self._refresh_v2_priority_panel(self._meta)
-        else:
-            self._tabbar.blockSignals(False)
-            self._hide_loading()
-            self._active = -1
-            self._tab_strip.hide()
-            self._sidebar_dock.hide()
-            self._stop_vibration()
-            self._clear_opt_widget()
-            if getattr(self, "_v2_priority_panel", None) is not None:
-                self._v2_priority_panel.clear_tabs()
-            if getattr(self, "_v2_priority_dock", None) is not None:
-                self._v2_priority_dock.hide()
-            if getattr(self, "spectra_panel", None) is not None:
-                self.spectra_panel.hide()
-            if getattr(self, "frame_bar", None) is not None:
-                self.frame_bar.hide()
-            self.canvas = None
-            self._holder = None
-            self.colorbar = None
-            self.vib_panel = None
-            self.nmr_table = None
-            self.raman_table = None
-            self.uv_table = None
-            self.thermo_table = None
-            self._current_path = None
-            self._meta = {}
-            self._frames = []
-            self._vib_modes = []
-            self._vib_base = None
-            self._vib_active = None
-            self._opt_win = None
-            self._body_stack.setCurrentWidget(self._page)
-            self.setWindowTitle(f"{APP_NAME} {VERSION}")
-            self.lbl_status.setText("当前无打开文档")
-            self.lbl_stats.setText("")
-            if hasattr(self, "lbl_symmetry"):
-                self.lbl_symmetry.hide()
-        QTimer.singleShot(50, self._trim_process_memory)
-
-    def _hibernate_excess_background_tabs(self, *, active_doc: dict | None = None) -> None:
-        """当已打开的三维文档标签数 > 4 时，自动将最久未激活的后台标签页重型二级 VBO 休眠（保留最近 4 页热缓存）。"""
-        docs_3d = [d for d in self._docs if d.get("loaded") and d.get("canvas") is not None]
-        if len(docs_3d) <= 4:
-            return
-        inactive = [d for d in docs_3d if d is not active_doc]
-        inactive.sort(key=lambda d: int(d.get("_last_active_seq", 0)))
-        for old_doc in inactive[:-3]:
-            cv = old_doc.get("canvas")
-            if cv is not None and hasattr(cv, "hibernate_secondary_buffers"):
-                try:
-                    cv.hibernate_secondary_buffers()
-                except Exception:  # noqa: BLE001
-                    swallowed("app.main._hibernate_excess_background_tabs")
-
-    def _activate_doc(self, idx: int):
-        if not (0 <= idx < len(self._docs)):
-            return
-        if getattr(self, "frame_dot_strip", None) is not None:
-            self.frame_dot_strip.pause()
-        doc = self._docs[idx]
-        self._tab_touch_seq = getattr(self, "_tab_touch_seq", 0) + 1
-        doc["_last_active_seq"] = self._tab_touch_seq
-        self._close_structure_panels()
-        self._sidebar.close_results()
-        spectrum = getattr(self, "_spectrum_win", None)
-        if spectrum is not None and spectrum.isVisible():
-            spectrum.hide()
-        if self._v2_priority_dock is not None:
-            self._v2_priority_dock.hide()
-        self._hide_orbital_sub_sidebar(collapse_panel=True)
-        if getattr(self, "_v2_priority_panel", None) is not None and hasattr(self._v2_priority_panel, "set_owner"):
-            self._v2_priority_panel.set_owner(id(doc))
-        appearance_dialog = getattr(self, "_appearance_dlg", None)
-        if appearance_dialog is not None:
-            appearance_dialog.close()
-        self._hide_loading()
-
-        # ---- 缓存切换快路径：该标签页已缓存 GPU 画布/数据/曲线/轨道面板，直接切栈 ----
-        if doc.get("loaded") and doc["kind"] != sniff.KIND_CUBE:
-            if hasattr(self, "_sync_results_spinner"):
-                self._sync_results_spinner(doc)
-            if self._workspace is None:
-                self._build_view()
-            self._body_stack.setCurrentWidget(self._workspace)
-            self._ensure_doc_views(doc)
-            if self.canvas is not None and hasattr(self.canvas, "restore_secondary_buffers"):
-                self.canvas.restore_secondary_buffers()
-            self._hibernate_excess_background_tabs(active_doc=doc)
-            self._current_path = doc["path"] or None
-            self._meta = doc.get("meta") or {}
-            self._frames = doc.get("frames") or []
-            frame_idx = int(doc.get("frame_idx", 0))
-            self._vib_modes = doc.get("vib_modes") or []
-            self._vib_base = doc.get("vib_base")
-            self._vib_active = doc.get("vib_active")
-            self._vib_signature = doc.get("vib_signature")
-            self._opt_win = doc.get("opt_widget")
-            self._set_frames(self._frames)
-            if self._frames:
-                self._frame_idx = min(frame_idx, len(self._frames) - 1)
-                self._update_frame_label()
-            if getattr(self, "spectra_panel", None) is not None:
-                self.spectra_panel.hide()
-            self._refresh_v2_priority_panel(self._meta, doc=doc)
-            self.lbl_status.setText(doc.get("status_text") or doc["title"])
-            self.lbl_stats.setText(doc.get("stats_text") or "")
-            self.setWindowTitle(doc.get("window_title") or f"{APP_NAME} — {doc['title']}")
-            if self.canvas is not None:
-                from core.atom_groups import frozen_atom_indices
-                self.canvas.set_frozen_atoms(
-                    frozen_atom_indices(doc.get("atom_groups"), len(self.canvas.symbols))
-                )
-            if doc["kind"] == "blank" and not (self.canvas and len(self.canvas.symbols)):
-                self._enter_edit_mode()
-            return
-
-        if doc["kind"] == "blank":
-            if self._workspace is None:
-                self._build_view()
-            self._body_stack.setCurrentWidget(self._workspace)
-            self._ensure_doc_views(doc)
-            self._stop_vibration()
-            self._clear_opt_widget()
-            if getattr(self, "_v2_priority_panel", None) is not None:
-                self._v2_priority_panel.clear_tabs()
-            if getattr(self, "_v2_priority_dock", None) is not None:
-                self._v2_priority_dock.hide()
-            if getattr(self, "spectra_panel", None) is not None:
-                self.spectra_panel.hide()
-            self._current_path = None
-            self._meta = {}
-            self._frames = []
-            self._vib_modes = []
-            self._set_frames([])
-            self.setWindowTitle(f"{APP_NAME} — {doc['title']}")
-            self.canvas.load_structure([], np.zeros((0, 3)), self._quality)
-            self._set_header("")
-            doc["loaded"] = True
-            doc["has_spectra"] = False
-            doc["has_opt"] = False
-            doc["status_text"] = doc["title"]
-            doc["stats_text"] = ""
-            doc["window_title"] = self.windowTitle()
-            self._enter_edit_mode()
-            return
-        if doc["kind"] == "pasted":
-            if "pasted_result" in doc:
-                finish, result, error = doc.pop("pasted_result")
-                finish(result, error)
-                return
-            if doc.get("loading"):
-                self._on_v2_progress(
-                    doc.get("_progress_pct", 15),
-                    doc.get("_progress_stage") or tr("正在解析并生成三维分子构象…"),
-                    owner_doc=doc,
-                )
-            return
-        path = doc["path"]
-        if doc["kind"] == sniff.KIND_MOLDEN:
-            path = doc.get("molden_path", path)
-            if "molden_result" in doc:
-                finish, result, error = doc.pop("molden_result")
-                finish(result, error)
-                return
-            if doc.get("loading"):
-                self._on_v2_progress(
-                    doc.get("_progress_pct", 3),
-                    doc.get("_progress_stage") or f"正在解析轨道文件 {doc['title']} …",
-                    owner_doc=doc,
-                )
-                return
-            doc["loading"] = True
-            doc["_file_sig"] = self._file_signature(doc.get("path"))
-            self._on_v2_progress(3, f"正在解析轨道文件 {doc['title']} …", owner_doc=doc)
-            from modules.orbital_viewer.molden import parse_molden
-            from modules.structure_viewer.viewer import precompute_structure_buffers
-
-            quality_snap = settings.get("mesh_quality", "high")
-            app_snap = settings.get("appearance", {})
-            app_snap = dict(app_snap) if isinstance(app_snap, dict) else {}
-
-            def _load_molden(p):
-                parsed = parse_molden(
-                    p,
-                    progress=lambda pct, st: self._emit_v2_progress(min(84, pct), st, doc=doc),
-                )
-                self._emit_v2_progress(88, f"正在构建分子三维结构网格（{len(parsed.atoms)} 原子）…", doc=doc)
-                pre = precompute_structure_buffers(parsed.symbols, parsed.coords, quality_snap, app_snap)
-                self._emit_v2_progress(97, "正在准备分子轨道面板…", doc=doc)
-                return parsed, pre
-
-            def _molden_done(res, err):
-                doc["loading"] = False
-                if not any(item is doc for item in self._docs):
-                    self._sync_v2_progress_visibility()
-                    return
-                if self._doc_by_path(None) is not doc:
-                    doc["molden_result"] = (_molden_done, res, err)
-                    self._sync_v2_progress_visibility()
-                    return
-                if err is not None or res is None:
-                    self._sync_v2_progress_visibility()
-                    self.lbl_status.setText(f"轨道文件解析失败：{err}")
-                    return
-                parsed, pre = res
-                settings.set("last_dir", os.path.dirname(path))
-                if self._workspace is None:
-                    self._build_view()
-                self._body_stack.setCurrentWidget(self._workspace)
-                self._ensure_doc_views(doc)
-                self._current_path = doc["path"]
-                self._meta = {}
-                self._frames = []
-                self._vib_modes = []
-                self._set_frames([])
-                self._show_spectra({})
-                self._clear_opt_widget()
-
-                self._quality = quality_snap
-                self.canvas.set_surface_context(source_path=path, charges=None)
-                self.canvas.load_structure(parsed.symbols, parsed.coords, quality_snap, precomputed=pre)
-                self._restore_reload_camera(doc)
-                # 等待三维画布首帧真正绘出后再收起加载遮罩，消除大分子 .molden 切入时的短暂白屏与闪烁
-                self._reveal_after_first_frame(self.canvas)
-                self.panel.set_quality(quality_snap)
-                self.panel.set_elements(parsed.symbols)
-                self.panel.show_selection("")
-
-                counts: dict[str, int] = {}
-                for s in parsed.symbols:
-                    counts[s] = counts.get(s, 0) + 1
-                formula = hill_formula(counts)
-                self.setWindowTitle(f"{APP_NAME} — {doc['title']}")
-                self._set_header(formula, n_atoms=len(parsed.symbols), n_faces=self.canvas.face_count)
-                self.lbl_status.setText(
-                    f"{doc['title']} · {len(parsed.atoms)} 原子 · {len(parsed.orbitals)} 条分子轨道"
-                )
-                self._attach_orbital_panel(doc, path, parsed, select_tab=False)
-                doc["loaded"] = True
-                self._save_active_state()
-
-            run_in_background(_load_molden, (path,), on_done=_molden_done)
-            return
-
-        if doc["kind"] == sniff.KIND_CUBE:
-            win = doc.get("orbital_win")
-            if win is not None:
-                try:
-                    win.show()
-                    win.raise_()
-                except Exception:  # noqa: BLE001
-                    win = None
-            if win is None:
-                if doc.get("loading"):
-                    self._show_loading(
-                        doc.get("_progress_stage") or f"正在解析格点文件 {doc['title']} …",
-                        pct=doc.get("_progress_pct", 8),
-                        doc=doc,
-                    )
-                    return
-                doc["loading"] = True
-                cube_sig = self._file_signature(path)
-                self._show_loading(f"正在解析格点文件 {doc['title']} …", doc=doc)
-                from modules.density_viewer import open_window as open_cube, parse_cube
-
-                def _load_cube(p):
-                    self._emit_v2_progress(25, f"读取三维格点数据：{os.path.basename(p)}", doc=doc)
-                    c = parse_cube(p)
-                    self._emit_v2_progress(95, "准备 ESP 静电势等值面…", doc=doc)
-                    return c
-
-                def _cube_done(cube_obj, err):
-                    doc["loading"] = False
-                    self._sync_v2_progress_visibility()
-                    if not any(item is doc for item in self._docs):
-                        return   # 标签已关闭：不再弹出孤立的 ESP 窗口
-                    if err is not None or cube_obj is None:
-                        self.lbl_status.setText(f"cube 解析失败：{err}")
-                        return
-                    w = open_cube(path, parent=None, cube=cube_obj)
-                    doc["orbital_win"] = w
-                    doc["_file_sig"] = cube_sig
-                    self._track_child_window(w, delete_on_close=True)
-                    self.lbl_status.setText(f"已打开 ESP 表面：{doc['title']}")
-
-                run_in_background(_load_cube, (path,), on_done=_cube_done)
-                return
-            self.lbl_status.setText(f"已打开 ESP 表面：{doc['title']}")
-            return
-
-        if doc["kind"] == sniff.KIND_GBW:
-            # 拖入 .gbw → 检测或自动弹窗引导选择 ORCA 目录 → orca_2mkl 转 molden → 在当前标签原位加载分子与轨道
-            if doc.get("loading"):
-                self._on_v2_progress(
-                    doc.get("_progress_pct", 15),
-                    doc.get("_progress_stage") or f"正在调用 orca_2mkl 转换 {doc['title']} …",
-                    owner_doc=doc,
-                )
-                return
-            # 若同目录已有同名 .molden / .molden.input 且新于 .gbw，直接原位载入避免重复转换
-            from pathlib import Path as _P
-            gbw_p = _P(path)
-            existing_m = None
-            for cand in (gbw_p.with_suffix(".molden"), _P(str(gbw_p.with_suffix("")) + ".molden.input")):
-                if cand.is_file() and cand.stat().st_mtime >= gbw_p.stat().st_mtime - 1.0:
-                    existing_m = str(cand)
-                    break
-            if existing_m:
-                doc["kind"] = sniff.KIND_MOLDEN
-                doc["molden_path"] = os.path.abspath(existing_m)
-                self._activate_doc(idx)
-                return
-
-            orca_dir = self._ensure_orca_dir(
-                require_2mkl=True, reason=f"转换波函数文件 {doc['title']}"
-            )
-            if not orca_dir:
-                self.lbl_status.setText("已取消 GBW 转换：未指定 ORCA 安装目录")
-                return
-
-            doc["loading"] = True
-            self._on_v2_progress(15, f"正在调用 orca_2mkl 转换 {doc['title']} …", owner_doc=doc)
-            from modules.job_runner.runner import run_orca_2mkl
-
-            def _gbw_convert(p, od):
-                return run_orca_2mkl(p, orca_dir=od, molden_mode="molden")
-
-            def _gbw_ready(molden_path, err):
-                doc["loading"] = False
-                if not any(item is doc for item in self._docs):
-                    self._sync_v2_progress_visibility()
-                    return
-                active = self._doc_by_path(None) is doc
-                if err is not None or not molden_path or not os.path.isfile(molden_path):
-                    self._sync_v2_progress_visibility()
-                    if active:
-                        self.lbl_status.setText(
-                            f"GBW 转换 Molden 失败：{err or 'orca_2mkl 未生成输出文件，请检查 .gbw 是否完整'}"
-                        )
-                    return
-                doc["kind"] = sniff.KIND_MOLDEN
-                doc["molden_path"] = os.path.abspath(molden_path)
-                if active:
-                    self._activate_doc(self._active)
-                else:
-                    self._sync_v2_progress_visibility()
-
-            run_in_background(_gbw_convert, (path, orca_dir), on_done=_gbw_ready)
-            return
-
-        self._current_path = None
-        self.canvas = None
-        self._meta = {}
-        self._frames = []
-        self._vib_modes = []
-        self._vib_active = None
-        self.lbl_stats.clear()
-        self.setWindowTitle(f"{APP_NAME} — {doc['title']}")
-        self._body_stack.setCurrentWidget(self._page)
-        self.lbl_status.setText(f"载入中：{doc['title']}")
-        if "load_result" in doc:
-            ready, result, error = doc.pop("load_result")
-            ready(path, result, error)
-            return
-        if doc.get("preview_loaded") and doc.get("loading_results"):
-            if "preview_pending" in doc:
-                prev_data = doc.pop("preview_pending")
-                self._out_preview_ready(path, prev_data, doc)
-                return
-            if self._workspace is None:
-                self._build_view()
-            self._body_stack.setCurrentWidget(self._workspace)
-            self._ensure_doc_views(doc)
-            self._current_path = path
-            self._meta = doc.get("meta") or {}
-            self.lbl_status.setText(doc.get("status_text") or tr("正在加载计算结果…"))
-            self.lbl_stats.setText(doc.get("stats_text") or "")
-            self.setWindowTitle(doc.get("window_title") or f"{APP_NAME} — {doc['title']}")
-            if hasattr(self, "_sync_results_spinner"):
-                self._sync_results_spinner(doc)
-            return
-        if doc.get("loading"):
-            self._show_loading(
-                doc.get("_progress_stage") or f"正在载入 {doc['title']} …",
-                pct=doc.get("_progress_pct", 8),
-                doc=doc,
-            )
-            return
-        doc["loading"] = True
-        doc["preview_loaded"] = False
-        doc["loading_results"] = False
-        doc.pop("_preview_geom_sig", None)
-        doc.pop("_preview_rendered", None)
-        doc.pop("preview_pending", None)
-        load_gen = int(doc.get("_load_gen", 0)) + 1
-        doc["_load_gen"] = load_gen
-        doc["_file_sig"] = self._file_signature(doc.get("path"))
-        self._show_loading(f"正在载入 {doc['title']} …", doc=doc)
-
-        quality_snap = settings.get("mesh_quality", "high")
-        app_snap = settings.get("appearance", {})
-        app_snap = dict(app_snap) if isinstance(app_snap, dict) else {}
-
-        if doc["kind"] == sniff.KIND_ORCA_OUT:
-            def _peek_loader(p):
-                import parsing
-                preview = parsing.quick_peek_orca_out(p)
-                if isinstance(preview, dict) and preview.get("geometry"):
-                    from modules.structure_viewer.viewer import precompute_structure_buffers
-                    syms = [a["symbol"] for a in preview["geometry"]]
-                    crds = np.array([[a["x"], a["y"], a["z"]] for a in preview["geometry"]], dtype=np.float64)
-                    preview["_precomputed_mesh"] = precompute_structure_buffers(syms, crds, quality_snap, app_snap)
-                return preview
-
-            def _full_loader(p, prev_sig):
-                import parsing
-                data = parsing.parse_file(
-                    p, write_json=True, async_write=True,
-                    progress=lambda pct, st: self._emit_v2_progress(min(92, pct), st, doc=doc),
-                )
-                if isinstance(data, dict) and data.get("geometry"):
-                    syms = [a["symbol"] for a in data["geometry"]]
-                    crds = np.array([[a["x"], a["y"], a["z"]] for a in data["geometry"]], dtype=np.float64)
-                    same_geom = (
-                        prev_sig is not None
-                        and tuple(syms) == prev_sig[0]
-                        and crds.shape == prev_sig[1].shape
-                        and np.allclose(crds, prev_sig[1], atol=1e-4)
-                    )
-                    if not same_geom:
-                        self._emit_v2_progress(94, tr("正在构建分子三维结构网格…"), doc=doc)
-                        from modules.structure_viewer.viewer import precompute_structure_buffers
-                        data["_precomputed_mesh"] = precompute_structure_buffers(syms, crds, quality_snap, app_snap)
-                    self._emit_v2_progress(98, tr("正在整理分析结果…"), doc=doc)
-                return data
-
-            def _full_done(result, error):
-                if doc.get("_load_gen") != load_gen:
-                    return
-                doc["loading"] = False
-                doc["loading_results"] = False
-                doc.pop("preview_pending", None)
-                if not any(item is doc for item in self._docs):
-                    self._sync_v2_progress_visibility()
-                    return
-                if self._doc_by_path(None) is doc:
-                    self._out_ready(path, result, error)
-                else:
-                    doc["load_result"] = (self._out_ready, result, error)
-                    self._sync_v2_progress_visibility()
-
-            def _peek_done(preview, _perr):
-                if doc.get("_load_gen") != load_gen or not any(item is doc for item in self._docs):
-                    self._sync_v2_progress_visibility()
-                    return
-                prev_sig = None
-                if isinstance(preview, dict) and preview.get("geometry"):
-                    syms = tuple(a["symbol"] for a in preview["geometry"])
-                    crds = np.array([[a["x"], a["y"], a["z"]] for a in preview["geometry"]], dtype=np.float64)
-                    prev_sig = (syms, crds)
-                    doc["loading"] = False
-                    doc["preview_loaded"] = True
-                    doc["loading_results"] = True
-                    doc["_results_pct"] = 8
-                    doc["_results_stage"] = tr("正在解析优化曲线与计算详情…")
-                    doc["_preview_geom_sig"] = prev_sig
-                    if self._doc_by_path(None) is doc:
-                        self._out_preview_ready(path, preview, doc)
-                    else:
-                        doc["preview_pending"] = preview
-                        self._sync_v2_progress_visibility()
-                run_in_background(_full_loader, (path, prev_sig), on_done=_full_done)
-
-            run_in_background(_peek_loader, (path,), on_done=_peek_done)
-            return
-
-        if doc["kind"] == sniff.KIND_ORCA_HESS:
-            def loader(p):
-                import parsing
-                data = parsing.parse_file(
-                    p, write_json=True, async_write=True,
-                    progress=lambda pct, st: self._emit_v2_progress(min(82, pct), st, doc=doc),
-                )
-                pre = None
-                if isinstance(data, dict) and data.get("geometry"):
-                    self._emit_v2_progress(86, f"正在构建分子三维结构网格（{len(data['geometry'])} 原子）…", doc=doc)
-                    from modules.structure_viewer.viewer import precompute_structure_buffers
-                    syms = [a["symbol"] for a in data["geometry"]]
-                    crds = np.array([[a["x"], a["y"], a["z"]] for a in data["geometry"]], dtype=np.float64)
-                    pre = precompute_structure_buffers(syms, crds, quality_snap, app_snap)
-                    data["_precomputed_mesh"] = pre
-                    self._emit_v2_progress(97, "上传 GPU 渲染…", doc=doc)
-                return data
-            ready = self._out_ready
-        elif doc["kind"] == sniff.KIND_ORCA_INP:
-            def loader(p):
-                self._emit_v2_progress(35, f"解析 ORCA 输入文件：{os.path.basename(p)}", doc=doc)
-                from modules.structure_viewer.io import _read_text, load as load_structure, read_orca_inp_meta
-                from modules.structure_viewer.viewer import precompute_structure_buffers
-                struct = load_structure(p)
-                meta = read_orca_inp_meta(_read_text(p))
-                self._emit_v2_progress(75, f"正在构建分子三维结构网格（{len(struct.atoms)} 原子）…", doc=doc)
-                syms = [a.symbol for a in struct.atoms]
-                crds = np.array([[a.x, a.y, a.z] for a in struct.atoms], dtype=np.float64)
-                pre = precompute_structure_buffers(syms, crds, quality_snap, app_snap)
-                self._emit_v2_progress(97, "上传 GPU 渲染…", doc=doc)
-                return struct, meta, pre
-            ready = self._inp_ready
-        elif doc["kind"] == sniff.KIND_STRUCTURE_2D:
-            def loader(p):
-                self._emit_v2_progress(25, f"转换二维结构为三维构象：{os.path.basename(p)}", doc=doc)
-                from modules.structure_editor.structure2d import import_2d
-                from modules.structure_viewer.model import Atom, Structure
-                from modules.structure_viewer.viewer import precompute_structure_buffers
-                ed_struct, _mol2d = import_2d(Path(p).read_bytes(), filename=p)
-                struct = Structure([Atom(a.symbol, float(a.x), float(a.y), float(a.z)) for a in ed_struct.atoms])
-                self._emit_v2_progress(78, f"正在构建分子三维结构网格（{len(struct.atoms)} 原子）…", doc=doc)
-                syms = [a.symbol for a in struct.atoms]
-                crds = np.array([[a.x, a.y, a.z] for a in struct.atoms], dtype=np.float64)
-                pre = precompute_structure_buffers(syms, crds, quality_snap, app_snap)
-                self._emit_v2_progress(97, "上传 GPU 渲染…", doc=doc)
-                return struct, pre, []
-            ready = self._structure_ready
-        else:
-            def loader(p):
-                self._emit_v2_progress(35, f"读取结构文件：{os.path.basename(p)}", doc=doc)
-                from modules.structure_viewer.io import load as load_structure
-                from modules.structure_viewer.viewer import precompute_structure_buffers
-                from parsing.structure_formats import parse_structure_file
-                struct = load_structure(p)
-                xyz_frames = []
-                try:
-                    frs = parse_structure_file(p).get("frames") or []
-                    if len(frs) > 1:
-                        xyz_frames = frs
-                except Exception:  # noqa: BLE001
-                    xyz_frames = []
-                self._emit_v2_progress(75, f"正在构建分子三维结构网格（{len(struct.atoms)} 原子）…", doc=doc)
-                syms = [a.symbol for a in struct.atoms]
-                crds = np.array([[a.x, a.y, a.z] for a in struct.atoms], dtype=np.float64)
-                pre = precompute_structure_buffers(syms, crds, quality_snap, app_snap)
-                self._emit_v2_progress(97, "上传 GPU 渲染…", doc=doc)
-                return struct, pre, xyz_frames
-            ready = self._structure_ready
-
-        def loaded(result, error):
-            doc["loading"] = False
-            if not any(item is doc for item in self._docs):
-                self._sync_v2_progress_visibility()
-                return
-            if self._doc_by_path(None) is doc:
-                ready(path, result, error)
-            else:
-                doc["load_result"] = (ready, result, error)
-                self._sync_v2_progress_visibility()
-
-        run_in_background(loader, (path,), on_done=loaded)
-
-    def _out_preview_ready(self, path: str, preview: dict, doc: dict | None = None) -> None:
-        """阶段 1（秒开分子）：立即渲染三维分子并撤去全屏遮罩，右侧结果区转圈加载完整分析结果。"""
-        if not preview or not preview.get("geometry"):
-            return
-        settings.set("last_dir", os.path.dirname(path))
-        self._current_path = path
-        self._meta = preview
-        self._vib_base = None
-        self._vib_active = None
-        self._frames = []
-
-        symbols = [a["symbol"] for a in preview["geometry"]]
-        coords = np.array([[a["x"], a["y"], a["z"]] for a in preview["geometry"]], dtype=np.float64)
-
-        if self._workspace is None:
-            self._build_view()
-        self._body_stack.setCurrentWidget(self._workspace)
-        self._set_frames([])
-        self._clear_opt_widget()
-        if getattr(self, "_v2_priority_panel", None) is not None:
-            self._v2_priority_panel.clear_tabs()
-        if doc is None:
-            doc = self._doc_by_path(path)
-        if doc is not None:
-            self._ensure_doc_views(doc)
-        precomputed = preview.pop("_precomputed_mesh", None)
-        quality = settings.get("mesh_quality", "high")
-        self._quality = quality
-        self.canvas.set_surface_context(source_path=path, charges=None)
-        self.canvas.load_structure(symbols, coords, quality, precomputed=precomputed)
-        self.panel.set_quality(quality)
-        self.panel.set_elements(symbols)
-        self.panel.show_selection("")
-        self._restore_reload_camera(doc)
-
-        counts: dict[str, int] = {}
-        for s in symbols:
-            counts[s] = counts.get(s, 0) + 1
-        formula = hill_formula(counts)
-        e = preview.get("final_energy")
-        energy_txt = f"E = {e:.8f} Eh" if e is not None else ""
-        self._set_header(
-            formula, preview.get("charge"), preview.get("multiplicity"), energy_txt,
-            n_atoms=len(symbols),
-        )
-        ver = preview.get("orca_version") or "?"
-        self.setWindowTitle(f"{APP_NAME} — {os.path.basename(path)}")
-        self.lbl_status.setText(
-            f"{os.path.basename(path)} · ORCA {ver} · {tr('正在加载计算结果…')}"
-        )
-        if doc is not None:
-            doc["_preview_rendered"] = True
-            doc["meta"] = preview
-            doc["status_text"] = self.lbl_status.text()
-            doc["stats_text"] = self.lbl_stats.text()
-            doc["window_title"] = self.windowTitle()
-
-        if hasattr(self, "_refresh_v2_priority_panel"):
-            self._refresh_v2_priority_panel(preview, doc=doc)
-        if hasattr(self, "_sync_results_spinner"):
-            self._sync_results_spinner(doc)
-        if self.canvas is not None and getattr(self.canvas, "native", None) is not None:
-            self.canvas.native.update()
-        self._reveal_after_first_frame(self.canvas)
-
-    def _out_ready(self, path, data, err):
-        """.out 路线：中间 JSON -> 渲染（geometry 字段）。"""
-        doc = self._doc_by_path(path)
-        if doc is not None:
-            doc["loading_results"] = False
-        if hasattr(self, "_sync_results_spinner"):
-            self._sync_results_spinner(doc)
-        if err is not None or not data or not data.get("geometry"):
-            self._hide_loading()
-            self.lbl_status.setText(
-                f"解析失败：{err or '输出文件中没有几何块'}")
-            return
-        settings.set("last_dir", os.path.dirname(path))
-        self._current_path = path
-        self._meta = data
-        self._vib_base = None
-        self._vib_active = None
-        self._update_memory()
-
-        symbols = [a["symbol"] for a in data["geometry"]]
-        coords = np.array([[a["x"], a["y"], a["z"]] for a in data["geometry"]])
-
-        if self._workspace is None:
-            self._build_view()
-        self._body_stack.setCurrentWidget(self._workspace)
-        if doc is not None:
-            self._ensure_doc_views(doc)
-        precomputed = data.pop("_precomputed_mesh", None)
-        quality = settings.get("mesh_quality", "high")
-        self._quality = quality
-        self.canvas.set_surface_context(source_path=path, charges=data.get("charges"))
-        prev_sig = doc.get("_preview_geom_sig") if doc is not None else None
-        skip_mesh_reload = bool(
-            doc is not None
-            and doc.get("_preview_rendered")
-            and prev_sig is not None
-            and tuple(symbols) == prev_sig[0]
-            and coords.shape == prev_sig[1].shape
-            and np.allclose(coords, prev_sig[1], atol=1e-4)
-        )
-        if not skip_mesh_reload:
-            self.canvas.load_structure(symbols, coords, quality, precomputed=precomputed)
-            self.panel.set_quality(quality)
-            self.panel.set_elements(symbols)
-            self.panel.show_selection("")
-        if doc is not None:
-            doc.pop("_preview_geom_sig", None)
-            doc.pop("_preview_rendered", None)
-
-        counts = {}
-        for s in symbols:
-            counts[s] = counts.get(s, 0) + 1
-        formula = hill_formula(counts)
-
-        # 帧导航（多帧分子：优化轨迹 / IRC / 扫描 / 频率位移）
-        frames = data.get("frames") or []
-        for f in frames:
-            f.setdefault("energy", None)
-        self._set_frames(frames)
-        pending_step = None
-        if doc is not None:
-            pending_step = doc.pop("_pending_monitor_step", None)
-        pending_map = getattr(self, "_pending_monitor_steps", None)
-        if pending_map:
-            popped = pending_map.pop(self._same_file_key(path), None)
-            if pending_step is None:
-                pending_step = popped
-        if frames:
-            target_f = (
-                self._resolve_opt_step_frame(frames, int(pending_step))
-                if pending_step is not None
-                else None
-            )
-            if target_f is not None:
-                self._frame_idx = -1
-                self._goto_frame(target_f)
-            else:
-                self._frame_idx = len(frames) - 1
-                self._update_frame_label()
-                if pending_step is not None and doc is not None:
-                    doc["_pending_path_step"] = int(pending_step)
-
-        # 光谱面板（NMR 位移 / 振动频率）
-        self._show_spectra(data)
-
-        self.setWindowTitle(f"{APP_NAME} — {os.path.basename(path)}")
-
-        # 底部信息条：分子式 / 电荷 / 多重度 / route / E / 收敛 / 原子 / 面（能量放回底栏）
-        e = data.get("final_energy")
-        energy_txt = f"最终 E = {e:.8f} Eh" if e is not None else ""
-        conv = "已收敛" if data.get("converged") else ""
-        extra = " · ".join(x for x in [energy_txt, conv] if x)
-        self._set_header(formula, data.get("charge"), data.get("multiplicity"), extra,
-                         n_atoms=len(symbols))
-
-        ver = data.get("orca_version") or "?"
-        task = data.get("task") or "?"
-        self.lbl_status.setText(
-            f"{os.path.basename(path)} · ORCA {ver} · {task}")
-        # opt / TS / IRC / SCAN / NEB 任务：自动弹出能量曲线；非此类任务则清空隐藏旧曲线避免残留
-        if (data.get("is_opt") or data.get("is_ts") or data.get("is_irc")
-                or data.get("is_scan") or data.get("is_neb")):
-            self._open_optviewer(path)
-        else:
-            self._clear_opt_widget()
-
-        self._restore_doc_state(path)
-        # 该文档若被编辑过，用编辑结果覆盖刚重载的原始几何（切标签回来不丢编辑）
-        self._apply_edited_doc(path)
-        if doc is not None:
-            doc["loaded"] = True
-            self._save_active_state()
-        self._check_composite_thermo_pairs()
-        self._refresh_v2_priority_panel(self._meta)
-        self._restore_reload_camera(doc)
-        if getattr(self, "_v2_overlay", None) is not None and not self._v2_overlay.isHidden():
-            self._v2_overlay.raise_()
-        if self.canvas is not None and getattr(self.canvas, "native", None) is not None:
-            self.canvas.native.update()
-        # 等三维画布真正完成首帧绘制后再收起加载遮罩，彻底消除「上传 GPU 渲染」后的白屏空窗
-        self._reveal_after_first_frame(self.canvas)
-
-    def _inp_ready(self, path, result, err):
-        """ORCA .inp 输入文件路线：解析几何 + route/电荷/多重度。"""
-        if err is not None or not result:
-            self._hide_loading()
-            self.lbl_status.setText(f"解析失败：{err or '无法解析输入文件'}")
-            return
-        if len(result) == 3:
-            struct, meta, precomputed = result
-        else:
-            struct, meta = result
-            precomputed = None
-        self._structure_ready(path, (struct, precomputed), None)
-        self._meta = dict(meta or {})
-        counts = {}
-        for a in struct.atoms:
-            counts[a.symbol] = counts.get(a.symbol, 0) + 1
-        formula = hill_formula(counts)
-        self._set_header(
-            formula,
-            self._meta.get("charge"),
-            self._meta.get("multiplicity"),
-            self._meta.get("route") or "",
-            n_atoms=len(struct.atoms),
-        )
-        self.lbl_status.setText(f"{os.path.basename(path)} · ORCA 输入")
-        doc = self._doc_by_path(path)
-        if doc is not None:
-            doc["loaded"] = True
-            self._save_active_state()
-        self._refresh_v2_priority_panel(self._meta)
-        if self.canvas is not None and getattr(self.canvas, "native", None) is not None:
-            self.canvas.native.update()
-        self._reveal_after_first_frame(self.canvas)
-
-    def _structure_ready(self, path, struct, err):
-        if err is not None:
-            self._hide_loading()
-            self.lbl_status.setText(f"解析失败：{err}")
-            return
-        settings.set("last_dir", os.path.dirname(path))
-        self._current_path = path
-        self._meta = {}
-        self._vib_base = None
-        self._vib_active = None
-        self._update_memory()
-
-        xyz_frames = []
-        if isinstance(struct, tuple):
-            if len(struct) == 3:
-                struct, precomputed, xyz_frames = struct
-            elif len(struct) == 2:
-                struct, precomputed = struct
-            else:
-                precomputed = None
-        else:
-            precomputed = None
-        symbols = [a.symbol for a in struct.atoms]
-        coords = np.array([[a.x, a.y, a.z] for a in struct.atoms])
-
-        # 首次载入：建立 3D 布局；随后按标签独立画布缓存
-        if self._workspace is None:
-            self._build_view()
-        self._body_stack.setCurrentWidget(self._workspace)
-        doc = self._doc_by_path(path)
-        if doc is not None:
-            self._ensure_doc_views(doc)
-
-        quality = settings.get("mesh_quality", "high")
-        self._quality = quality
-        self.canvas.set_surface_context(source_path=path, charges=None)
-        self.canvas.load_structure(symbols, coords, quality, precomputed=precomputed)
-        self.panel.set_quality(quality)
-        self.panel.set_elements(symbols)
-        self.panel.show_selection("")
-
-        # 单帧或多帧 .xyz 轨迹（多帧默认停留在最后一步）
-        counts = {}
-        for s in symbols:
-            counts[s] = counts.get(s, 0) + 1
-        formula = hill_formula(counts)
-        for f in xyz_frames:
-            f.setdefault("energy", None)
-        self._set_frames(xyz_frames)
-        if xyz_frames:
-            self._frame_idx = len(xyz_frames) - 1
-            self._update_frame_label()
-        self._show_spectra({})
-        self._clear_opt_widget()
-
-        self.setWindowTitle(f"{APP_NAME} — {os.path.basename(path)}")
-        self._set_header(formula, n_atoms=len(symbols))
-        self.lbl_status.setText(os.path.basename(path))
-        self.lbl_stats.setText("")
-        # 该文档若被编辑过，用编辑结果覆盖刚重载的原始几何
-        self._apply_edited_doc(path)
-        if doc is not None:
-            doc["loaded"] = True
-            self._save_active_state()
-        self._refresh_v2_priority_panel(self._meta)
-        self._restore_reload_camera(doc)
-        if getattr(self, "_v2_overlay", None) is not None and not self._v2_overlay.isHidden():
-            self._v2_overlay.raise_()
-        if self.canvas is not None and getattr(self.canvas, "native", None) is not None:
-            self.canvas.native.update()
-        self._reveal_after_first_frame(self.canvas)
-
-    def _restore_doc_state(self, path: str):
-        """切换标签后恢复该文档保存的帧位置与振动偏移。"""
-        doc = self._doc_by_path(path)
-        if not doc:
-            return
-        if doc.get("frame_idx"):
-            try:
-                self._goto_frame(int(doc["frame_idx"]))
-            except Exception:  # noqa: BLE001
-                swallowed("app.main._restore_doc_state")
-        offs = doc.get("vib_offsets")
-        if offs and getattr(self, "vib_panel", None) is not None \
-                and getattr(self, "_vib_modes", None):
-            self.vib_panel.offsets = dict(offs)
-            self.vib_panel.set_modes(self._vib_modes)
-            self._on_vibration_changed()
-
-    # ---------------------------------------------------------------- 3D 视图（嵌套工作区）
-
-    def _build_view(self):
-        """构建内嵌工作区 QMainWindow：所有 dock（振动/能量曲线/构建/测量）均位于顶栏与 Chrome 标签栏之下！"""
-        if self._workspace is not None:
-            return
-        ws = QMainWindow()
-        ws.setWindowFlags(Qt.Widget)
-        ws.setStyleSheet(f"QMainWindow {{ background: {BG}; }}")
-        from display.workspace_docks import configure_workspace
-        configure_workspace(ws)
-        self._workspace = ws
-
-        ws_center = QWidget()
-        ws_lay = QVBoxLayout(ws_center)
-        ws_lay.setContentsMargins(0, 0, 0, 0)
-        ws_lay.setSpacing(0)
-        self._ws_layout = ws_lay
-        ws.setCentralWidget(ws_center)
-
-        # 顶部信息条已移除（老板要求：信息全放底栏，避免顶部粗体重复占位）
-        self.header = QLabel("")
-
-        # 多标签 3D 画布栈：每页独立 GPU 画布，切标签 < 10 ms 秒切且保留视角/选中/隐藏状态
-        self._canvas_stack = QStackedWidget()
-        ws_lay.addWidget(self._canvas_stack, 1)
-
-        # 帧导航条（多帧分子才显示）
-        self._build_frame_bar()
-        ws_lay.addWidget(self.frame_bar)
-
-        # 创建每文档数据面板组件池（不作为左侧独立 dock 停靠，全部统一由右侧顶部标签页呈现）
-        self._build_spectra_panel()
-        self._build_analysis_dock()
-
-        # 右栏默认宽度 = 内容最适宽度
-        QTimer.singleShot(0, self._apply_default_dock_widths)
-
-        # 隐藏兼容 panel 对象（按需导入 StructurePanel，降低冷启动耗时）
-        from modules.structure_viewer import StructurePanel
-        self.panel = StructurePanel()
-        self.panel.qualityChanged.connect(self._on_quality)
-        self.panel.labelsToggled.connect(self._on_labels)
-        self.panel.resetViewRequested.connect(self._on_reset)
-
-        self._body_stack.addWidget(ws)
-        self._body_stack.setCurrentWidget(ws)
-
-    def _create_canvas_holder(self):
-        """创建一个独立的 3D 画布容器（StructureCanvas + ColorBar），绑定全部主窗口回调。"""
-        from vendor.orcaview.colorbar import ColorBar
-        holder = QWidget()
-        holder.setStyleSheet(f"background: {VIEW_BG};")
-        h = QHBoxLayout(holder)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(0)
-
-        from modules.structure_viewer import StructureCanvas
-        canvas = StructureCanvas(bg=VIEW_BG)
-        h.addWidget(canvas.native, 1)
-
-        colorbar = ColorBar()
-        colorbar.clearRequested.connect(self._clear_color)
-        colorbar.doubleClicked.connect(self._on_viewport_colorbar_double_clicked)
-        colorbar.hide()
-        h.addWidget(colorbar)
-
-        canvas.selection_changed = self._on_selection_changed
-        canvas.edit_requested = self._enter_edit_mode
-        canvas.save_requested = self._save_current_structure
-        canvas.appearance_requested = self._open_appearance_dialog
-        canvas.settings_requested = lambda: self._open_settings("display")
-        canvas.preset_changed_requested = self._on_preset_selected
-        canvas.quality_requested = self._on_quality
-        canvas.results_menu_requested = self._populate_results_menu
-        canvas.export_requested = self._export_view
-        canvas.export_svg_requested = self._export_svg
-        canvas.export_pdf_requested = self._export_pdf
-        canvas.job_submit_requested = self._open_job_submit
-        canvas.help_requested = self._open_help_guide
-        canvas.surface_status_changed = lambda message: (
-            self.lbl_status.setText(message) if self.canvas is canvas else None)
-
-        def _on_surface_colorbar(info, cb=colorbar, cv=canvas):
-            if info is None:
-                if cv._attr_colors is None:
-                    cb.hide()
-                return
-            from vendor.orcaview.colormap import get_esp_lut
-            if len(info) >= 4:
-                vmax, title, unit, cmap_key = info[0], info[1], info[2], info[3]
-            else:
-                vmax, title, unit = info
-                cmap_key = "bwr"
-            cb.set_data(get_esp_lut(cmap_key), -vmax, vmax, title=title, unit=unit)
-            cb.show()
-
-        canvas.surface_colorbar_changed = _on_surface_colorbar
-        return holder, canvas, colorbar
-
-    def _ensure_doc_views(self, doc: dict) -> None:
-        """为文档分配并切换到其专属的 3D 画布与数据面板（首次创建，后续直接秒切）。"""
-        self._sidebar_dock.show()
-        if doc.get("holder") is None:
-            holder, canvas, colorbar = self._create_canvas_holder()
-            self._canvas_stack.addWidget(holder)
-            doc["holder"] = holder
-            doc["canvas"] = canvas
-            doc["colorbar"] = colorbar
-        if doc.get("spectra_bundle") is None:
-            bundle = self._create_spectra_bundle()
-            self._spectra_stack.addWidget(bundle["body"])
-            doc["spectra_bundle"] = bundle
-
-        self._holder = doc["holder"]
-        self.canvas = doc["canvas"]
-        self.colorbar = doc["colorbar"]
-        self._canvas_stack.setCurrentWidget(doc["holder"])
-        self._refresh_selection_tools()
-        self._bind_spectra_bundle(doc["spectra_bundle"])
-
-    def _build_frame_bar(self):
-        self.frame_bar = QWidget()
-        self.frame_bar.setStyleSheet(
-            f"background: {theme.SURFACE}; border-top: 1px solid {BORDER};")
-        fl = QHBoxLayout(self.frame_bar)
-        fl.setContentsMargins(10, 4, 10, 4)
-        fl.setSpacing(6)
-        # v2.0 显示模块：底部点线图式帧切换器（点击任意圆点直接跳转对应结构帧）
-        from display.frame_strip import FrameDotStrip
-        self.frame_dot_strip = FrameDotStrip(self.frame_bar)
-        self.frame_dot_strip.frame_selected.connect(
-            lambda idx: self._goto_frame(idx, playback=self.frame_dot_strip.is_playing()))
-        self.frame_dot_strip.playback_changed.connect(self._on_frame_playback_changed)
-        self.btn_prev = self.frame_dot_strip.btn_prev
-        self.btn_next = self.frame_dot_strip.btn_next
-        self.lbl_frame = self.frame_dot_strip.lbl_info
-        fl.addWidget(self.frame_dot_strip, 1)
-        self.frame_bar.hide()
-
-    # ---------------------------------------------------------------- 右侧分析 dock
-
-    @staticmethod
-    def _attach_collapsible_title(dock: QDockWidget, title: str) -> None:
-        """为 QDockWidget 装上统一 48px PanelHeader（仅保留标题与 × 关闭）。"""
-        from display.workspace_docks import install_panel_header
-        install_panel_header(dock, title)
-
-    def _build_analysis_dock(self):
-        """右侧统一单栏结果 dock（所有功能栏均以顶部标签页切换，不上下拆分成折叠板块）。"""
-        parent = self._workspace or self
-        # 保留隐藏兼容属性，防止外部旧测试或代码访问报错，但绝不作为独立 dock 停靠
-        self.results_dock = QDockWidget("结果 / 性质", parent)
-        self.results_dock.hide()
-        self.top_pane = QWidget()
-        self.top_pane_layout = QVBoxLayout(self.top_pane)
-        self.top_pane_layout.setContentsMargins(0, 0, 0, 0)
-        self.results_dock.setWidget(self.top_pane)
-
-        self.opt_dock = QDockWidget(tr("优化曲线"), parent)
-        self.opt_dock.hide()
-        self.opt_pane = QWidget()
-        self.opt_pane_layout = QVBoxLayout(self.opt_pane)
-        self.opt_pane_layout.setContentsMargins(0, 0, 0, 0)
-        self._opt_stack = QStackedWidget()
-        self.opt_pane_layout.addWidget(self._opt_stack)
-        self.opt_dock.setWidget(self.opt_pane)
-
-        self.analysis_dock = self.results_dock
-        self.bottom_pane = QWidget()
-        self._ensure_v2_priority_dock()
-
-    def _sync_analysis_dock(self):
-        """右侧统一结果栏由 PriorityResultPanel 控制显隐，保持旧占位 dock 隐藏。"""
-        if getattr(self, "results_dock", None) is not None:
-            self.results_dock.hide()
-        if getattr(self, "opt_dock", None) is not None:
-            self.opt_dock.hide()
-        if getattr(self, "_v2_priority_dock", None) is not None and getattr(self, "_v2_priority_panel", None) is not None:
-            has_tabs = bool(self._v2_priority_panel.available_tab_ids())
-            if not has_tabs:
-                self._v2_priority_dock.hide()
-
-    def _apply_default_dock_widths(self):
-        """给右侧统一结果 dock 设最适默认宽度（约 380px）。"""
-        ws = getattr(self, "_workspace", None)
-        if ws is None:
-            return
-        try:
-            dock = getattr(self, "_v2_priority_dock", None)
-            if dock is not None and not dock.isHidden():
-                ws.resizeDocks([dock], [335], Qt.Horizontal)
-        except Exception:  # noqa: BLE001
-            swallowed("app.main._apply_default_dock_widths")
-
-    def _size_opt_dock(self, width=None):
-        self._ensure_right_dock_width(width or 335)
-
-    @staticmethod
-    def _pane_hint(layout, text: str):
-        lbl = QLabel(text)
-        lbl.setAlignment(Qt.AlignCenter)
-        lbl.setWordWrap(True)
-        lbl.setStyleSheet("color: #98A2B3; font-size: 10px; padding: 14px 10px;")
-        layout.addWidget(lbl)
 
     # ---------------------------------------------------------------- 载入进度
 
@@ -3657,113 +2195,6 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
         self.lbl_status.setText(f"已保存：{out}")
         return out
 
-    # ---------------------------------------------------------------- 帧导航
-
-    def _set_frames(self, frames: list[dict]) -> None:
-        self._frames = frames or []
-        self._frame_idx = 0
-        if getattr(self, "frame_dot_strip", None) is not None:
-            self.frame_dot_strip.configure(len(self._frames), 0, labels=self._frame_labels())
-        if len(self._frames) > 1:
-            self.frame_bar.show()
-            self._update_frame_label()
-        else:
-            self.frame_bar.hide()
-
-    def _frame_labels(self) -> list[str]:
-        return [f"E={frame['energy']:.6f} Eh" if frame.get("energy") is not None else ""
-                for frame in self._frames]
-
-    def _on_frame_playback_changed(self, playing: bool) -> None:
-        if self.canvas is not None:
-            if playing:
-                self._stop_vibration()
-            self.canvas.set_animation_mode(playing)
-
-    def _goto_frame(self, idx: int, *, playback: bool = False) -> None:
-        if not self._frames or self.canvas is None or self._editing:
-            return
-        if not playback:
-            self.frame_dot_strip.pause()
-            self._stop_vibration()
-        idx = max(0, min(len(self._frames) - 1, int(idx)))
-        if idx != self._frame_idx:
-            self._frame_idx = idx
-            frame = self._frames[idx]
-            symbols = [a["symbol"] for a in frame["atoms"]]
-            coords = np.array([[a["x"], a["y"], a["z"]] for a in frame["atoms"]])
-            self.canvas.set_trajectory_frame(symbols, coords, self._quality, refit=not playback)
-            if getattr(self, "_overview_widget", None) is not None or "overview" in self._structure_panels:
-                self._overview_timer.start()
-        self._update_frame_label()
-
-    def _update_frame_label(self):
-        opt = getattr(self, "_opt_win", None)
-        doc = self._doc_by_path(None) or {}
-        if opt is not None and doc.get("opt_widget") is opt:
-            if doc.get("curve_frames"):
-                opt.highlight(self._frame_idx)
-            elif not opt.is_path:
-                opt.highlight(doc.get("frame_to_step", {}).get(self._frame_idx, -1))
-        if self._frames:
-            if getattr(self, "frame_dot_strip", None) is not None:
-                self.frame_dot_strip.set_current(self._frame_idx)
-            else:
-                self.lbl_frame.setText(f"帧 {self._frame_idx + 1} / {len(self._frames)}")
-        if getattr(self, "vib_panel", None) is not None:
-            self.vib_panel.set_motion_available(
-                not self._frames or self._frame_idx == len(self._frames) - 1)
-
-    # ---------------------------------------------------------------- 结构 morph
-
-    def _animation_canvas_visible(self) -> bool:
-        return (self.canvas is not None and not self.isMinimized()
-                and self.canvas.native.isVisible())
-
-    def _play_morph(self):
-        """首帧→末帧平滑插值动画（结构 morph，任务书 4.9）。"""
-        if len(self._frames) < 2:
-            return
-        self.frame_dot_strip.pause()
-        self._stop_vibration()
-        src = np.array([[a["x"], a["y"], a["z"]] for a in self._frames[0]["atoms"]],
-                       dtype=np.float64)
-        dst = np.array([[a["x"], a["y"], a["z"]] for a in self._frames[-1]["atoms"]],
-                       dtype=np.float64)
-        if src.shape != dst.shape:
-            self.lbl_status.setText("首末帧原子数不一致，无法 morph")
-            return
-        self._morph_src, self._morph_dst = src, dst
-        self._morph_n = 60
-        self._morph_i = 0
-        self._morph_timer = QTimer(self)
-        self._morph_timer.setInterval(30)
-        self._morph_timer.timeout.connect(self._morph_tick)
-        self._morph_timer.start()
-        self.lbl_status.setText("播放 morph 动画（首帧→末帧）…")
-
-    def _morph_tick(self):
-        if not self._animation_canvas_visible():
-            return
-        self._morph_i += 1
-        if self._morph_i >= self._morph_n:
-            self._stop_morph()
-            return
-        t = self._morph_i / self._morph_n
-        self.canvas.set_coords(self._morph_src + (self._morph_dst - self._morph_src) * t)
-        self.lbl_frame.setText(f"morph {self._morph_i}/{self._morph_n}")
-
-    def _stop_morph(self):
-        if getattr(self, "_morph_timer", None) is not None:
-            self._morph_timer.stop()
-            self._morph_timer.deleteLater()
-            self._morph_timer = None
-        # 停在末帧并同步帧导航
-        if getattr(self, "_morph_dst", None) is not None and self.canvas is not None:
-            self.canvas.set_coords(self._morph_dst)
-        self._frame_idx = len(self._frames) - 1
-        self._update_frame_label()
-        self.lbl_status.setText("morph 结束（末帧）")
 
     def _set_header(self, formula: str, charge=None, multiplicity=None, extra: str = "",
                     n_atoms: int | None = None, n_faces: int | None = None) -> None:
@@ -3831,7 +2262,7 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
             self._on_tab_changed(idx)
 
     def _paste_from_clipboard(self):
-        """全局 Ctrl+V：文本输入控件保留原生文本粘贴；建模画布或主窗粘贴 ChemDraw / 2D / SMILES / 3D 结构。"""
+        """全局 Ctrl+V：文本输入控件保留原生文本粘贴；分子编辑画布或主窗粘贴 ChemDraw / 2D / SMILES / 3D 结构。"""
         if QApplication.activeModalWidget() is not None:
             return
         fw = QApplication.focusWidget()
@@ -3991,6 +2422,8 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
         if self.canvas is None:
             self.lbl_status.setText("请先打开分子结构")
             return
+        if getattr(self, "_appearance_dlg", None) is not None:
+            self._appearance_dlg.close()
         if self.canvas.has_orbitals:
             self.canvas.clear_orbital_surfaces()
         self._hide_orbital_sub_sidebar(collapse_panel=True)
@@ -4113,8 +2546,43 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
             lambda vis: (self._hide_left_floating_cards(except_widget=palette) if vis else None,
                          self._sync_rail_active())
         )
+        palette.elementsChanged.connect(self._sync_element_preferences)
         palette.show()
         self._sync_rail_active()
+        self._offer_editor_toolbar(vc)
+
+    def _sync_element_preferences(self, items):
+        # A modeless settings window must not undo a later inline customization.
+        dlg = getattr(self, "_settings_dlg", None)
+        if dlg is not None:
+            dlg.toolbar_options.draft["quick_elements"] = items
+            dlg._applied["editor_toolbar"]["quick_elements"] = items
+
+    def _offer_editor_toolbar(self, vc):
+        from display.editor_toolbar import CHOSEN, LAYOUT_KEY, ToolbarChooser
+
+        if settings.get(CHOSEN, False) or getattr(self, "_toolbar_chooser", None) is not None:
+            return
+        dlg = self._toolbar_chooser = ToolbarChooser(vc.canvas.native)
+
+        def finish(result):
+            self._toolbar_chooser = None
+            if result:
+                options = dlg.options
+                settings.update({CHOSEN: True, LAYOUT_KEY: options.value(), **options.commit_extras()})
+                if self._editor_vc is vc:
+                    vc.builder_dock().configure()
+                other = getattr(self, "_settings_dlg", None)
+                if other is not None and not other.toolbar_options.dirty:
+                    other.toolbar_options.set_value(options.value())
+                    other._applied[LAYOUT_KEY] = options.value()
+            else:
+                settings.set(CHOSEN, True)
+            dlg.deleteLater()
+
+        dlg.finished.connect(finish)
+        dlg.show()
+        dlg.raise_()
 
     def _on_editor_atom_groups_changed(self, doc, groups):
         """编辑模式下原子群/冻结状态变更时实时回写 doc 真源，消除双副本割裂。"""
@@ -4148,7 +2616,12 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
             return
         from display.viewport3d import copy_camera_state, measure_px_per_angstrom
 
+        if getattr(self, "_appearance_dlg", None) is not None:
+            self._appearance_dlg.close()
         vc = self._editor_vc
+        if getattr(self, "_toolbar_chooser", None) is not None:
+            self._toolbar_chooser.reject()
+        vc.builder_dock().cancel_gesture()
         vc._finish_gimbal_interaction()
         self._close_structure_panels()
         vc._live_end()
@@ -4514,39 +2987,8 @@ class MainWindow(V2BridgeMixin, AnalysisMixin, QMainWindow):
     # ---------------------------------------------------------------- 面板回调
 
     def _on_quality(self, name: str):
-        settings.set("mesh_quality", name)
-        self._quality = name
-        canvases: list = []
-        seen_ids: set[int] = set()
-        for d in getattr(self, "_docs", ()):
-            cv = d.get("canvas")
-            if cv is not None and id(cv) not in seen_ids:
-                seen_ids.add(id(cv))
-                canvases.append(cv)
-        if getattr(self, "canvas", None) is not None and id(self.canvas) not in seen_ids:
-            seen_ids.add(id(self.canvas))
-            canvases.append(self.canvas)
-        for cv in canvases:
-            if hasattr(cv, "set_mesh_quality"):
-                cv.set_mesh_quality(name)
-            elif len(cv.symbols):
-                cv._quality = name
-                if hasattr(cv, "_rebuild_meshes"):
-                    cv._rebuild_meshes()
-                    cv.update()
-                else:
-                    cv.load_structure(
-                        cv.symbols, cv.coords, name, preserve_view=True,
-                        bond_overrides=cv.bond_overrides)
-        for d in getattr(self, "_docs", ()):
-            op = d.get("orbital_panel")
-            if op is not None and hasattr(op, "sync_from_canvas"):
-                op.sync_from_canvas(d.get("canvas"), mesh_quality=name)
-        if getattr(self, "_editing", False) and getattr(self, "_editor_vc", None) is not None:
-            try:
-                self._editor_vc.apply_appearance(quality=name)
-            except Exception:  # noqa: BLE001
-                swallowed("app.main._on_quality")
+        if name != self._quality:
+            self._sync_appearance_to_all_views(quality=name)
 
     def _on_labels(self, on: bool):
         if getattr(self, "_editing", False) and self._editor_vc is not None:

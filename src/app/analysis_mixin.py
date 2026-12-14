@@ -887,6 +887,7 @@ class AnalysisMixin:
         if st.get("playing"):
             if hasattr(self.canvas, "set_animation_mode"):
                 self.canvas.set_animation_mode(True)
+            self._vib_last_tick = None
             self._vib_timer.start()
         else:
             self._vib_timer.stop()
@@ -900,7 +901,13 @@ class AnalysisMixin:
         modes, amps = self._vib_active
         from modules.vibration_viewer import displacement, displacement_stats
         disp = displacement(modes, amps, animate=animate, t=self._vib_t)
-        self.canvas.set_coords(self._vib_base + disp)
+        if animate and len(modes) == 1 and getattr(self.canvas, "_instanced", False):
+            import math
+            phase = float(amps[0]) * math.sin(2. * math.pi * self._vib_t) if modes[0].freq else 0.
+            self.canvas.set_coords(self._vib_base + disp,
+                                   motion=(self._vib_base, modes[0].vectors, phase))
+        else:
+            self.canvas.set_coords(self._vib_base + disp)
         stats = displacement_stats(disp)
         self.vib_panel.set_stats(stats["max"], stats["rms"])
 
@@ -911,8 +918,14 @@ class AnalysisMixin:
         # Vispy drains queued buffer uploads on draw. A minimized or hidden
         # canvas cannot draw, so generating frames would accumulate memory.
         if not self._animation_canvas_visible():
+            self._vib_last_tick = None
             return
-        self._vib_t = (self._vib_t + 0.022) % 1.0e6
+        import time
+        now = time.monotonic()
+        then = getattr(self, "_vib_last_tick", None)
+        elapsed = min(.06, now - then) if then is not None else .016
+        self._vib_last_tick = now
+        self._vib_t = (self._vib_t + 1.1 * elapsed) % 1.0e6
         self._apply_vibration(animate=True)
 
     def _stop_vibration(self):

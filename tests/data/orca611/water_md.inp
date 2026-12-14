@@ -1,0 +1,11 @@
+! HF STO-3G MD
+%md
+ Timestep 0.5_fs
+ Initvel 280_K
+ Run 5
+end
+* xyz 0 1
+O 0 0 0
+H 0.96 0 0
+H -0.24 0.93 0
+*

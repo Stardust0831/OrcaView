@@ -2,6 +2,8 @@
 """Molecular surfaces (VDW / SAS / SES / ESP) with selectable fineness and Gaussian .cube export."""
 from __future__ import annotations
 
+from core.cancellation import checkpoint
+
 import io
 import os
 from pathlib import Path
@@ -76,6 +78,7 @@ def _sphere_field(grid, coords, radii, *, margin: float | None = None):
     m = float(margin) if margin is not None else float(PROBE_RADIUS + 2 * grid.step)
     field = np.full(grid.shape, m, dtype=np.float32)
     for center, radius in zip(coords, radii):
+        checkpoint()
         indices = [slice(np.searchsorted(values, coord - radius - m),
                          np.searchsorted(values, coord + m + radius, side="right"))
                    for values, coord in zip(axes, center)]
@@ -96,6 +99,7 @@ def _promolecular_density_field(grid, coords, radii):
     pad = 2.2     # Å，超越 rvdw+2.2 Å 处贡献 < 4e-7，可安全截断加速
     field = np.zeros(grid.shape, dtype=np.float32)
     for center, radius in zip(coords, radii):
+        checkpoint()
         cutoff = float(radius) + pad
         indices = [slice(np.searchsorted(values, coord - cutoff),
                          np.searchsorted(values, coord + cutoff, side="right"))
@@ -136,6 +140,7 @@ def _erode_envelope(field, step, radius):
     pos_inf = np.int32(2 * nx + reach + 2)
     y_slab = max(1, min(ny, 262_144 // max(1, nx * nz)))
     for y0 in range(0, ny, y_slab):
+        checkpoint()
         y1 = min(ny, y0 + y_slab)
         out_mask = field[:, y0:y1, :] > thresh
         fwd = np.where(out_mask, idx_x, neg_inf)
@@ -153,6 +158,7 @@ def _erode_envelope(field, step, radius):
     ky = min(reach, ny - 1)
     kz = min(reach, nz - 1)
     for x0 in range(0, nx, x_slab):
+        checkpoint()
         x1 = min(nx, x0 + x_slab)
         s_in = d2[x0:x1]
         s_mid = s_in.copy()
@@ -393,6 +399,7 @@ def _compute_esp_grid(grid: Grid, coords: np.ndarray, charges: np.ndarray) -> np
     cz = coords_b[None, None, None, :, 2]
 
     for x0 in range(0, nx, slab):
+        checkpoint()
         x1 = min(nx, x0 + slab)
         xx = ax_x[x0:x1, None, None, None]
         dx = xx - cx
@@ -412,6 +419,7 @@ def _eval_esp_at_points(points_ang: np.ndarray, coords: np.ndarray,
     out = np.zeros(len(pts_b), dtype=np.float64)
     batch = 8192
     for i0 in range(0, len(pts_b), batch):
+        checkpoint()
         i1 = min(len(pts_b), i0 + batch)
         diff = pts_b[i0:i1, None, :] - c_b[None, :, :]
         dist = np.sqrt(np.einsum("ijk,ijk->ij", diff, diff) + 1e-6)
@@ -569,6 +577,7 @@ def _try_orca_exact_esp(source_path: str | None, quality: str,
 
             # 1) orca_plot 生成电子密度 .cube：1(类型)→2(电子密度)→4(网格点数)→5(格式)→7(Gaussian cube)→11(生成)→12(退出)
             script = f"1\n2\n4\n{n_grid}\n5\n7\n11\n12\n"
+            checkpoint()
             subprocess.run(
                 [str(orca_plot), "mol.gbw", "-i"],
                 input=script, text=True, cwd=str(tdir),
@@ -595,6 +604,7 @@ def _try_orca_exact_esp(source_path: str | None, quality: str,
                 fh.write(f"{len(pts_b)}\n".encode("ascii"))
                 np.savetxt(fh, pts_b, fmt="%.6f %.6f %.6f")
 
+            checkpoint()
             subprocess.run(
                 [str(orca_vpot), "mol.gbw", "mol.scfp", "mol.vpot.xyz", "mol.vpot.out"],
                 cwd=str(tdir),
@@ -615,6 +625,7 @@ def _try_orca_exact_esp(source_path: str | None, quality: str,
             pot = raw_vpot.reshape(n_pts, n_cols)[:, -1].reshape(grid.shape)
 
             # 3) 写出标准 Gaussian ESP .cube 并提取精确 ρ = 0.001 e/bohr³ 表面
+            checkpoint()
             saved = write_gaussian_cube(
                 out_cube_path, symbols, coords, grid, pot,
                 comment1="ORCA View Exact QM Electrostatic Potential (orca_plot + orca_vpot)",
@@ -645,6 +656,7 @@ def _try_orca_exact_esp(source_path: str | None, quality: str,
             mesh["esp_source"] = "精确波函数格点计算"
             return mesh
     except Exception:  # noqa: BLE001
+        checkpoint()
         return None
 
 
@@ -703,6 +715,7 @@ def molecular_surface(symbols, coords, kind, *, quality: str = "medium",
                 "Gasteiger 电荷": "Gasteiger charges",
                 "电负性估算电荷": "Electronegativity charges",
             }.get(q_label, "Atomic charges")
+            checkpoint()
             saved = write_gaussian_cube(
                 target_cube, list(symbols), xyz, grid, esp_grid,
                 comment1=f"ORCA View Electrostatic Potential ({ascii_tag})",

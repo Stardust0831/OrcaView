@@ -121,6 +121,7 @@ class TriadInlinePopover(QFrame):
         initial_text: str | None = None,
     ):
         super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation, True)
         self.setObjectName("triadInlinePopover")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._kind = kind

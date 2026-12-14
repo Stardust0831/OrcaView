@@ -11,6 +11,8 @@
 """
 from __future__ import annotations
 
+from core.cancellation import checkpoint
+
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from threading import BoundedSemaphore
@@ -65,6 +67,7 @@ def parse_file(path: str | Path, *, output_dir: str | Path | None = None,
                progress: Callable[[int, str], None] | None = None) -> dict:
     """解析任意合法输入文件并可选归置分片 JSON 到磁盘（命中 mtime/size 缓存时 <20 ms 秒回）。"""
     p = Path(path)
+    checkpoint()
     revision = source_revision(p) if write_json else None
     if use_cache:
         cached = read_cached_sharded_json(p, schema_version=SCHEMA_VERSION, output_dir=output_dir, summary_only=summary_only)
@@ -113,6 +116,7 @@ def parse_file(path: str | Path, *, output_dir: str | Path | None = None,
     else:
         raise ValueError(f"无法识别为合法的量子化学输入/结构文件：{p.name}")
 
+    checkpoint()
     if write_json:
         if async_write and _CACHE_SLOTS.acquire(blocking=False):
             doc_snap = dict(doc)
@@ -145,21 +149,32 @@ def parse_file(path: str | Path, *, output_dir: str | Path | None = None,
 
 def parse_files(paths: list[str | Path], *, output_dir: str | Path | None = None,
                 write_json: bool = True,
+                summary_only: bool = False,
                 progress: Callable[[int, str], None] | None = None) -> dict:
     """批量解析多个文件并自动识别热力学组合计算配对。"""
     docs: list[dict] = []
     errors: list[dict] = []
     total = max(1, len(paths))
     for idx, p in enumerate(paths):
+        checkpoint()
         def _sub_prog(pct: int, stage: str, i: int = idx):
             if progress:
                 overall = int(((i + pct / 100.0) / total) * 90)
                 progress(overall, f"[{i + 1}/{total}] {stage}")
 
         try:
-            docs.append(parse_file(p, output_dir=output_dir, write_json=write_json,
-                                   progress=_sub_prog))
+            doc = parse_file(p, output_dir=output_dir, write_json=write_json,
+                             summary_only=summary_only, progress=_sub_prog)
+            if summary_only:
+                # Retain only fields used by batch rows and composite matching.
+                # Release each trajectory and normal-mode matrix before the next file.
+                fields = ("geometry", "source_file", "source_path", "task", "route", "final_energy",
+                          "converged", "terminated_normally", "thermochemistry", "charge",
+                          "multiplicity", "memory_mb", "frequencies")
+                doc = {k: doc[k] for k in fields if k in doc}
+            docs.append(doc)
         except Exception as exc:  # noqa: BLE001
+            checkpoint()
             errors.append({"path": str(p), "error": str(exc)})
 
     if progress:

@@ -46,6 +46,41 @@ class SymmetryTests(unittest.TestCase):
         res_tight = detect_point_group(syms, sym_coords, tolerance=0.01)
         self.assertEqual(res_tight.point_group, "C2v")
 
+    def test_rotated_icosahedron_and_higher_rings(self):
+        phi = (1 + math.sqrt(5)) / 2
+        ico = [np.roll([0., x, y * phi], k) for k in range(3)
+               for x in (-1, 1) for y in (-1, 1)]
+        coords = _rotated(ico)
+        syms = ["B"] * 12
+        self.assertEqual(detect_point_group(syms, coords, 1e-8).point_group, "Ih")
+        frame = build_symmetry_frame(syms, coords, "Ih")
+        self.assertEqual(len(frame.ops), 120)
+        self.assertEqual(frame.orbits, [list(range(12))])
+        for op, perm in zip(frame.ops, frame.perms):
+            rel = coords - frame.com
+            np.testing.assert_allclose(rel @ op.T, rel[perm], atol=1e-9)
+        for n in (7, 8, 10, 12):
+            ring = _rotated([[2 * math.cos(k * math.tau / n), 2 * math.sin(k * math.tau / n), 0]
+                             for k in range(n)], n)
+            res = detect_point_group(["C"] * n, ring, 1e-8)
+            self.assertEqual(res.point_group, f"D{n}h")
+            self.assertIn(f"C{n}v", res.candidates)
+
+    def test_perturbed_octahedron_refines_axes_and_respects_tolerance(self):
+        syms = ["S"] + ["F"] * 6
+        exact = np.vstack([np.zeros(3), np.eye(3), -np.eye(3)])
+        for seed in (2, 7, 11):
+            pts = _rotated(exact + np.random.default_rng(seed).normal(size=(7, 3)) * .006, seed)
+            res = detect_point_group(syms, pts, .05)
+            self.assertEqual(res.point_group, "Oh")
+            proj = symmetrize(syms, pts, "Oh", tolerance=.05)
+            self.assertAlmostEqual(np.linalg.norm(pts - proj, axis=1).max(), res.max_shift)
+            self.assertLessEqual(res.max_shift, .05)
+            self.assertEqual(detect_point_group(syms, proj, 1e-8).point_group, "Oh")
+            np.testing.assert_allclose(symmetrize(syms, proj, "Oh"), proj, atol=1e-9)
+        # 同一组坐标换一个元素，不得跨元素等同。
+        self.assertEqual(detect_point_group(["S", "Cl"] + ["F"] * 5, _rotated(exact)).point_group, "C4v")
+
     def test_distorted_water_can_be_promoted(self):
         syms = ["O", "H", "H"]
         coords = _rotated([[0, 0, 0], [.76, .58, 0], [-.88, .58, 0]])
@@ -140,6 +175,33 @@ class SymmetryWidgetTests(unittest.TestCase):
             self.app.processEvents()
             time.sleep(0.001)
         self.assertTrue(condition())
+
+    def test_promotion_is_previewed_and_requires_explicit_projection(self):
+        coords = np.array([[0, 0, 0], [.76, .58, 0], [-.88, .58, 0]])
+        widget = build_widget(["O", "H", "H"], coords)
+        try:
+            self._wait_until(widget.btn_sym.isEnabled)
+            self.assertEqual(widget._last.point_group, "Cs")
+            self.assertEqual(widget.combo_constrain.findData("C2v"), -1)
+            self.assertEqual(widget.combo_target.currentData(), "C2v")
+            self.assertIn("RMSD", widget.lbl_preview.text())
+            self.assertIn("0.15", widget.combo_target.currentText())
+            widget.combo_tol.setCurrentIndex(2)
+            self._wait_until(widget.btn_sym.isEnabled)
+            widget.btn_constrain.click()
+            self.assertFalse(widget.session.is_constraining())
+            np.testing.assert_array_equal(widget._coords, coords)
+            widget.btn_sym.click()
+            self._wait_until(widget.btn_sym.isEnabled)
+            self.assertFalse(widget.session.is_constraining())
+            widget.btn_constrain.click()
+            self.assertTrue(widget.session.is_constraining())
+            self.assertTrue(widget.session.matches_frame(widget._symbols, widget._coords))
+            widget.set_structure([], np.empty((0, 3)))
+            self.assertFalse(widget.session.is_constraining())
+            self.assertFalse(widget.btn_constrain.isEnabled())
+        finally:
+            widget.deleteLater()
 
     def test_analysis_runs_in_background_and_displays_latest_structure(self):
         release, started = threading.Event(), threading.Event()
@@ -319,6 +381,53 @@ class SymmetryConstraintTests(unittest.TestCase):
         )
         self.assertEqual(len(add_syms2), 1)
         self.assertAlmostEqual(add_pts2[0, 0], 0.0, places=6)
+
+    def test_constraint_rejects_mismatched_symbols_geometry_and_hidden_relaxation(self):
+        syms = ["O", "H", "H"]
+        coords = np.array([[0, 0, 0], [.76, .58, 0], [-.88, .58, 0]])
+        self.assertIsNone(build_symmetry_frame(syms, coords, "C2v", .01))
+        with self.assertRaises(ValueError):
+            symmetrize(syms, coords, "C2v", tolerance=.01)
+        session = SymmetryConstraintSession()
+        session.enabled, session.scope, session.constrained_pg = True, "all", "C2v"
+        proj = symmetrize(syms, coords, "C2v", tolerance=.15)
+        self.assertIsNotNone(session.ensure_frame(syms, proj))
+        self.assertIsNone(session.ensure_frame(["O", "H", "F"], proj))
+        with self.assertRaises(ValueError):
+            session.constrain_coords(syms, coords, coords + .1)
+        self.assertIsNone(session.frame)
+
+    def test_drag_preview_uses_frozen_frame_and_rotation_about_fixed_center(self):
+        syms = ["S"] + ["F"] * 6
+        coords = np.vstack([np.zeros(3), np.eye(3), -np.eye(3)])
+        session = SymmetryConstraintSession()
+        session.enabled, session.scope, session.constrained_pg = True, "all", "D4h"
+        frame = session.ensure_frame(syms, coords)
+        orig = frame.principal_axis.copy()
+        rotation, _ = np.linalg.qr(np.random.default_rng(16).normal(size=(3, 3)))
+        rotated = coords @ rotation.T
+        for _ in range(4):
+            np.testing.assert_allclose(session.preview_coords(syms, coords, rotated), rotated)
+        np.testing.assert_array_equal(frame.principal_axis, orig)
+        np.testing.assert_allclose(session.constrain_coords(syms, coords, rotated), rotated)
+        np.testing.assert_allclose(frame.principal_axis, rotation @ orig, atol=1e-8)
+        pair = next(orbit for orbit in frame.orbits if len(orbit) == 2)
+        edited = rotated.copy()
+        edited[pair[0]] *= 1.1
+        preview = session.preview_coords(syms, rotated, edited)
+        np.testing.assert_allclose(preview[pair[1]], rotated[pair[1]] * 1.1)
+        np.testing.assert_allclose(session.constrain_coords(syms, rotated, edited), preview)
+        self.assertIs(session.refresh_frame(syms, preview), frame)
+
+    def test_linear_and_colliding_additions_are_atomic(self):
+        coords = np.array([[-1., 0, 0], [0, 0, 0], [1., 0, 0]])
+        frame = build_symmetry_frame(["O", "C", "O"], coords, "D∞h")
+        for point in ([0, 2., 0], [1., 0, 0]):
+            with self.assertRaises(ValueError):
+                symmetry_images_for_additions(frame, ["F"], [point], coords)
+        syms, pts = symmetry_images_for_additions(frame, ["F"], [[2., 0, 0]], coords)
+        self.assertEqual(syms, ["F", "F"])
+        np.testing.assert_allclose(pts[0], -pts[1], atol=1e-9)
 
     def test_rigid_rotation_preserves_constrained_frame_without_snapback(self):
         syms = ["O", "H", "H"]

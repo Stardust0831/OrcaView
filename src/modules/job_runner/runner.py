@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from core import settings
+from core.i18n import tr
 
 CREATE_NO_WINDOW = 0x08000000
 
@@ -55,6 +56,9 @@ def detect_orca_dir() -> str:
 
 
 def orca_exe(orca_dir: str | None = None) -> str:
+    if orca_dir is None:
+        from core.orca_scheduler import find_orca_exe
+        return find_orca_exe() or ""
     d = orca_dir or detect_orca_dir()
     if not d:
         return ""
@@ -83,21 +87,21 @@ def launch(inp_path: str | Path, orca_dir: str | None = None):
     exe = orca_exe(orca_dir)
     if not exe:
         raise FileNotFoundError(
-            "未检测到 orca.exe，请在设置中指定 ORCA 安装目录或配置环境变量 ORCA_PATH"
+            tr("未检测到 orca.exe，请在设置中指定 ORCA 安装目录或配置环境变量 ORCA_PATH")
         )
     inp = Path(inp_path).resolve()
     if not inp.is_file():
-        raise FileNotFoundError(f"输入文件不存在：{inp}")
+        raise FileNotFoundError(tr("输入文件不存在：{inp}", inp=inp))
     out_file = inp.with_suffix(".out")
     kwargs: dict = {}
     if os.name == "nt":
         kwargs["creationflags"] = CREATE_NO_WINDOW
     if inp.with_suffix(".gbw").exists():
-        raise FileExistsError("同名 .gbw 已存在。请使用新的输入文件名。")
+        raise FileExistsError(tr("同名 .gbw 已存在。请使用新的输入文件名。"))
     try:
         fout = out_file.open("xb")
     except FileExistsError as exc:
-        raise FileExistsError("同名 .out 已存在。请监控该输出或另存为新的输入文件名。") from exc
+        raise FileExistsError(tr("同名 .out 已存在。请监控该输出或另存为新的输入文件名。")) from exc
     try:
         with fout:
             proc = subprocess.Popen(
@@ -152,26 +156,51 @@ def run_orca_2mkl(
     kwargs: dict = {}
     if os.name == "nt":
         kwargs["creationflags"] = CREATE_NO_WINDOW
+    import tempfile
+    from core.cancellation import checkpoint
+    # Stage in the source directory. Cancelling never leaves a same-name
+    # partial .molden file to be mistaken for a valid conversion on reopen.
+    source = Path(str(base) + ".gbw")
+    target = Path(str(base) + (".molden" if molden_mode == "molden" else ".molden.input"))
     try:
-        subprocess.run(
-            [exe, base.name, "-molden"],
-            cwd=str(base.parent),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=300,
-            **kwargs,
-        )
-    except Exception:  # noqa: BLE001
-        return None
-    produced = Path(str(base) + ".molden.input")
-    if molden_mode == "molden" and produced.is_file():
-        target = Path(str(base) + ".molden")
-        try:
-            os.replace(str(produced), str(target))
+        with tempfile.TemporaryDirectory(dir=base.parent, prefix=".ov-2mkl-") as tmp:
+            copy = Path(tmp) / "input.gbw"
+            checkpoint()
+            try:
+                os.link(source, copy)
+            except OSError:
+                with source.open("rb") as src, copy.open("wb") as dst:
+                    while block := src.read(1024 * 1024):
+                        checkpoint()
+                        dst.write(block)
+            checkpoint()
+            with subprocess.Popen([exe, "input", "-molden"], cwd=tmp,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  **kwargs) as proc:
+                try:
+                    for _ in range(1500):
+                        checkpoint()
+                        try:
+                            code = proc.wait(timeout=.2)
+                        except subprocess.TimeoutExpired:
+                            continue
+                        if code:
+                            return None
+                        break
+                    else:
+                        return None
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait()
+            produced = Path(tmp) / "input.molden.input"
+            if not produced.is_file() or not produced.stat().st_size:
+                return None
+            checkpoint()
+            os.replace(produced, target)
             return str(target)
-        except OSError:
-            return str(produced)
-    return str(produced) if produced.is_file() else None
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def scan_scratch_usage(job_dir: str | Path, job_stem: str = "") -> tuple[float, int]:

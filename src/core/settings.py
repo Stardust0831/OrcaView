@@ -53,12 +53,20 @@ _DEFAULTS = {
     "bg_color": "#FFFFFF",
     "orca_dir": "",
     "wsl_orca_dir": "",            # WSL / Linux 子系统内 ORCA 目录（如 /opt/orca）
+    "ssh_scheduler": {},
+    "ssh_presets": {},
+    "ssh_profile": {},             # 仅主机、端口、用户名、本地密钥路径和临时副本选项
     "nbo_exe_path": "",            # 外部 NBO 可执行程序路径（可选）
     "auto_molden": "molden",
     "default_nprocs": 16,
     "default_maxcore_mb": 1500,
     "orbital_classic_preset": "semi_red_blue",
     "orbital_quality": "medium",
+    "orbital_gpu": False,
+    "view_detail": False,
+    "view_oit": False,
+    "view_ssao": False,
+    "adaptive_preview": False,
     "mouse_invert_zoom": False,
     "mouse_zoom_speed": 1.0,
     "export_format": "png",        # png | tiff | jpg | bmp
@@ -199,10 +207,17 @@ def get(key: str, default=None):
 
 def set(key: str, value) -> None:  # noqa: A001 —— 对外 API 就叫 set
     """写一个设置（立即原子落盘）。"""
+    update({key: value})
+
+
+def update(values: dict) -> None:
+    """Save one preferences transaction without rewriting the file for each control."""
     data = _load_data()
-    data[key] = value
+    if all(key in data and data[key] == val for key, val in values.items()):
+        return
+    data.update(values)
     data["defaults_rev"] = _DEFAULTS_REV
-    _write_data(data)   # 设置写不进去不致命，静默
+    _write_data(data)
 
 
 def data_root() -> str:

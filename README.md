@@ -7,7 +7,7 @@
 **所算即所见**<br>
 <sub>面向量子化学程序 ORCA 3.0 – 7.0 的可视化 · 建模 · 作业工作台</sub>
 
-<a href="https://github.com/supereigen/OrcaView/releases/download/v1.0.6/ORCA-View-v1.0.6-win64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows-2563EB?style=for-the-badge&logo=windows&logoColor=white"></a>
+<a href="https://github.com/supereigen/OrcaView/releases/download/v1.0.8/ORCA-View-v1.0.8-win64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows-2563EB?style=for-the-badge&logo=windows&logoColor=white"></a>
 &nbsp;
 <a href="https://github.com/supereigen/OrcaView/releases/download/v1.0.5/ORCA-View-v1.0.5-linux64-setup.tar.gz"><img alt="Download for Linux" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Linux-334155?style=for-the-badge&logo=linux&logoColor=white"></a>
 <br>
@@ -42,16 +42,15 @@
 </td>
 <td width="33%" valign="top">
 
-### ⚙️ 从建模到提交
-<sub>结构搭建、输入文件生成、计算提交与进度查看，均可在同一软件中完成。</sub><br>
-<sub><i>注：SSH 监控集群作业功能开发中</i></sub>
+### ⚙️ 从编辑到监控
+<sub>编辑分子、生成输入文件，在本机或超算集群上运行 ORCA，随时查看计算进度。</sub>
 
 </td>
 </tr>
 </table>
 
 > [!NOTE]
-> OrcaView 目前是**公开测试版（v1.0.6）**，功能还在持续迭代。欢迎在 [Issues](https://github.com/supereigen/OrcaView/issues) 反馈问题或建议。
+> OrcaView 目前是**公开测试版（v1.0.8）**，功能还在持续迭代。欢迎在 [Issues](https://github.com/supereigen/OrcaView/issues) 反馈问题或建议。
 
 ## 功能
 
@@ -81,8 +80,8 @@
 - **热力学**：可在指定温度与压力下重新计算热力学量，支持准 RRHO 校正。
 - **电子结构**：Mulliken、Löwdin、Hirshfeld、MBIS、NBO 等电荷与键级分析，以及 EPR、溶剂化、CASSCF 等结果。
 
-### 三维建模与片段库
-<sub>分子结构的搭建、修改与预优化。</sub>
+### 分子编辑与片段库
+<sub>经典工具盘 &nbsp;·&nbsp; 双列工具盘 &nbsp;·&nbsp; 横向编辑栏 &nbsp;·&nbsp; 竖向工具带 &emsp; <a href="docs/modeling-shortcuts.zh-CN.md#工具栏布局与轮盘">布局与轮盘 →</a></sub>
 
 <table>
 <tr>
@@ -91,24 +90,26 @@
 </tr>
 </table>
 
-- **导入结构式**：支持 SMILES、Molfile、SDF、CDXML、CDX，自动生成三维结构。
-- **结构调整**：可设定键长、键角与二面角，支持点群识别与对称化。
+- **编辑模式**　常规模式点选工具，现代模式还可按住 <kbd>Tab</kbd> 或长按左键，用轮盘切换元素、构型和片段位点。
+- **导入结构式**　支持 SMILES、Molfile、SDF、CDXML、CDX，自动生成三维结构。
+- **结构调整**　可设定键长、键角与二面角，支持点群识别与对称化。
 
 ### 输入生成与作业监控
-<sub>输入文件生成、计算提交与运行进度查看。</sub>
+<sub>本地任务 &nbsp;·&nbsp; SSH 输出文件 &nbsp;·&nbsp; SSH 作业队列 &emsp; <a href="docs/ssh-monitor.zh-CN.md">集群配置指南 →</a></sub>
 
 <img src="assets/screenshots/job-monitor.png" width="100%" alt="实时作业监控">
 
-- **输入向导**：涵盖常见计算任务，提供计算模板与关键词说明，也可由已有输出文件生成输入文件。
-- **实时监控**：显示几何优化与 SCF 收敛曲线及运行日志，选中任一步即可查看对应的三维结构。
-- **ORCA 配套工具**：可调用本机已安装的 `orca_2mkl`、`orca_plot` 等程序，支持 WSL。
+- **输入向导**　涵盖常见计算任务，提供计算模板与关键词说明，也可由已有输出文件生成输入文件。
+- **超算集群**　通过 SSH 提交作业、查看队列并跟踪 ORCA 输出。内置 Slurm、PBS、LSF 模板，也可自定义调度命令。
+- **实时监控**　显示几何优化与 SCF 收敛曲线及运行日志，选中任一步即可查看对应的三维结构。
+- **ORCA 配套工具**　可调用本机已安装的 `orca_2mkl`、`orca_plot` 等程序，支持 WSL。
 
 ## 下载安装
 
 | 平台 | 安装包 | 大小 | |
 | :-- | :-- | :-: | :-- |
-| Windows | [`win64-setup.exe`](https://github.com/supereigen/OrcaView/releases/download/v1.0.6/ORCA-View-v1.0.6-win64-setup.exe) | 51 MB | 安装向导，**推荐** |
-| Windows | [`win64-portable.zip`](https://github.com/supereigen/OrcaView/releases/download/v1.0.6/ORCA-View-v1.0.6-win64-portable.zip) | 48 MB | 免安装，解压即用 |
+| Windows | [`win64-setup.exe`](https://github.com/supereigen/OrcaView/releases/download/v1.0.8/ORCA-View-v1.0.8-win64-setup.exe) | 52 MB | 安装向导，**推荐** |
+| Windows | [`win64-portable.zip`](https://github.com/supereigen/OrcaView/releases/download/v1.0.8/ORCA-View-v1.0.8-win64-portable.zip) | 49 MB | 免安装，解压即用 |
 | Linux | [`linux64-setup.tar.gz`](https://github.com/supereigen/OrcaView/releases/download/v1.0.5/ORCA-View-v1.0.5-linux64-setup.tar.gz) | 68 MB | x86_64 |
 
 ```bash
@@ -129,9 +130,10 @@ cd ORCA-View-v1.0.5-linux64-setup && ./setup.sh
 
 ## 快速上手
 
-1. **打开文件**：将 ORCA 输出文件或结构文件拖入主窗口。
-2. **分析与出图**：在右侧面板切换分析页面，右键画布可导出 PNG、SVG 或 PDF。
-3. **建模与计算**：在左栏点击「建模」搭建结构，按 <kbd>W</kbd> 调出万向节进行调整，再点击「创建输入文件」提交计算。
+1. **打开文件**　将 ORCA 输出文件或结构文件拖入主窗口。
+2. **分析与出图**　在右侧面板切换分析页面，右键画布可导出 PNG、SVG 或 PDF。
+3. **分子编辑**　在左栏选择「分子编辑」，首次进入可选布局与交互模式。按 <kbd>W</kbd> 调出万向节调整结构。
+4. **提交与监控**　在「创建输入文件」中选择本机或 SSH，提交后从「作业监控」查看进度。
 
 <details>
 <summary>常用快捷键</summary>
@@ -142,8 +144,8 @@ cd ORCA-View-v1.0.5-linux64-setup && ./setup.sh
 | <kbd>Shift</kbd> + 左键 / 中键拖动 | 平移 |
 | 滚轮 | 以光标为中心缩放 |
 | <kbd>Ctrl</kbd> + 左键 | 点选或框选原子 |
-| <kbd>Alt</kbd> + <kbd>Shift</kbd> + 左键拖动 | 平移单个原子（建模模式） |
-| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + 左键拖动 | 旋转单个片段（建模模式） |
+| <kbd>Alt</kbd> + <kbd>Shift</kbd> + 左键拖动 | 平移单个原子（分子编辑模式） |
+| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + 左键拖动 | 旋转单个片段（分子编辑模式） |
 | <kbd>W</kbd> | 调出或锁定万向节 |
 | <kbd>G</kbd> / <kbd>H</kbd> | UFF 力场优化 / 自动补氢 |
 | 右键 | 上下文菜单 |

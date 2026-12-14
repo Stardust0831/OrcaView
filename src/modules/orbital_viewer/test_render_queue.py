@@ -50,6 +50,29 @@ class RenderQueueTests(unittest.TestCase):
         self.assertIsNotNone(q._get_surf_cache(1, .02))
         self.assertIsNotNone(q._get_surf_cache(2, .02))
 
+    def test_adaptive_preview_never_replaces_final_grid_or_meshes(self):
+        from .preview_grid import PreviewGrid
+        q = self.q
+        q.grid = Mock(size=1_500_000, step=.1)
+        q.molden.coords = np.array([[-4., 0., 0.], [4., 0., 0.]])
+        q._disk_cache.get.return_value = None
+        preview, final = np.ones(3), np.zeros(10)
+        q.evaluator.values_on_grid.side_effect = [preview, final]
+        with patch.object(rq.settings, "get", return_value=True), \
+                patch.object(rq, "extract_both", side_effect=[["preview"], ["final"]]), \
+                patch.object(rq, "_prepare_surfaces_background"):
+            q._show_orbital(0)
+            work, done = self.tasks.pop()
+            result = work()
+            done(result, None)
+        a, b = q.evaluator.values_on_grid.call_args_list
+        self.assertIsInstance(a.args[1], PreviewGrid)
+        self.assertIs(b.args[1], q.grid)
+        q._disk_cache.put_async.assert_called_once_with(0, q.grid, final)
+        q._disk_cache.put_surfaces_async.assert_called_once_with(0, q.grid, q._iso, ["final"])
+        self.assertEqual(self.surfaces[0, q._iso], ["final"])
+        q._present_surfaces.assert_called_once_with(["final"], False)
+
     def test_late_result_after_cache_hit(self):
         q = self.q
         q._show_orbital(0)

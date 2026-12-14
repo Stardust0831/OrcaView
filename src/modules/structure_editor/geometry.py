@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from vendor.orcaview.molecule import icosphere
+
 from .model import color as _cpk_color, covalent_radius as _covalent_radius
 
 # 网格质量档位：{名字: (球细分, 圆柱径向段数)}
@@ -19,55 +21,6 @@ QUALITY = {
     "ultra":    (4, 32),   # 高清  5120 面/原子
     "extreme":  (5, 36),   # 极致 20480 面/原子
 }
-
-
-# ---------------------------------------------------------------- 球模板
-
-def icosphere(subdiv: int) -> tuple[np.ndarray, np.ndarray]:
-    """单位 icosphere。返回 (verts (V,3), faces (F,3))。"""
-    t = (1.0 + 5.0 ** 0.5) / 2.0
-    verts = np.array([
-        [-1,  t,  0], [1,  t,  0], [-1, -t,  0], [1, -t,  0],
-        [0, -1,  t], [0,  1,  t], [0, -1, -t], [0,  1, -t],
-        [t,  0, -1], [t,  0,  1], [-t,  0, -1], [-t,  0,  1],
-    ], dtype=np.float64) / np.sqrt(1 + t * t)
-    faces = np.array([
-        [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
-        [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
-        [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
-        [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
-    ], dtype=np.int64)
-    for _ in range(subdiv):
-        verts, faces = _subdivide(verts, faces)
-    return verts, faces
-
-
-def _subdivide(verts: np.ndarray, faces: np.ndarray):
-    """每面 1 分 4；边中点按无序键缓存合并（保证平滑着色无缝）。"""
-    cache: dict[tuple[int, int], int] = {}
-    new_points: list[np.ndarray] = []
-
-    def mid_idx(i: int, j: int) -> int:
-        key = (i, j) if i < j else (j, i)
-        idx = cache.get(key)
-        if idx is None:
-            m = verts[i] + verts[j]
-            m = m / np.linalg.norm(m)
-            idx = len(verts) + len(new_points)
-            new_points.append(m)
-            cache[key] = idx
-        return idx
-
-    new_faces = []
-    for a, b, c in faces:
-        ab, bc, ca = mid_idx(a, b), mid_idx(b, c), mid_idx(c, a)
-        new_faces.append((a, ab, ca))
-        new_faces.append((b, bc, ab))
-        new_faces.append((c, ca, bc))
-        new_faces.append((ab, bc, ca))
-    if new_points:
-        verts = np.vstack([verts, np.array(new_points)])
-    return verts, np.array(new_faces, dtype=np.int64)
 
 
 # ---------------------------------------------------------------- 圆柱模板

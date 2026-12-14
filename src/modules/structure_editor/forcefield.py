@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+from core.cancellation import checkpoint
+
 from core.i18n import tr
 from .model import Structure
 
@@ -78,6 +80,7 @@ def _optimize_ov_native(struct: Structure, indices: list[int] | None,
     bonds = [(b.i, b.j) for b in bond_objs]
     orders = [1.5 if b.order == 15 else float(b.order) for b in bond_objs]
     fixed = sorted(set(range(n)) - set(indices)) if indices is not None else None
+    checkpoint()
     res = optimize_native(
         symbols, coords,
         bonds=bonds or None,
@@ -187,6 +190,7 @@ def _optimize_fallback(struct, indices, max_iters):
         e0 = energy(coords)
         h = 1e-4
         for i in sorted(movable):
+            checkpoint()
             for d in range(3):
                 coords[i, d] += h
                 g[i, d] = (energy(coords) - e0) / h

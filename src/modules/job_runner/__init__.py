@@ -12,12 +12,13 @@
 from __future__ import annotations
 
 from . import runner
+from .remote import RemoteOutput
 from .parser import OutMonitor, detect_task, extract_route, parse_snapshot
 
 __version__ = "0.1.0"
 
 __all__ = [
-    "open", "open_window", "JobRunnerWindow", "OutMonitor",
+    "RemoteOutput", "open", "open_window", "JobRunnerWindow", "OutMonitor",
     "parse_snapshot", "detect_task", "extract_route", "runner",
 ]
 

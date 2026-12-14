@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 
 from core.elements import lookup
@@ -351,6 +353,13 @@ def preset_material(preset: str | None) -> str:
 
 
 def icosphere(subdiv: int) -> tuple[np.ndarray, np.ndarray]:
+    """Share generation across canvases, keep callers' writable buffers independent."""
+    vertices, faces = _sphere_template(subdiv)
+    return vertices.copy(), faces.copy()
+
+
+@lru_cache(maxsize=6)
+def _sphere_template(subdiv: int) -> tuple[np.ndarray, np.ndarray]:
     """单位 icosphere。返回 (verts (V,3), faces (F,3))。"""
     t = (1.0 + 5.0 ** 0.5) / 2.0
     verts = np.array([

@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from app import theme
+from core.i18n import tr
 
 TXT = theme.TXT
 TXT_DIM = theme.TXT_DIM
@@ -155,8 +156,8 @@ def open_appearance_dialog(
     if canvas is None:
         return None
     dlg = QDialog(main_win.window())
-    dlg.setWindowTitle("显示设置")
-    dlg.setMinimumWidth(360)
+    dlg.setWindowTitle(tr("显示设置"))
+    dlg.setMinimumWidth(460 if dlg.fontMetrics().horizontalAdvance(tr("陶瓷球棍（默认）")) > 160 else 400)
     dlg.setModal(False)
     dlg.setAttribute(Qt.WA_DeleteOnClose, True)
     lay = QVBoxLayout(dlg)
@@ -166,15 +167,35 @@ def open_appearance_dialog(
 
     def _notify_changed(**info):
         if callable(on_changed):
-            try:
-                on_changed(**info)
-            except Exception:  # noqa: BLE001
-                pass
+            on_changed(dict(source=canvas, **info))
 
-    def apply(**kw):
-        if not suspend["on"]:
-            canvas.set_appearance(**kw)
-            _notify_changed(appearance_patch=kw)
+    # During a drag, coalesce intermediate positions but always deliver the
+    # last value on release or close. Keyboard changes remain synchronous.
+    pending = {}
+    timer = QTimer(dlg)
+    timer.setSingleShot(True)
+    timer.setInterval(33)
+
+    def flush():
+        timer.stop()
+        if pending:
+            patch = dict(pending)
+            pending.clear()
+            canvas.set_appearance(persist=not callable(on_changed), **patch)
+            _notify_changed(appearance_patch=patch)
+
+    timer.timeout.connect(flush)
+    dlg.finished.connect(lambda _: flush())
+
+    def apply(slider=None, **kw):
+        if suspend["on"]:
+            return
+        pending.update(kw)
+        if slider is not None and slider.isSliderDown():
+            if not timer.isActive():
+                timer.start()
+        else:
+            flush()
 
     def paint_btn(btn, color_hex: str):
         btn.setStyleSheet(
@@ -186,7 +207,7 @@ def open_appearance_dialog(
         h.setSpacing(8)
         lab = QLabel(label)
         lab.setStyleSheet(f"color:{TXT}; font-size:12px;")
-        lab.setFixedWidth(78)
+        lab.setFixedWidth(max(94, lab.sizeHint().width()))
         h.addWidget(lab)
         lay.addLayout(h)
         return h
@@ -197,27 +218,27 @@ def open_appearance_dialog(
     preset = QComboBox()
     preset.setIconSize(_QSize(26, 14))
     for key, spec in STYLE_PRESETS.items():
-        preset.addItem(_make_skel_icon(key, spec=spec), spec["label"], key)
-        preset.setItemData(preset.count() - 1, spec.get("tip", ""), Qt.ToolTipRole)
+        preset.addItem(_make_skel_icon(key, spec=spec), tr(spec["label"]), key)
+        preset.setItemData(preset.count() - 1, tr(spec.get("tip", "")), Qt.ToolTipRole)
     preset.setCurrentIndex(max(0, preset.findData(canvas.display_preset)))
     preset.setToolTip(
-        STYLE_PRESETS.get(canvas.display_preset, STYLE_PRESETS["motong"])["tip"]
+        tr(STYLE_PRESETS.get(canvas.display_preset, STYLE_PRESETS["motong"])["tip"])
     )
-    row("骨架样式").addWidget(preset, 1)
+    row(tr("骨架样式")).addWidget(preset, 1)
 
     # 渲染精度：与系统设置「网格精度」同源（全局作用于全部画布），右键菜单不再单列
     quality_fn = getattr(main_win, "_on_quality", None)
     if callable(quality_fn):
         q_combo = QComboBox()
-        for q_key, q_lbl in (("balanced", "流畅"), ("high", "标准"), ("ultra", "高清"), ("extreme", "极致")):
+        for q_key, q_lbl in (("balanced", tr("流畅")), ("high", tr("标准")), ("ultra", tr("高清")), ("extreme", tr("极致"))):
             q_combo.addItem(q_lbl, q_key)
         q_combo.setCurrentIndex(max(0, q_combo.findData(getattr(main_win, "_quality", "high"))))
-        q_combo.setToolTip("三维网格细分程度：精度越高越平滑，大体系建议使用「流畅」或「标准」")
+        q_combo.setToolTip(tr("三维网格细分程度：精度越高越平滑，大体系建议使用「流畅」或「标准」"))
         q_combo.currentIndexChanged.connect(
             lambda _i: None if suspend["on"] else quality_fn(str(q_combo.currentData())))
-        row("渲染精度").addWidget(q_combo, 1)
+        row(tr("渲染精度")).addWidget(q_combo, 1)
 
-    h = row("背景颜色")
+    h = row(tr("背景颜色"))
     btn_bg = QPushButton()
     btn_bg.setFixedSize(46, 26)
     paint_btn(btn_bg, canvas.appearance["bg"])
@@ -225,20 +246,20 @@ def open_appearance_dialog(
     h.addStretch(1)
 
     def pick_bg():
-        c = QColorDialog.getColor(QColor(canvas.appearance["bg"]), dlg, "背景颜色")
+        c = QColorDialog.getColor(QColor(canvas.appearance["bg"]), dlg, tr("背景颜色"))
         if c.isValid():
             paint_btn(btn_bg, c.name())
             apply(bg=c.name())
     btn_bg.clicked.connect(pick_bg)
 
-    h = row("原子配色")
+    h = row(tr("原子配色"))
     combo = QComboBox()
-    for text, key in (("明亮（默认）", "bright"),
-                      ("莫兰迪哑光", "nature"),
-                      ("高对比", "science"),
-                      ("柔光渐变", "cylview"),
-                      ("经典 CPK", "classic"),
-                      ("单色", "mono")):
+    for text, key in ((tr("明亮（默认）"), "bright"),
+                      (tr("莫兰迪哑光"), "nature"),
+                      (tr("高对比"), "science"),
+                      (tr("柔光渐变"), "cylview"),
+                      (tr("经典 CPK"), "classic"),
+                      (tr("单色"), "mono")):
         combo.addItem(text, key)
     combo.setCurrentIndex(max(0, combo.findData(canvas.appearance["scheme"])))
     h.addWidget(combo, 1)
@@ -250,17 +271,17 @@ def open_appearance_dialog(
 
     def pick_mono():
         c = QColorDialog.getColor(QColor(*tuple(canvas.appearance["mono_color"])),
-                                  dlg, "单色配色")
+                                  dlg, tr("单色配色"))
         if c.isValid():
             paint_btn(mono_btn, c.name())
             apply(mono_color=(c.red(), c.green(), c.blue()))
     mono_btn.clicked.connect(pick_mono)
     mono_btn.setEnabled(canvas.appearance["scheme"] == "mono")
     combo.currentIndexChanged.connect(
-        lambda _i: (apply(scheme=combo.currentData()),
+        lambda _i: (apply(scheme=combo.currentData(), color_overrides=None),
                     mono_btn.setEnabled(combo.currentData() == "mono")))
 
-    h = row("原子大小")
+    h = row(tr("原子大小"))
     s_atom = QSlider(Qt.Horizontal)
     s_atom.setRange(40, 280)
     s_atom.setValue(int(round(canvas.appearance["atom_scale"] * 100)))
@@ -270,9 +291,10 @@ def open_appearance_dialog(
     lbl_atom.setFixedWidth(44)
     h.addWidget(lbl_atom)
     s_atom.valueChanged.connect(
-        lambda v: (lbl_atom.setText(f"{v}%"), apply(atom_scale=v / 100.0)))
+        lambda v: (lbl_atom.setText(f"{v}%"), apply(s_atom, atom_scale=v / 100.0)))
+    s_atom.sliderReleased.connect(flush)
 
-    h = row("键粗细")
+    h = row(tr("键粗细"))
     s_bond = QSlider(Qt.Horizontal)
     s_bond.setRange(25, 180)
     s_bond.setValue(round(canvas.appearance["bond_radius"] * 1000))
@@ -283,10 +305,11 @@ def open_appearance_dialog(
     h.addWidget(lbl_bond)
     s_bond.valueChanged.connect(
         lambda v: (lbl_bond.setText(f"{v / 1000:.3f} Å"),
-                   apply(bond_radius=v / 1000)))
+                   apply(s_bond, bond_radius=v / 1000)))
+    s_bond.sliderReleased.connect(flush)
 
-    h = row("键颜色")
-    cb_follow = QCheckBox("跟随原子配色")
+    h = row(tr("键颜色"))
+    cb_follow = QCheckBox(tr("跟随原子配色"))
     cb_follow.setStyleSheet(f"color:{TXT}; font-size:11px;")
     cb_follow.setChecked(canvas.appearance["bond_color"] is None)
     h.addWidget(cb_follow)
@@ -300,7 +323,7 @@ def open_appearance_dialog(
     def pick_bond():
         old = canvas.appearance["bond_color"]
         initial = QColor.fromRgbF(*old) if old else QColor("#94A3B8")
-        c = QColorDialog.getColor(initial, dlg, "键颜色")
+        c = QColorDialog.getColor(initial, dlg, tr("键颜色"))
         if c.isValid():
             paint_btn(bond_btn, c.name())
             apply(bond_color=(c.red() / 255.0, c.green() / 255.0, c.blue() / 255.0))
@@ -319,39 +342,50 @@ def open_appearance_dialog(
             apply(bond_color=color.getRgbF()[:3])
     cb_follow.toggled.connect(on_follow)
 
-    cb_hb = QCheckBox("显示氢键 / 非共价接触")
+    cb_hb = QCheckBox(tr("显示氢键 / 非共价接触"))
     cb_hb.setStyleSheet(f"color:{TXT}; font-size:12px;")
     cb_hb.setChecked(bool(getattr(canvas, "_show_nonbonded", False)))
     cb_hb.setEnabled(bool(nonbonded_supported))
     if not nonbonded_supported:
-        cb_hb.setToolTip("非共价接触虚线仅在查看模式下显示，退出编辑模式后可切换")
-    cb_hb.toggled.connect(lambda checked: (canvas.set_show_nonbonded(checked), _notify_changed(show_nonbonded=checked)))
+        cb_hb.setToolTip(tr("非共价接触虚线仅在查看模式下显示，退出编辑模式后可切换"))
+    def toggle_contacts(checked):
+        if not suspend["on"]:
+            canvas.set_show_nonbonded(checked)
+            _notify_changed(show_nonbonded=checked)
+    cb_hb.toggled.connect(toggle_contacts)
     lay.addWidget(cb_hb)
 
-    cb_axes = QCheckBox("左下角 XYZ 坐标轴")
+    cb_axes = QCheckBox(tr("左下角 XYZ 坐标轴"))
     cb_axes.setStyleSheet(f"color:{TXT}; font-size:12px;")
     cb_axes.setChecked(bool(getattr(canvas, "_show_axes", False)))
-    cb_axes.toggled.connect(lambda checked: (canvas.set_show_axes(checked), _notify_changed(show_axes=checked)))
+    def toggle_axes(checked):
+        if not suspend["on"]:
+            canvas.set_show_axes(checked, persist=not callable(on_changed))
+            _notify_changed(show_axes=checked)
+    cb_axes.toggled.connect(toggle_axes)
     lay.addWidget(cb_axes)
 
-    publication = QCheckBox("论文渲染")
-    publication.setToolTip("加强轮廓线、深度雾化及相邻原子间环境光遮蔽")
+    publication = QCheckBox(tr("论文渲染"))
+    publication.setToolTip(tr("加强轮廓线、深度雾化及相邻原子间环境光遮蔽"))
     publication.setChecked(canvas.appearance["publication"])
     publication.toggled.connect(lambda checked: apply(publication=checked))
     lay.addWidget(publication)
 
     from modules.structure_viewer.surfaces import SURFACE_LABELS, SURFACE_QUALITIES
     surface = QComboBox()
-    surface.addItem("关闭", None)
+    surface.addItem(tr("不显示表面"), None)
     for key, label in SURFACE_LABELS.items():
-        surface.addItem(label, key)
+        surface.addItem(tr(label), key)
     surface.setCurrentIndex(max(0, surface.findData(canvas._surface_kind)))
     surface.setToolTip(
-        "VDW / SAS / SES / 静电势 (ESP)。选择静电势会同步在源目录生成标准 *_esp.cube 文件；振动播放期间自动隐藏。")
+        tr("VDW / SAS / SES / 静电势 (ESP)。选择静电势会同步在源目录生成标准 *_esp.cube 文件；振动播放期间自动隐藏。"))
+    if not nonbonded_supported:
+        surface.setEnabled(False)
+        surface.setToolTip(tr("退出编辑模式后可设置分子表面。"))
     surface_row = QHBoxLayout()
-    lbl_sf = QLabel("分子表面")
+    lbl_sf = QLabel(tr("分子表面"))
     lbl_sf.setStyleSheet(f"color:{TXT}; font-size:12px;")
-    lbl_sf.setFixedWidth(78)
+    lbl_sf.setFixedWidth(max(94, lbl_sf.sizeHint().width()))
     surface_row.addWidget(lbl_sf)
     surface_row.addWidget(surface, 1)
     lay.addLayout(surface_row)
@@ -365,9 +399,9 @@ def open_appearance_dialog(
     surf_color_row = QHBoxLayout(surf_color_row_w)
     surf_color_row.setContentsMargins(0, 0, 0, 0)
     surf_color_row.setSpacing(8)
-    lbl_sc = QLabel("表面颜色")
+    lbl_sc = QLabel(tr("表面颜色"))
     lbl_sc.setStyleSheet(f"color:{TXT}; font-size:12px;")
-    lbl_sc.setFixedWidth(78)
+    lbl_sc.setFixedWidth(max(94, lbl_sc.sizeHint().width()))
     surf_color_row.addWidget(lbl_sc)
     surf_color_btn = QPushButton()
     surf_color_btn.setFixedSize(48, 26)
@@ -380,7 +414,7 @@ def open_appearance_dialog(
 
     def pick_surface_color():
         cur = QColor.fromRgbF(*canvas._surface_color)
-        c = QColorDialog.getColor(cur, dlg, "分子表面颜色")
+        c = QColorDialog.getColor(cur, dlg, tr("分子表面颜色"))
         if c.isValid():
             paint_btn(surf_color_btn, c.name())
             canvas.set_surface_color((c.red() / 255.0, c.green() / 255.0, c.blue() / 255.0))
@@ -390,11 +424,11 @@ def open_appearance_dialog(
     esp_hint_l = QHBoxLayout(esp_hint_w)
     esp_hint_l.setContentsMargins(0, 0, 0, 0)
     esp_hint_l.setSpacing(8)
-    lbl_eh = QLabel("静电势色带")
+    lbl_eh = QLabel(tr("静电势色带"))
     lbl_eh.setStyleSheet(f"color:{TXT}; font-size:12px;")
-    lbl_eh.setFixedWidth(78)
+    lbl_eh.setFixedWidth(max(94, lbl_eh.sizeHint().width()))
     esp_hint_l.addWidget(lbl_eh)
-    esp_bar = QLabel("负 (红)  ·  0 (白)  ·  正 (蓝) · 同步生成 _esp.cube")
+    esp_bar = QLabel(tr("负 (红)  ·  0 (白)  ·  正 (蓝) · 同步生成 _esp.cube"))
     esp_bar.setStyleSheet(
         "font-size:11px; color:#1E293B; padding:3px 8px; border-radius:4px;"
         " border:1px solid #CBD5E1;"
@@ -406,9 +440,9 @@ def open_appearance_dialog(
     op_row = QHBoxLayout()
     op_row.setContentsMargins(0, 0, 0, 0)
     op_row.setSpacing(8)
-    lbl_op = QLabel("表面透明度")
+    lbl_op = QLabel(tr("表面透明度"))
     lbl_op.setStyleSheet(f"color:{TXT}; font-size:12px;")
-    lbl_op.setFixedWidth(78)
+    lbl_op.setFixedWidth(max(94, lbl_op.sizeHint().width()))
     op_row.addWidget(lbl_op)
     s_surf_trans = QSlider(Qt.Horizontal)
     s_surf_trans.setRange(0, 95)
@@ -431,13 +465,13 @@ def open_appearance_dialog(
     fq_row = QHBoxLayout()
     fq_row.setContentsMargins(0, 0, 0, 0)
     fq_row.setSpacing(8)
-    lbl_fq = QLabel("表面精细度")
+    lbl_fq = QLabel(tr("表面精细度"))
     lbl_fq.setStyleSheet(f"color:{TXT}; font-size:12px;")
-    lbl_fq.setFixedWidth(78)
+    lbl_fq.setFixedWidth(max(94, lbl_fq.sizeHint().width()))
     fq_row.addWidget(lbl_fq)
     surf_qual = QComboBox()
     for qk, qinfo in SURFACE_QUALITIES.items():
-        surf_qual.addItem(qinfo["label"], qk)
+        surf_qual.addItem(tr(qinfo["label"]), qk)
     surf_qual.setCurrentIndex(max(0, surf_qual.findData(canvas._surface_quality)))
     surf_qual.currentIndexChanged.connect(
         lambda _: (None if suspend["on"] else canvas.set_surface_quality(surf_qual.currentData())))
@@ -448,7 +482,7 @@ def open_appearance_dialog(
 
     def _sync_surf_opts():
         kind_now = surface.currentData()
-        surf_opts.setVisible(kind_now is not None)
+        surf_opts.setVisible(nonbonded_supported and kind_now is not None)
         surf_color_row_w.setVisible(kind_now is not None and kind_now != "esp")
         esp_hint_w.setVisible(kind_now == "esp")
         dlg.adjustSize()
@@ -464,40 +498,56 @@ def open_appearance_dialog(
     hb = QHBoxLayout()
     hb.addStretch(1)
     def _on_reset():
+        pending.clear()
         canvas.reset_appearance()
         _notify_changed(preset=canvas.display_preset, appearance_patch=dict(canvas.appearance))
         dlg.close()
         reopen_fn()
 
-    btn_reset = QPushButton("恢复默认")
+    btn_reset = QPushButton(tr("恢复默认"))
     style_btn_fn(btn_reset)
     btn_reset.clicked.connect(_on_reset)
     hb.addWidget(btn_reset)
-    btn_close = QPushButton("关闭")
+    btn_close = QPushButton(tr("关闭"))
     style_btn_fn(btn_close)
     btn_close.clicked.connect(dlg.close)
     hb.addWidget(btn_close)
     lay.addLayout(hb)
 
-    def choose_preset(_index):
-        key = preset.currentData()
-        canvas.set_display_preset(key, force=True)
-        if key in STYLE_PRESETS:
-            preset.setToolTip(STYLE_PRESETS[key]["tip"])
+    def sync_controls():
+        pending.clear()
         values = canvas.appearance
         suspend["on"] = True
-        combo.setCurrentIndex(combo.findData(values["scheme"]))
-        s_atom.setValue(round(values["atom_scale"] * 100))
-        s_bond.setValue(round(values["bond_radius"] * 1000))
-        bond_rgb = values["bond_color"]
-        cb_follow.setChecked(bond_rgb is None)
-        paint_btn(bond_btn, QColor.fromRgbF(*bond_rgb).name() if bond_rgb else "#94A3B8")
-        paint_btn(btn_bg, values["bg"])
-        paint_btn(mono_btn, QColor(*values["mono_color"]).name())
-        publication.setChecked(values["publication"])
-        suspend["on"] = False
-        _notify_changed(preset=key, appearance_patch=dict(values))
+        try:
+            key = canvas.display_preset
+            preset.setCurrentIndex(preset.findData(key))
+            if key in STYLE_PRESETS:
+                preset.setToolTip(tr(STYLE_PRESETS[key]["tip"]))
+            if callable(quality_fn):
+                q_combo.setCurrentIndex(q_combo.findData(getattr(main_win, "_quality", "high")))
+            combo.setCurrentIndex(combo.findData(values["scheme"]))
+            s_atom.setValue(round(values["atom_scale"] * 100))
+            s_bond.setValue(round(values["bond_radius"] * 1000))
+            bond_rgb = values["bond_color"]
+            cb_follow.setChecked(bond_rgb is None)
+            paint_btn(bond_btn, QColor.fromRgbF(*bond_rgb).name() if bond_rgb else "#94A3B8")
+            paint_btn(btn_bg, values["bg"])
+            paint_btn(mono_btn, QColor(*values["mono_color"]).name())
+            publication.setChecked(values["publication"])
+            cb_axes.setChecked(canvas._show_axes)
+            cb_hb.setChecked(canvas._show_nonbonded)
+        finally:
+            suspend["on"] = False
 
+    def choose_preset(_index):
+        if suspend["on"]:
+            return
+        key = preset.currentData()
+        canvas.set_display_preset(key, force=True, persist=not callable(on_changed))
+        sync_controls()
+        _notify_changed(preset=key, appearance_patch=dict(canvas.appearance))
+
+    dlg.sync_controls = sync_controls
     preset.currentIndexChanged.connect(choose_preset)
     dlg.show()
     return dlg

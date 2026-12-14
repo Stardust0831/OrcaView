@@ -1,0 +1,480 @@
+"""Layout, input ownership and real placement regressions, without a GL context."""
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QLineEdit
+
+from core import settings
+from display.editor_toolbar import CHOSEN, LAYOUT_KEY, LAYOUTS, POSITIONS, ToolbarOptions, saved_positions
+from . import wheel_tools as tools
+from .element_bar import ElementPreferences, normalized_elements, shortcut_values
+from .site_symmetry import representative_sites
+from .fragment_library import FragmentLibrary, RECENT_KEY
+from .fragment_picker import remembered_site
+from .test_modeling_upgrades import Structure, _app, _ethane, _make_stub_vc
+from .tool_wheel import ToolWheel, polar
+
+
+class EditorToolbarTests(unittest.TestCase):
+    def setUp(self):
+        self.app = _app()
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, LOCALAPPDATA=home))
+        self.enterContext(patch.object(settings, "_PATH", None))
+        settings.set(LAYOUT_KEY, {"mode": "modern"})
+        self.vc = _make_stub_vc(_ethane())
+        self.host = self.vc.canvas.native
+        self.host.resize(910, 680)
+        self.pal = self.vc.builder_dock()
+        self.pal.attach_to(self.host)
+        self.host.show()
+        self.pal.show()
+        self.host.activateWindow()
+        self.host.setFocus()
+        self.app.processEvents()
+        self.ctrl = self.pal.wheel
+        self.addCleanup(self.close_widgets)
+
+    def close_widgets(self):
+        self.pal.detach(self.host)
+        self.host.close()
+        self.host.deleteLater()
+        self.app.processEvents()
+
+    def configure(self, layout, side, mode="modern"):
+        settings.set(LAYOUT_KEY, {"layout": layout, "mode": mode, "sides": {layout: side}})
+        self.pal.configure()
+        self.app.processEvents()
+
+    def start_tab(self, widget):
+        QTest.mouseMove(widget, widget.rect().center())
+        QTest.keyPress(self.host, Qt.Key_Tab)
+        self.assertIsNotNone(self.ctrl.wheel)
+        return self.ctrl.wheel
+
+    def release_tab(self):
+        QTest.keyRelease(self.host, Qt.Key_Tab)
+        self.assertIsNone(self.ctrl.wheel)
+
+    def test_all_layouts_preserve_state_measurements_and_tools(self):
+        vc, pal = self.vc, self.pal
+        vc._selected = [0, 1]
+        tools.invoke(vc, "order:2")
+        vc._builder_measure("bond")
+        vc._active_ring_site = [2, None]
+        current = vc._active_fragment
+        before = dict(pal.tools)
+        for kind in LAYOUTS:
+            horizontal = kind == "horizontal"
+            for side in (("bottom", "top") if horizontal else ("right", "left")):
+                self.configure(kind, side)
+                self.assertEqual(pal.tools, before)
+                self.assertEqual((vc._selected, vc.measure_picks), ([0, 1], [0, 1]))
+                self.assertEqual((vc._active_fragment, vc._active_ring_site), (current, [2, None]))
+                self.assertEqual((len(vc._history), vc.struct.bond_order(0, 1)), (1, 2))
+                self.assertTrue(vc.measure_panel().isVisible())
+                self.assertFalse(pal.geometry().intersects(vc.measure_panel().geometry()))
+                self.assertEqual({"bottom": self.host.height()-pal.height()-pal.y(),
+                                  "right": self.host.width()-pal.width()-pal.x(),
+                                  "left": pal.x(), "top": pal.y()}[side], 12)
+        vc._undo()
+        self.assertEqual(vc.struct.bond_order(0, 1), 1)
+
+    def test_drag_saved_separately_resize_clamp_and_home(self):
+        handle = self.pal._handle
+        QTest.mousePress(handle, Qt.LeftButton, pos=QPoint(5, 5))
+        QTest.mouseMove(handle, QPoint(95, 25))
+        QTest.mouseRelease(handle, Qt.LeftButton, pos=QPoint(5, 5))
+        pos = self.pal.pos()
+        self.assertGreater(pos.x(), 12)
+        self.configure("horizontal", "bottom")
+        self.assertNotIn("horizontal", saved_positions())
+        self.configure("classic", "left")
+        self.assertEqual(self.pal.pos(), pos)
+        self.host.resize(160, 270)
+        self.app.processEvents()
+        self.assertTrue(self.host.rect().contains(handle.mapTo(self.host, handle.rect().center())))
+        self.host.resize(910, 680)
+        settings.set(POSITIONS, {**saved_positions(), "vertical": [75, 32]})
+        self.pal.home.click()
+        self.assertEqual(self.pal.x(), 12)
+        self.assertEqual(saved_positions(), {"vertical": [75, 32]})
+
+    def test_element_bar_all_layouts_and_positioned_inward(self):
+        self.vc._enter_place_mode("element")
+        for kind, side in (("horizontal", "bottom"), ("vertical", "right")):
+            self.configure(kind, side)
+            params = self.pal.parameters
+            self.assertTrue(params.isVisible())
+            if side == "bottom":
+                self.assertLess(params.geometry().bottom(), self.pal.y())
+            else:
+                self.assertLess(params.geometry().right(), self.pal.x())
+            pos = params.mapTo(self.host, QPoint(2, 2))
+            self.assertTrue(self.vc._over_panel((pos.x(), pos.y())))
+        for kind in ("classic", "double"):
+            self.configure(kind, "right")
+            self.assertTrue(params.quick.isVisible())
+            self.assertLess(params.geometry().right(), self.pal.x())
+            self.assertEqual(self.vc._place_mode, "element")
+        self.vc._cancel_place_mode()
+        self.assertTrue(params.isHidden())
+
+    def test_preferences_are_a_draft_and_only_reset_changed_layout(self):
+        settings.set(POSITIONS, {"horizontal": [23, 44], "classic": [33, 55]})
+        opts = ToolbarOptions(self.host)
+        opts.cards["horizontal"].click()
+        opts.side.setCurrentIndex(1)
+        self.assertFalse(settings.get(CHOSEN, False))
+        self.assertEqual(len(saved_positions()), 2)
+        self.assertEqual(opts.commit_extras(), {CHOSEN: True, POSITIONS: {"classic": [33, 55]}})
+        self.assertEqual(opts.commit_extras(), {})
+        self.assertEqual(opts.value()["sides"]["horizontal"], "bottom")
+
+    def test_lists_swap_resize_reset_and_cancel(self):
+        original = {"element": ["H", "C", "N", "O"]}
+        dlg = tools.WheelPreferences(original, self.host)
+        dlg.select(0)
+        item = next(dlg.list.item(i) for i in range(dlg.list.count()) if dlg.list.item(i).data(Qt.UserRole) == "C")
+        dlg._pick(item)
+        self.assertEqual(dlg.value()["element"][:2], ["C", "H"])
+        dlg.count.setCurrentIndex(dlg.count.findData(6))
+        self.assertEqual(len(set(dlg.keys)), 6)
+        dlg.groups.setCurrentIndex(dlg.groups.findData("bond_angle"))
+        dlg.count.setCurrentIndex(dlg.count.findData(8))
+        self.assertEqual(len(set(dlg.keys)), 8)
+        dlg.reset_group()
+        self.assertNotIn("bond_angle", dlg.value())
+        self.assertEqual(len(dlg.value()["element"]), 6)
+        dlg.reject()
+        self.assertEqual(original, {"element": ["H", "C", "N", "O"]})
+        self.assertEqual(settings.get(LAYOUT_KEY), {"mode": "modern"})
+        for group in tools.group_titles():
+            choices = tools.main_choices(self.vc, group, dlg.lib)
+            self.assertIn(len(choices), (4, 6, 8))
+            self.assertTrue(all(not c.icon.isNull() for c in choices))
+
+    def test_short_press_drag_threshold_and_normal_mode(self):
+        btn = self.pal.tools["box"]
+        QTest.mouseClick(btn, Qt.LeftButton)
+        self.assertEqual(self.vc._tool_mode, "box")
+        self.assertFalse(self.ctrl.timer.isActive())
+        QTest.mousePress(btn, Qt.LeftButton)
+        self.assertTrue(self.ctrl.timer.isActive())
+        QTest.mouseMove(btn, btn.rect().center()+QPoint(8, 0))
+        self.assertFalse(self.ctrl.timer.isActive())
+        QTest.mouseRelease(btn, Qt.LeftButton)
+        self.configure("classic", "left", "normal")
+        self.assertFalse(self.ctrl.installed)
+        QTest.mousePress(btn, Qt.LeftButton)
+        self.assertFalse(self.ctrl.timer.isActive())
+        QTest.mouseRelease(btn, Qt.LeftButton)
+
+    def test_hold_release_only_confirms_once_and_never_fires_short_press(self):
+        btn = self.pal.tools["ring"]
+        with patch.object(self.vc, "_select_fragment_template", wraps=self.vc._select_fragment_template) as select:
+            QTest.mousePress(btn, Qt.LeftButton)
+            QTest.qWait(400)
+            wheel = self.ctrl.wheel
+            self.assertIsNotNone(wheel)
+            self.assertFalse(btn.isDown())
+            pos = wheel.center + QPoint(80, 0)
+            QTest.mouseMove(wheel, wheel.mapFromGlobal(pos))
+            self.assertFalse(select.called)
+            QTest.mouseRelease(self.host, Qt.LeftButton, pos=self.host.mapFromGlobal(pos))
+            select.assert_called_once()
+            self.assertFalse(btn._primary_timer.isActive())
+            self.assertIsNone(self.ctrl.wheel)
+            self.assertEqual(self.vc._active_ring_key, tools.DEFAULTS["ring"][2])
+            self.assertEqual(len(self.vc._history), 0)
+
+    def test_tab_place_once_empty_and_anchor_then_one_undo(self):
+        vc = self.vc
+        for struct, anchor, count in ((Structure(), None, 12), (_ethane(), 2, 18)):
+            vc.struct = struct
+            vc._sync()
+            vc._selected = [] if anchor is None else [anchor]
+            vc._cancel_place_mode()
+            before = vc.struct.to_xyz()
+            wheel = self.start_tab(self.pal.tools["ring"])
+            QTest.mouseMove(wheel, wheel.mapFromGlobal(wheel.center-QPoint(0, 80)))
+            self.assertEqual(vc.struct.to_xyz(), before)
+            self.release_tab()
+            self.assertEqual((vc.struct.n_atoms, len(vc._history)), (count, 1))
+            vc._undo()
+            self.assertEqual(vc.struct.to_xyz(), before)
+
+    def test_context_lock_and_cancel_no_side_effects(self):
+        vc = self.vc
+        vc._enter_place_mode("ring")
+        for reason in ("escape", "center", "outside", "blur", "changed"):
+            wheel = self.start_tab(self.host)
+            self.assertEqual(wheel.group, "ring")
+            wheel.track(wheel.center-QPoint(0, 80))
+            wheel.track(wheel.center+polar(wheel.STEP, 168).toPoint())
+            self.assertEqual(wheel.selection(), (tools.DEFAULTS["ring"][0], ["ring", 0]))
+            if reason == "escape":
+                QTest.keyPress(wheel, Qt.Key_Escape)
+            elif reason == "center":
+                wheel.track(wheel.center)
+            elif reason == "outside":
+                wheel.track(wheel.center+QPoint(0, 163))
+                self.assertIsNone(wheel.selection())
+            elif reason == "blur":
+                QApplication.sendEvent(self.host, QEvent(QEvent.WindowDeactivate))
+            else:
+                vc._topo_version += 1
+            self.release_tab()
+            self.assertFalse(settings.get("fragment_sites", {}))
+            self.assertFalse(settings.get(RECENT_KEY, []))
+            self.assertFalse(vc._history)
+            self.assertEqual(vc._place_mode, "ring")
+
+    def test_exclusions_and_trigger_at_screen_edge(self):
+        box = QLineEdit(self.host)
+        box.show()
+        box.setFocus()
+        self.assertFalse(self.ctrl._allowed())
+        self.host.setFocus()
+        self.vc._drag_kind = "rotate"
+        self.assertFalse(self.ctrl._allowed())
+        self.vc._drag_kind = None
+        self.assertTrue(self.ctrl._allowed())
+        modified = QKeyEvent(QEvent.KeyPress, Qt.Key_Tab, Qt.ControlModifier)
+        self.assertFalse(self.ctrl.eventFilter(self.host, modified))
+        rect = self.pal.screen().availableGeometry()
+        for point in (rect.topLeft(), rect.bottomRight()):
+            wheel = ToolWheel(self.pal, "element", point)
+            self.assertTrue(rect.contains(wheel.geometry()))
+            wheel.track(point)
+            self.assertIsNone(wheel.selection())
+            wheel.deleteLater()
+
+    def test_element_defaults_and_remembered_direction(self):
+        vc = self.vc
+        wheel = self.start_tab(self.pal.tools["element"])
+        wheel.track(wheel.center-QPoint(0, 163))
+        self.assertEqual(wheel.selection(), ("C", "tetrahedral"))
+        wheel.track(wheel.center+polar(wheel.STEP, 168).toPoint())
+        chosen = wheel.selection()[1]
+        self.assertNotEqual(chosen, "tetrahedral")
+        self.assertFalse(settings.get(tools.ELEMENT_MEMORY, {}))
+        self.release_tab()
+        self.assertEqual(vc._active_fragment, chosen)
+        self.assertEqual(tools.element_default("C"), chosen)
+        self.assertEqual(tools.element_default("N"), "pyramidal_n")
+        wheel = self.start_tab(self.host)
+        wheel.track(wheel.center-QPoint(0, 165))
+        self.assertEqual(wheel.selection(), ("C", chosen))
+        wheel.track(wheel.center-QPoint(0, 87))
+        self.assertFalse(wheel.expanded)
+        self.assertEqual(wheel.selection(), ("C", chosen))
+        self.release_tab()
+
+    def test_sites_numbering_invalid_memory_deduplication_and_revalidation(self):
+        lib = FragmentLibrary()
+        keys = tools.DEFAULTS["ring"]
+        benzene, pyridine = keys[0], keys[6]
+        settings.set("fragment_sites", {pyridine: [0, None], benzene: ["ring", 91]})
+        ben_default, choices = tools.detail_choices("ring", benzene, lib)
+        self.assertEqual(ben_default, [0, None])
+        self.assertEqual([c.key for c in choices], [[0, None], ["ring", 0], "picker"])
+        self.assertEqual(tools.site_options(lib.structure(benzene)),
+                         [[i, None] for i in range(6)] + [["ring", 0]])
+        pyr_default, choices = tools.detail_choices("ring", pyridine, lib)
+        self.assertEqual(pyr_default, [3, None])
+        self.assertNotIn([0, None], [c.key for c in choices])
+        self.assertCountEqual([c.key for c in choices], [[1, None], [2, None], [3, None], ["ring", 0], "picker"])
+        _, choices = tools.detail_choices("ring", keys[4], lib)
+        self.assertEqual(choices[-1].key, "picker")
+        self.assertNotIn(["ring", 0], [c.key for c in choices])
+        with patch.object(self.vc, "_select_fragment_template") as select:
+            tools.commit(self.vc, "ring", pyridine, [0, None], None)
+            select.assert_not_called()
+            tools.commit(self.vc, "ring", benzene, ["ring", 0], None)
+            tools.commit(self.vc, "ring", keys[1], [0, 2], None)
+            self.assertEqual(select.call_count, 2)
+        self.assertEqual(remembered_site(benzene, None), ["ring", 0])
+        self.assertEqual(remembered_site(keys[1], None), [0, 2])
+        same = [e for e in lib.all_entries() if e.smiles == lib.entry(benzene).smiles and e.key != benzene]
+        self.assertTrue(same)
+        self.assertTrue(all(remembered_site(e.key, None) is None for e in same))
+
+    def test_overflow_picker_uses_correct_fragment_and_cancel_discards(self):
+        key = tools.DEFAULTS["ring"][4]
+        tools.commit(self.vc, "ring", key, "picker", None)
+        picker = self.vc._active_popover
+        self.assertEqual(picker._current.key, key)
+        self.assertFalse(self.ctrl._allowed())
+        picker.site_view.set_site([2, 10], emit=True)
+        picker.close()
+        self.assertIsNone(remembered_site(key, None))
+        self.assertFalse(self.vc._history)
+
+    def test_chair_equivalence_preserves_hydrogen_and_exact_memory(self):
+        lib = FragmentLibrary()
+        key = tools.DEFAULTS["ring"][4]
+        st = lib.structure(key)
+        all_sites = tools.site_options(st)
+        self.assertEqual(len(all_sites), 18)
+        for desired in ([0, None], [4, 14], [5, 17]):
+            settings.set("fragment_sites", {key: desired})
+            default, choices = tools.detail_choices("ring", key, lib)
+            self.assertEqual(default, desired)
+            self.assertEqual(choices[0].key, desired)
+            self.assertEqual(choices[-1].key, "picker")
+            self.assertEqual(len(choices), 3)
+            hydrogens = [tools.fa.resolve_hydrogen(st, tools.fa.FragmentSite(*c.key)) for c in choices[:-1]]
+            self.assertEqual({h % 2 for h in hydrogens}, {0, 1})
+            with patch.object(self.vc, "_select_fragment_template") as select:
+                tools.commit(self.vc, "ring", key, desired, None)
+                select.assert_called_once_with(lib.entry(key).name, lib.entry(key).smiles, None, desired)
+        self.assertEqual(tools.site_options(st), all_sites)
+
+    def test_site_symmetry_checks_geometry_types_and_bond_orders(self):
+        lib = FragmentLibrary()
+        st = lib.structure(tools.DEFAULTS["ring"][0])
+        opts = tools.site_options(st)
+        self.assertEqual(len(representative_sites(st, opts, [0, None])), 2)
+        st.set_bond_order(0, 1, 1)
+        self.assertGreater(len(representative_sites(st, opts, [0, None])), 2)
+        st = lib.structure(tools.DEFAULTS["ring"][0])
+        st.atoms[1].x += .3
+        self.assertGreater(len(representative_sites(st, opts, [0, None])), 2)
+        _, meth = tools.detail_choices("ring", tools.DEFAULTS["ring"][1], lib)
+        self.assertEqual([c.key for c in meth], [[0, None], "picker"])
+        _, ben = tools.detail_choices("ring", tools.DEFAULTS["ring"][0], lib, [4, 10])
+        self.assertEqual(ben[0].key, [4, 10])
+
+    def test_all_templates_retain_default_and_bounded_menu(self):
+        lib = FragmentLibrary({})
+        for e in lib.all_entries():
+            st = lib.structure(e.key)
+            opts = tools.site_options(st)
+            default = tools.site_default(e, st, opts)
+            self.assertIn(default, opts, e.key)
+            representatives = representative_sites(st, opts, default)
+            self.assertIn(default, representatives, e.key)
+            self.assertTrue(all(k in opts for k in representatives))
+
+    def test_copy_and_quick_element_draft(self):
+        opts = ToolbarOptions(self.host)
+        opts.mode.setCurrentIndex(0)
+        self.assertEqual(opts.hint.text(), "点击即可使用，双击或右键展开更多内容")
+        opts.mode.setCurrentIndex(1)
+        self.assertEqual(opts.hint.text(), "鼠标对准分子编辑工具，点击Tab或长按左键会发生一些有趣的事")
+        saved = []
+        dlg = ElementPreferences(saved, self.host)
+        self.assertEqual([s for s, _ in dlg.value()], ["C", "H", "O", "N", "S", "Cl"])
+        dlg._shape_changed(dlg.shape.findData("single_triple"))
+        dlg.down.click()
+        self.assertEqual(dlg.value()[1], ["C", "single_triple"])
+        dlg.add.click()
+        dlg._symbol_changed(dlg.symbol.findData("Fe"))
+        self.assertEqual(dlg.value()[-1], ["Fe", None])
+        dlg.remove.click()
+        self.assertEqual(len(dlg.value()), 6)
+        dlg.reject()
+        self.assertFalse(saved)
+        self.assertEqual(normalized_elements([["C", "garbage"], ["Xx", None], ["C", "tetrahedral"]]),
+                         [["C", None]])
+
+    def test_bar_pinned_follow_and_only_most_recent_unlisted_element(self):
+        self.assertEqual(shortcut_values([])[-1], (None, None))
+        self.configure("horizontal", "bottom", "normal")
+        self.vc._enter_place_mode("element")
+        bar = self.pal.parameters.quick
+        self.assertEqual([b.text() for b in bar.buttons if b.isVisible()], ["C", "H", "O", "N", "S", "Cl"])
+        tools.choose_element(self.vc, "F", "terminal")
+        tools.choose_element(self.vc, "P", "tetrahedral")
+        tools.choose_element(self.vc, "C", "two_double")
+        self.assertEqual((bar.recent.symbol, bar.recent.shape), ("P", "tetrahedral"))
+        bar.buttons[2].click()
+        self.assertEqual(self.vc._active_element, "O")
+        bar.buttons[0].click()
+        self.assertEqual(self.vc._active_fragment, "two_double")
+        bar.recent.click()
+        self.assertEqual((self.vc._active_element, self.vc._active_fragment), ("P", "tetrahedral"))
+        settings.set(LAYOUT_KEY, {"layout": "classic", "quick_elements": [["C", "single_triple"], ["P", None]]})
+        self.pal.configure()
+        self.assertEqual(bar.recent.symbol, "O")
+        self.assertEqual(tools.element_default("C"), "two_double")
+        bar.buttons[0].click()
+        self.assertEqual(self.vc._active_fragment, "single_triple")
+        self.assertFalse(self.vc._history)
+        self.host.resize(460, 400)
+        self.app.processEvents()
+        self.assertTrue(self.host.rect().contains(self.pal.parameters.geometry()))
+
+    def test_recent_directions_resolve_snapshots_independently_of_memory(self):
+        dlg = tools.WheelPreferences({}, self.host)
+        for i in (1, 2):
+            dlg.select(i)
+            dlg._automatic_slot(i)
+        saved = dlg.value()
+        self.assertEqual(saved["element"][1:3], list(tools.RECENT_SLOTS[:2]))
+        self.pal.config["favorites"] = saved
+        lib = FragmentLibrary()
+        blank = tools.main_choices(self.vc, "element", lib)
+        self.assertFalse(blank[1].active or blank[2].active)
+        self.assertFalse(blank[1].icon.isNull())
+        tools.remember_element("C", "single_triple")
+        tools.remember_element("C", "two_double")
+        tools.remember_element("C", "two_double")
+        wheel = self.start_tab(self.pal.tools["element"])
+        self.assertEqual([c.recent for c in wheel.choices[1:3]], [1, 2])
+        wheel.track(wheel.center+polar(wheel.step, 80).toPoint())
+        self.assertEqual(wheel.selection(), ("C", "two_double"))
+        wheel.track(wheel.center+polar(2*wheel.step, 80).toPoint())
+        self.assertEqual(wheel.selection(), ("C", "single_triple"))
+        wheel.track(wheel.center+polar(2*wheel.step, 168).toPoint())
+        self.assertEqual(wheel.selection(), ("C", "single_triple"))
+        self.assertEqual(tools.element_default("C"), "two_double")
+        self.release_tab()
+        self.assertEqual(self.vc._active_fragment, "single_triple")
+        self.assertEqual(tools.recent_elements()[:2], [("C", "single_triple"), ("C", "two_double")])
+        self.assertEqual(self.pal.config["favorites"], saved)
+        dlg.reject()
+
+    def test_recent_fragments_preserve_site_and_disabled_actions_keep_rank(self):
+        lib = FragmentLibrary()
+        key = tools.DEFAULTS["ring"][4]
+        favorites = self.pal.config["favorites"]
+        for group in ("ring", "rotate"):
+            favorites[group] = [*tools.RECENT_SLOTS[:2], *tools.DEFAULTS[group][:2]]
+        with patch.object(self.vc, "_select_fragment_template"):
+            tools.commit(self.vc, "ring", key, [4, 14], None)
+            tools.commit(self.vc, "ring", key, [5, 17], None)
+        wheel = self.start_tab(self.pal.tools["ring"])
+        wheel.track(wheel.center+polar(wheel.step, 80).toPoint())
+        self.assertEqual(wheel.selection(), (key, [4, 14]))
+        wheel.track(wheel.center+polar(wheel.step, 168).toPoint())
+        self.assertEqual(wheel.selection(), (key, [4, 14]))
+        QTest.keyPress(wheel, Qt.Key_Escape)
+        self.release_tab()
+        self.assertEqual(tools.recent_items("ring")[0], [key, [5, 17]])
+        self.pal.tools["box"].click()
+        self.pal.tools["lasso"].click()
+        self.assertEqual([c.key for c in tools.main_choices(self.vc, "rotate", lib)[:2]], ["lasso", "box"])
+
+    def test_measurement_actions_use_real_editor_transactions(self):
+        vc = self.vc
+        self.assertFalse(tools.enabled(vc, "order:2"))
+        vc._selected = [2, 0, 1]
+        tools.invoke(vc, "angle:120")
+        self.assertAlmostEqual(vc.struct.angle(2, 0, 1), 120.)
+        self.assertEqual(len(vc._history), 1)
+        vc.measure_panel().set_mode(None)
+        vc._selected = [0, 1]
+        vc._builder_measure("bond")
+        tools.invoke(vc, "order:2")
+        self.assertEqual(vc.struct.bond_order(0, 1), 2)
+        vc._undo()
+        self.assertEqual(vc.struct.bond_order(0, 1), 1)
