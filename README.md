@@ -121,6 +121,8 @@ tar -xzf ORCA-View-v1.0.8-linux64-setup.tar.gz
 cd ORCA-View-v1.0.8-linux64-setup && ./setup.sh
 ```
 
+> **历史版本**：`v1.0.4` 起每个版本均同时提供 Windows（安装向导 + 便携版）与 Linux（linux64-setup）安装包，完整列表见 [Releases](https://github.com/supereigen/OrcaView/releases)。
+
 <details>
 <summary>系统要求</summary>
 
@@ -159,7 +161,16 @@ cd ORCA-View-v1.0.8-linux64-setup && ./setup.sh
 
 ## 支持格式
 
-可解析 ORCA 2.0 – 7.0 中大部分常见计算任务类型的输出，并自动识别 UTF-8 和 UTF-16 编码。
+可解析 **ORCA 2.0 – 7.0** 各主版本系列的输出，自动识别 UTF-8 与 UTF-16 编码。回归实测覆盖 **22 个版本、374 个真实输出样例**：
+
+| ORCA 主版本 | 回归实测版本 |
+| :-- | :-- |
+| 2.x | 2.6 · 2.8 · 2.9.0 · 2.9.1 |
+| 3.x | 3.0.0 – 3.0.3 |
+| 4.x | 4.1.0 – 4.2.1 |
+| 5.x | 5.0.0 – 5.0.4 |
+| 6.x | 6.0.0 – 6.1.1 |
+| 7.x | 7.0.0 |
 
 `.out` `.log` `.inp` `.gbw` `.molden` `.cube` `.hess` `.opt` `.trj`
 
@@ -175,8 +186,6 @@ cd ORCA-View-v1.0.8-linux64-setup && ./setup.sh
 | ✅ 支持 | 单点能、几何优化 / 过渡态、IRC、NEB、弛豫扫描、频率 / IR / Raman / VCD、热化学、TD-DFT / ECD、NMR、电荷与键级、偶极矩与极化率、EPR、AIMD、XAS / XPS、⟨S²⟩、CPCM / SMD、CASSCF |
 | 🟡 初步支持 | NEVPT2、多步任务（`$new_job`）、SOC 吸收谱、ESD 磷光 |
 | ⬜ 暂不支持 | 破对称 J、ZFS、Mössbauer / EFG、CHELPG / RESP、QM/MM、MECP |
-
-> 回归实测数据库覆盖 **22 个 ORCA 版本、374 个真实输出样例**：2.6、2.8、2.9.0、2.9.1、3.0.0–3.0.3、4.1.0–4.2.1、5.0.0–5.0.4、6.0.0–6.1.1、7.0.0。
 
 </details>
 
