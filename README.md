@@ -85,12 +85,15 @@
 
 <table>
 <tr>
-<td width="50%"><img src="assets/screenshots/modeling-triad.png" alt="三维变换万向节"><br><sub><b>变换万向节</b> · 沿坐标轴平移或旋转选中的原子与片段</sub></td>
-<td width="50%"><img src="assets/screenshots/fragment-library.png" alt="片段库"><br><sub><b>片段库</b> · 常用基团与配体一键添加，支持收藏与 η 配位</sub></td>
+<td width="50%"><img src="assets/screenshots/modeling-triad.png" alt="双列工具盘与咖啡因分子上的变换万向节"><br><sub><b>变换万向节</b> · 沿坐标轴平移或旋转选中的原子与片段</sub></td>
+<td width="50%"><img src="assets/screenshots/fragment-library.png" alt="右侧竖向工具带与片段库中的色氨酸位点预览"><br><sub><b>片段库</b> · 常用基团与配体一键添加，支持收藏与 η 配位</sub></td>
 </tr>
 </table>
 
-- **编辑模式**　常规模式点选工具，现代模式还可按住 <kbd>Tab</kbd> 或长按左键，用轮盘切换元素、构型和片段位点。
+<img src="assets/screenshots/fragment-wheel.png" width="100%" alt="底部横向编辑栏与环己烷轮盘，外圈可选轴向或平伏向">
+<p align="center"><sub><b>片段轮盘</b> · 主圈选片段，外圈选位点。椅式环己烷可直接选择轴向或平伏向</sub></p>
+
+- **编辑模式**　常规模式点选工具，现代模式还可按住 <kbd>Tab</kbd> 或长按左键，用轮盘切换元素、构型和片段。
 - **导入结构式**　支持 SMILES、Molfile、SDF、CDXML、CDX，自动生成三维结构。
 - **结构调整**　可设定键长、键角与二面角，支持点群识别与对称化。
 
