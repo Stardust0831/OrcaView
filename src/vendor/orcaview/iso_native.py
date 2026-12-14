@@ -37,17 +37,24 @@ _DLL_LOCK = threading.Lock()
 _BLOCK_CACHE: OrderedDict[tuple, tuple[np.ndarray, np.ndarray]] = OrderedDict()
 _BLOCK_LOCK = threading.Lock()
 
+# 平台无关的库文件名：Windows 为 ov_iso.dll，Linux/macOS 为 ov_iso.so / ov_iso.dylib（同一份 C++20 源码）
+_LIB_NAME = (
+    "ov_iso.dll" if sys.platform.startswith("win")
+    else "ov_iso.dylib" if sys.platform == "darwin"
+    else "ov_iso.so"
+)
+
 
 def _candidate_paths() -> list[Path]:
     here = Path(__file__).resolve().parent
-    cands = [here / "iso_native" / "ov_iso.dll"]
+    cands = [here / "iso_native" / _LIB_NAME]
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        cands.append(Path(meipass) / "vendor" / "orcaview" / "iso_native" / "ov_iso.dll")
-        cands.append(Path(meipass) / "ov_iso.dll")
+        cands.append(Path(meipass) / "vendor" / "orcaview" / "iso_native" / _LIB_NAME)
+        cands.append(Path(meipass) / _LIB_NAME)
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
-        cands.append(exe_dir / "_internal" / "vendor" / "orcaview" / "iso_native" / "ov_iso.dll")
+        cands.append(exe_dir / "_internal" / "vendor" / "orcaview" / "iso_native" / _LIB_NAME)
     return cands
 
 

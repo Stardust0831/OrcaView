@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtGui import QColor, QImage, QImageWriter
 from PySide6.QtWidgets import QApplication, QLabel
 
 import file_output
@@ -15,6 +15,17 @@ import file_output
 
 def _ensure_app():
     return QApplication.instance() or QApplication([])
+
+
+def _writable_formats() -> set[str]:
+    """当前环境 Qt 实际支持的图像写格式。
+
+    不同平台/系统依赖下 Qt 的图像插件能力不同（例如 Linux 缺少 libtiff 时 tiff 插件
+    无法加载，Windows 打包版按体积策略裁剪了 qtiFF）。测试按能力断言，避免把
+    「系统缺第三方库」误判为功能缺陷。
+    """
+    _ensure_app()
+    return {bytes(f).decode().lower() for f in QImageWriter.supportedImageFormats()}
 
 
 class FileOutputTests(unittest.TestCase):
@@ -52,11 +63,17 @@ class FileOutputTests(unittest.TestCase):
         _ensure_app()
         img = QImage(64, 48, QImage.Format_ARGB32)
         img.fill(QColor("#2563EB"))
+        writable = _writable_formats()
+        tested = 0
         with tempfile.TemporaryDirectory() as td:
             for ext in ("png", "jpg", "bmp", "tiff"):
+                if ext not in writable:
+                    continue      # 当前环境 Qt 不具备该格式写能力（缺插件/第三方库）
                 res = file_output.export_image(Path(td) / f"out.{ext}", img, fmt=ext, overwrite=True)
                 self.assertTrue(res.ok, f"{ext} failed: {res.message}")
                 self.assertGreater(res.bytes_written, 0)
+                tested += 1
+            self.assertGreaterEqual(tested, 3, "至少应支持 png / jpg / bmp 三种基础格式")
             # 别名 tmp -> bmp
             res_tmp = file_output.export_image(Path(td) / "alias.bmp", img, fmt="tmp", overwrite=True)
             self.assertTrue(res_tmp.ok)

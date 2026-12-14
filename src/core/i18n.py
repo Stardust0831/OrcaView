@@ -559,6 +559,9 @@ _EN_CATALOG = {
     "作业监控…": "Job Monitor…",
     "队列调度…": "Job Scheduler…",
     "进程管理…": "Process Manager…",
+    "已向 {killed} 个运行中的 ORCA 进程发送终止信号":
+        "Sent termination signal to {killed} running ORCA process(es)",
+    "当前没有运行中的 ORCA 进程": "No running ORCA processes",
     "批处理…": "Batch Processor…",
     "生成 cube（orca_plot）…": "Generate Cube (orca_plot)…",
     "生成 molden（orca_2mkl）…": "Generate Molden (orca_2mkl)…",

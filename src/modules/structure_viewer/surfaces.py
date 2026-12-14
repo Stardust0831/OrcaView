@@ -481,24 +481,32 @@ def write_gaussian_cube(path: str | Path, symbols: list[str], coords: np.ndarray
 
 # ---------------------------------------------------------------- ORCA 精确波函数 ESP 通道（可选加速）
 
+def _tool(name: str) -> str:
+    """ORCA 可执行文件名（Windows 带 .exe，Linux/macOS 不带扩展名）。"""
+    return f"{name}.exe" if os.name == "nt" else name
+
+
 def _find_orca_dir() -> Path | None:
     """探测本机 ORCA 安装目录（设置 → PATH → 常见安装路径）。"""
+    plot, vpot = _tool("orca_plot"), _tool("orca_vpot")
     cfg = settings.resolve_orca_dir() or settings.get("orca_path", "")
     if cfg:
         p = Path(cfg)
         cand = p if p.is_dir() else p.parent
-        if (cand / "orca_plot.exe").is_file() and (cand / "orca_vpot.exe").is_file():
+        if (cand / plot).is_file() and (cand / vpot).is_file():
             return cand
     which = shutil.which("orca_plot") or shutil.which("orca")
     if which:
         cand = Path(which).parent
-        if (cand / "orca_plot.exe").is_file() and (cand / "orca_vpot.exe").is_file():
+        if (cand / plot).is_file() and (cand / vpot).is_file():
             return cand
-    for base in (Path("D:/Apps"), Path("C:/"), Path("D:/")):
+    roots = [Path("D:/Apps"), Path("C:/"), Path("D:/")] if os.name == "nt" else \
+        [Path("/opt"), Path("/usr/local"), Path.home()]
+    for base in roots:
         if not base.is_dir():
             continue
-        for item in sorted(base.glob("ORCA*"), reverse=True):
-            if (item / "orca_plot.exe").is_file() and (item / "orca_vpot.exe").is_file():
+        for item in sorted(base.glob("ORCA*") if os.name == "nt" else base.glob("orca*"), reverse=True):
+            if (item / plot).is_file() and (item / vpot).is_file():
                 return item
     return None
 
@@ -558,8 +566,8 @@ def _try_orca_exact_esp(source_path: str | None, quality: str,
     orca_dir = _find_orca_dir()
     if orca_dir is None:
         return None
-    orca_plot = orca_dir / "orca_plot.exe"
-    orca_vpot = orca_dir / "orca_vpot.exe"
+    orca_plot = orca_dir / _tool("orca_plot")
+    orca_vpot = orca_dir / _tool("orca_vpot")
     n_grid = int(SURFACE_QUALITIES.get(quality, SURFACE_QUALITIES["medium"])["orca_n"])
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 

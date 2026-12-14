@@ -54,8 +54,16 @@ class OrcaProcess:
 
 
 def _query_process_io_bytes(pid: int) -> tuple[int, int]:
-    """零依赖读取单进程累计磁盘读写字节数（Windows GetProcessIoCounters）。"""
-    if os.name != "nt" or pid <= 0:
+    """零依赖读取单进程累计磁盘读写字节数（Windows GetProcessIoCounters / Linux /proc/<pid>/io）。"""
+    if pid <= 0:
+        return 0, 0
+    if os.name != "nt":
+        try:
+            from core import procfs
+            if procfs.available():
+                return procfs.pid_io(pid)
+        except Exception:  # noqa: BLE001
+            pass
         return 0, 0
     try:
         import ctypes
@@ -169,7 +177,36 @@ def list_orca_processes() -> list[OrcaProcess]:
             return out
         except Exception:  # noqa: BLE001
             return []
-    # POSIX 回退
+    # POSIX 回退：优先 /proc（Linux，可拿到 CPU 秒数与累计读写），否则退回 ps（macOS 等）
+    try:
+        from core import procfs
+        if procfs.available():
+            out: list[OrcaProcess] = []
+            for pid in procfs.list_pids():
+                st = procfs.pid_stat(pid)
+                if st is None:
+                    continue
+                low = st["comm"].lower()
+                if not (low == "orca" or (low.startswith("orca_") and not low.startswith("orca-view"))):
+                    continue
+                cmd = procfs.pid_cmdline(pid)
+                decl_np, decl_mc = _parse_job_decl_from_cmdline(cmd)
+                r_bytes, w_bytes = procfs.pid_io(pid)
+                out.append(OrcaProcess(
+                    pid=pid,
+                    name=st["comm"],
+                    threads=st["threads"],
+                    memory_mb=st["rss_bytes"] / (1024.0 * 1024.0),
+                    cpu_seconds=(st["utime"] + st["stime"]) / procfs.CLK_TCK,
+                    command_line=cmd,
+                    declared_nprocs=decl_np,
+                    declared_maxcore_mb=decl_mc,
+                    disk_read_bytes=r_bytes,
+                    disk_write_bytes=w_bytes,
+                ))
+            return out
+    except Exception:  # noqa: BLE001
+        pass
     try:
         cp = subprocess.run(
             ["ps", "-eo", "pid,nlwp,rss,cputime,comm,args"],

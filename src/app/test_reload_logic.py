@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import unittest
 
@@ -38,9 +39,16 @@ class ReloadHelperTests(unittest.TestCase):
         self.assertTrue(MainWindow._file_contains(p, (b"[atoms]",), chunk=12))
         self.assertFalse(MainWindow._file_contains(p, (b"[GTO]",), chunk=12))
 
+    @unittest.skipUnless(sys.platform == "win32", "NTFS 澶у皬鍐欎笉鏁忔劅锛屾璇箟浠?Windows 閫傜敤")
     def test_same_file_key_ignores_case(self):
         p = self._write("Job.out", "x")
         self.assertEqual(MainWindow._same_file_key(p), MainWindow._same_file_key(p.upper()))
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX 鏂囦欢绯荤粺澶у皬鍐欐晱鎰燂紝澶у皬鍐欎笉鍚屽嵆涓嶅悓鏂囦欢")
+    def test_same_file_key_is_case_sensitive_on_posix(self):
+        p = self._write("Job.out", "x")
+        self.assertEqual(MainWindow._same_file_key(p), MainWindow._same_file_key(p))
+        self.assertNotEqual(MainWindow._same_file_key(p), MainWindow._same_file_key(p.upper()))
 
     def test_direct_ctrl_v_paste_main_window_new_tab_and_focus_guard(self):
         from unittest import mock
@@ -74,6 +82,7 @@ class ReloadHelperTests(unittest.TestCase):
                     MainWindow._paste_from_clipboard(dummy)
                 dummy._open_pasted_structure.assert_called_once_with("smiles", "c1ccccc1")
         le.close()
+
 
 
 if __name__ == "__main__":

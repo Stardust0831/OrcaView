@@ -11,6 +11,11 @@ from unittest import mock
 from PySide6.QtWidgets import QApplication
 
 
+@unittest.skipUnless(
+    os.name == "nt",
+    "Windows 安装向导（PowerShell / winreg / Program Files 路径）；"
+    "Linux 发行包改用 linux-build/setup.sh + install.sh，不加载本向导",
+)
 class SetupWizardTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -736,7 +736,7 @@ Maximum memory used throughout the entire GRAD-calculation: 215.8 MB
             mon, "_collect_tree_pids",
             side_effect=[{999: "orca.exe"}, {999: "orca.exe"}, {1000: "orca_scf_mpi.exe"}],
         ), \
-             mock.patch("modules.job_runner.runner._win32_query_process", side_effect=[q1, q2, q3_child]), \
+             mock.patch("modules.job_runner.runner._query_process", side_effect=[q1, q2, q3_child]), \
              mock.patch("time.monotonic", side_effect=[100.0, 102.0, 104.0]):
             r1 = mon.sample(root_pid=999)
             r2 = mon.sample(root_pid=999)
@@ -779,7 +779,7 @@ Maximum memory used throughout the entire GRAD-calculation: 215.8 MB
             mon, "_collect_tree_pids",
             side_effect=[{10: "smpd.exe", 20: "orca_scf_mpi.exe"}, {}],
         ), \
-             mock.patch("modules.job_runner.runner._win32_query_process", side_effect=[q_smpd, q_orca]), \
+             mock.patch("modules.job_runner.runner._query_process", side_effect=[q_smpd, q_orca]), \
              mock.patch("time.monotonic", side_effect=[10.0, 12.0]):
             r1 = mon.sample(root_pid=20)
             r2 = mon.sample(root_pid=20)
@@ -803,7 +803,7 @@ Maximum memory used throughout the entire GRAD-calculation: 215.8 MB
             mon_ext, "_collect_tree_pids",
             side_effect=[{88: "orca_scf.exe"}, {88: "orca_scf.exe"}, {}],
         ), \
-             mock.patch("modules.job_runner.runner._win32_query_process", side_effect=[ext_t1, ext_t2]), \
+             mock.patch("modules.job_runner.runner._query_process", side_effect=[ext_t1, ext_t2]), \
              mock.patch("time.monotonic", side_effect=[1.0, 3.0, 5.0]):
             e1 = mon_ext.sample(monitor_external_orca=True)
             e2 = mon_ext.sample(monitor_external_orca=True)

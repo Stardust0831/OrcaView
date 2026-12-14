@@ -3,7 +3,7 @@
 
 - 毫秒级原位优化，覆盖主族有机、过渡金属配合物与镧系配合物（基于自研 UFF + L-BFGS + 位置约束）；
 - 支持显式化学键级传入与局部固定原子（fixed_atoms）；
-- 同时兼容源码开发态与 PyInstaller `--onedir` 冻结运行态（自动定位 `ov_ff.dll`）。
+- 同时兼容源码开发态与 PyInstaller `--onedir` 冻结运行态（自动定位 `ov_ff.dll` / `ov_ff.so`）。
 """
 from __future__ import annotations
 
@@ -19,18 +19,25 @@ from core.elements import lookup
 _DLL = None
 _DLL_LOAD_ATTEMPTED = False
 
+# 平台无关的库文件名：Windows 为 ov_ff.dll，Linux/macOS 为 ov_ff.so / ov_ff.dylib（同一份 C++20 源码）
+_LIB_NAME = (
+    "ov_ff.dll" if sys.platform.startswith("win")
+    else "ov_ff.dylib" if sys.platform == "darwin"
+    else "ov_ff.so"
+)
+
 
 def _candidate_dll_paths() -> list[Path]:
     here = Path(__file__).resolve().parent
-    cands = [here / "forcefield" / "ov_ff.dll"]
+    cands = [here / "forcefield" / _LIB_NAME]
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         mp = Path(meipass)
-        cands.insert(0, mp / "vendor" / "orcaview" / "forcefield" / "ov_ff.dll")
-        cands.append(mp / "ov_ff.dll")
+        cands.insert(0, mp / "vendor" / "orcaview" / "forcefield" / _LIB_NAME)
+        cands.append(mp / _LIB_NAME)
     exe_dir = Path(sys.executable).resolve().parent
-    cands.append(exe_dir / "_internal" / "vendor" / "orcaview" / "forcefield" / "ov_ff.dll")
-    cands.append(exe_dir / "ov_ff.dll")
+    cands.append(exe_dir / "_internal" / "vendor" / "orcaview" / "forcefield" / _LIB_NAME)
+    cands.append(exe_dir / _LIB_NAME)
     return cands
 
 
@@ -73,7 +80,7 @@ def _load_dll():
 
 
 def is_available() -> bool:
-    """检查自研 C++20 力场动态库 ov_ff.dll 是否可用。"""
+    """检查自研 C++20 力场动态库（Windows: ov_ff.dll / Linux: ov_ff.so）是否可用。"""
     return _load_dll() is not None
 
 
@@ -95,7 +102,7 @@ def optimize_native(
     """
     lib = _load_dll()
     if lib is None:
-        raise RuntimeError("未找到自研力场动态库 ov_ff.dll")
+        raise RuntimeError(f"未找到自研力场动态库 {_LIB_NAME}")
 
     syms = list(symbols)
     n = len(syms)

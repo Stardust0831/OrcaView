@@ -84,10 +84,14 @@ def apply_ui_font_size(body_pt: float) -> float:
     return val
 
 FONT_FAMILIES = [
+    "Noto Sans CJK SC",  # 随包分发（assets/fonts），Windows/Linux 同一字体以保证版式一致
     "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI Variable Text",
-    "Segoe UI", "Noto Sans CJK SC", "PingFang SC", "Arial",
+    "Segoe UI", "PingFang SC", "Arial",
 ]
-MONO_FAMILIES = ["Cascadia Mono", "Consolas", "Menlo", "Microsoft YaHei UI"]
+MONO_FAMILIES = [
+    "DejaVu Sans Mono",  # 随包分发（assets/fonts），Windows/Linux 同一字体以保证逐行一致
+    "Cascadia Mono", "Consolas", "Menlo", "Microsoft YaHei UI",
+]
 
 # ---------------------------------------------------------------- 间距 / 圆角 / 尺寸（px）
 SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6 = 4, 8, 12, 16, 20, 24

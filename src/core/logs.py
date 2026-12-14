@@ -20,8 +20,20 @@ _installed = False
 
 
 def log_dir() -> str:
-    base = os.environ.get("LOCALAPPDATA", tempfile.gettempdir())
-    d = os.path.join(base, "OrcaView", "logs")
+    """日志目录。
+
+    Windows：%LOCALAPPDATA%/OrcaView/logs；Linux/macOS：$XDG_STATE_HOME/orcaview/logs
+    （回退 ~/.local/state/orcaview/logs）。早期非 Windows 直接落临时目录，
+    导致日志随 /tmp 清理而丢失，已修正；建目录失败时仍回退临时目录保证可写。
+    """
+    env = os.environ.get("LOCALAPPDATA")
+    if env:
+        d = os.path.join(env, "OrcaView", "logs")
+    elif os.name == "posix":
+        state = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+        d = os.path.join(state, "orcaview", "logs")
+    else:
+        d = os.path.join(tempfile.gettempdir(), "OrcaView", "logs")
     try:
         os.makedirs(d, exist_ok=True)
     except OSError:

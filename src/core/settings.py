@@ -80,24 +80,51 @@ _DEFAULTS = {
 _PATH = None
 
 
+def _settings_base() -> str:
+    """设置文件所在目录。
+
+    Windows 沿用 %LOCALAPPDATA%/OrcaView（行为不变）；
+    Linux/macOS 走 XDG：$XDG_CONFIG_HOME/orcaview（回退 ~/.config/orcaview）。
+    早期实现直接回退到临时目录，导致 Linux 上设置随 /tmp 清理而丢失，已修正。
+    """
+    env = os.environ.get("LOCALAPPDATA")
+    if env:
+        return os.path.join(env, "OrcaView")
+    if os.name == "posix":
+        home = os.path.expanduser("~")
+        cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+        return os.path.join(cfg, "orcaview")
+    return os.path.join(tempfile.gettempdir(), "OrcaView")
+
+
+def _cache_base() -> str:
+    """缓存根目录（与设置分离，遵循 XDG_CACHE_HOME）。"""
+    env = os.environ.get("LOCALAPPDATA")
+    if env:
+        return os.path.join(env, "OrcaView", "cache")
+    if os.name == "posix":
+        home = os.path.expanduser("~")
+        cdir = os.environ.get("XDG_CACHE_HOME") or os.path.join(home, ".cache")
+        return os.path.join(cdir, "orcaview", "cache")
+    return os.path.join(tempfile.gettempdir(), "OrcaView", "cache")
+
+
 def _path() -> str:
     global _PATH
     if _PATH is None:
-        base = os.environ.get("LOCALAPPDATA", tempfile.gettempdir())
-        folder = os.path.join(base, "OrcaView")
+        folder = _settings_base()
         os.makedirs(folder, exist_ok=True)
         _PATH = os.path.join(folder, "settings.json")
     return _PATH
 
 
 def cache_dir(*parts: str) -> str:
-    """集中式缓存目录：%LOCALAPPDATA%/OrcaView/cache/<parts>/，自动建目录。
+    """集中式缓存目录：<缓存根>/<parts>/，自动建目录。
 
     所有大块缓存（解析分片 JSON、轨道网格 .npz 等）统一归置于此，
     不再污染被打开文件所在的目录。
     """
-    base = os.environ.get("LOCALAPPDATA", tempfile.gettempdir())
-    d = os.path.join(base, "OrcaView", "cache", *parts)
+    d = os.path.join(_cache_base(), *parts)
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -221,12 +248,12 @@ def update(values: dict) -> None:
 
 
 def data_root() -> str:
-    """返回应用数据根目录（%LOCALAPPDATA%/OrcaView）。"""
+    """返回应用数据根目录（Windows: %LOCALAPPDATA%/OrcaView；Linux: ~/.config/orcaview）。"""
     return os.path.dirname(_path())
 
 
 def cache_root() -> str:
-    """返回集中缓存根目录（%LOCALAPPDATA%/OrcaView/cache）。"""
+    """返回集中缓存根目录（Windows: %LOCALAPPDATA%/OrcaView/cache；Linux: ~/.cache/orcaview/cache）。"""
     return cache_dir()
 
 

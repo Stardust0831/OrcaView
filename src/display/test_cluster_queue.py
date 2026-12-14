@@ -16,6 +16,16 @@ class QueueTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    @classmethod
+    def tearDownClass(cls):
+        # close() 只隐藏不定时销毁；若不显式 deleteLater，解释器退出时 Qt 会在已销毁的
+        # QApplication 上回收残留控件，Windows 下表现为退出码 0xC0000409（栈溢出/快速失败），
+        # 使「测试全过但进程退出非零」。此处统一关闭并销毁顶层控件。
+        for w in cls.app.topLevelWidgets():
+            w.close()
+            w.deleteLater()
+        cls.app.processEvents()
+
     def setUp(self):
         # Isolate weakly shared sessions while Qt defers deletion of a previous view.
         self.p = SSHProfile("example.invalid", self._testMethodName)

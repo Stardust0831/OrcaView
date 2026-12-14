@@ -13,6 +13,7 @@ ORCA View 本身以 MIT 协议发布（见 `LICENSE`）。发行包（便携 ZIP
 | kiwisolver | 1.5.1 | BSD 3-Clause | `kiwisolver-LICENSE.txt` | https://github.com/nucleic/kiwi |
 | hsluv | 5.0.5 | MIT | `hsluv-LICENSE.txt` | https://github.com/hsluv/hsluv-python |
 | packaging | 26.4 | Apache-2.0 或 BSD 2-Clause（二选一，本项目选择 BSD） | `packaging-LICENSE.BSD.txt` | https://github.com/pypa/packaging |
+| Noto Sans CJK SC 子集（仅 Linux 发行包） | 随 `assets/fonts/orcaview-cjk-regular.otf`，由 Noto Sans CJK 子集化生成 | SIL Open Font License 1.1 | `NotoSansCJK-OFL-1.1.txt` | https://github.com/notofonts/noto-cjk |
 | Microsoft Visual C++ 运行库（`VCRUNTIME140*.dll`、`ucrtbase.dll`、`api-ms-win-*.dll`） | — | Microsoft 可再分发组件许可 | — | 随 Visual Studio / Windows SDK 分发 |
 
 ## 关于 LGPL 组件（Qt / PySide6）
@@ -20,6 +21,10 @@ ORCA View 本身以 MIT 协议发布（见 `LICENSE`）。发行包（便携 ZIP
 - ORCA View 仅以**动态链接**方式使用 Qt 与 PySide6，未修改其源码。相应的动态库位于发行包 `_internal/PySide6/` 与 `_internal/shiboken6/` 目录。
 - 依据 LGPL v3 第 4 节，您可以用自行编译、版本兼容的 Qt / PySide6 动态库替换上述目录中的同名文件，以运行修改后的版本；本项目的全部源码（含构建脚本 `build.ps1`）在 https://github.com/supereigen/OrcaView 公开，可据此重新打包。
 - Qt 与 PySide6 的对应源码可从上表链接获取；如需获取与发行包完全一致版本的源码副本，可在仓库 Issues 中提出。
+
+## 关于内置中文字体（仅 Linux 发行包）
+
+Linux 发行包随附 Noto Sans CJK SC 的子集（`_internal/assets/fonts/orcaview-cjk-regular.otf`），用于在未安装 CJK 字体的系统上正常显示中文界面。该字体按 SIL Open Font License 1.1 分发，许可证全文见 `licenses/NotoSansCJK-OFL-1.1.txt`；生成方式见 `linux-build/fonts/make_cjk_font.py`（可复现）。
 
 ## 关于 FreeType
 

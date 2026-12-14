@@ -1358,33 +1358,35 @@ class MainWindow(
             doc["_declined_sig"] = sig
 
     def _kill_orca(self) -> None:
-        """orca_kill：无黑框杀所有 orca.exe 进程。"""
-        import subprocess
-        CREATE_NO_WINDOW = 0x08000000
+        """orca_kill：无黑框终止全部 ORCA 进程（Windows taskkill / Linux SIGTERM）。"""
+        from modules.job_runner.runner import kill_orca_processes
         try:
-            subprocess.run(["taskkill", "/F", "/IM", "orca.exe"],
-                           creationflags=CREATE_NO_WINDOW,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=10)
-            self.lbl_status.setText("已向全部 orca.exe 进程发送终止信号")
+            killed = kill_orca_processes()
         except Exception as exc:  # noqa: BLE001
             self.lbl_status.setText(f"终止 ORCA 进程失败：{exc}")
+            return
+        if sys.platform == "win32":
+            self.lbl_status.setText("已向全部 orca.exe 进程发送终止信号")
+        else:
+            self.lbl_status.setText(
+                tr("已向 {killed} 个运行中的 ORCA 进程发送终止信号", killed=killed)
+                if killed else tr("当前没有运行中的 ORCA 进程")
+            )
 
     def _list_orca(self) -> None:
-        """orps：无黑框列出运行中的 orca.exe 进程。"""
-        import subprocess
-        CREATE_NO_WINDOW = 0x08000000
+        """orps：无黑框列出运行中的 ORCA 进程（Windows tasklist / Linux /proc）。"""
+        from modules.job_runner.runner import list_orca_processes
         try:
-            out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq orca.exe"],
-                                 capture_output=True, text=True,
-                                 creationflags=CREATE_NO_WINDOW, timeout=10)
-            lines = [ln for ln in out.stdout.splitlines() if "orca" in ln.lower()]
-            if not lines:
-                QMessageBox.information(self, "ORCA 进程", "当前没有运行中的 orca.exe")
-            else:
-                QMessageBox.information(self, "ORCA 进程", "\n".join(lines))
+            rows = list_orca_processes()
         except Exception as exc:  # noqa: BLE001
             self.lbl_status.setText(f"查看 ORCA 进程失败：{exc}")
+            return
+        if not rows:
+            QMessageBox.information(self, "ORCA 进程", tr("当前没有运行中的 ORCA 进程"))
+            return
+        QMessageBox.information(
+            self, "ORCA 进程", "\n".join(f"PID {pid}  {name}" for pid, name in rows)
+        )
 
     def _detect_orca_dir(self) -> str:
         """探测 ORCA 安装目录：设置 → 环境变量 → PATH → 常见路径。"""

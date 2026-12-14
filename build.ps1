@@ -97,6 +97,7 @@ $hiddenImports = @(
   'core.table_colors',
   'core.orca_scheduler',
   'core.logs',
+  'core.procfs',
   'core.textio',
   'core.updater',
   'core.i18n_modules',

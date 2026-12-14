@@ -560,17 +560,18 @@ QDockWidget {{
 QSS = _build_qss()
 
 
-def _find_brand_asset(filename: str) -> Path | None:
+def _find_brand_asset(filename: str, subdir: str = "") -> Path | None:
     import sys
+    rel = Path(subdir) / filename if subdir else Path(filename)
     cands: list[Path] = []
     if getattr(sys, "frozen", False):
         meipass = getattr(sys, "_MEIPASS", None)
         if meipass:
-            cands.append(Path(meipass) / "assets" / filename)
-        cands.append(Path(sys.executable).resolve().parent / "assets" / filename)
+            cands.append(Path(meipass) / "assets" / rel)
+        cands.append(Path(sys.executable).resolve().parent / "assets" / rel)
     src_root = Path(__file__).resolve().parents[1]
-    cands.append(src_root.parent / "assets" / filename)
-    cands.append(src_root / "assets" / filename)
+    cands.append(src_root.parent / "assets" / rel)
+    cands.append(src_root / "assets" / rel)
     for c in cands:
         if c.is_file():
             return c
@@ -743,8 +744,30 @@ def apply_font_size(app: QApplication | None, body_pt: float) -> float:
     return val
 
 
+def register_bundled_fonts() -> list[str]:
+    """注册随包分发的字体（目前为中文界面用的 Noto Sans CJK 子集）。
+
+    动机：Windows 自带微软雅黑，Linux 若未安装 CJK 字体，中文界面会显示为方块。
+    随包携带子集字体后，中文字形不再依赖用户环境；系统已装同名字体时二者可共存。
+    返回成功注册的字体族名列表（找不到字体文件时返回空列表，不报错）。
+    """
+    loaded: list[str] = []
+    for fname in ("orcaview-cjk-regular.otf", "orcaview-cjk-regular.ttf", "DejaVuSansMono.ttf"):
+        asset = _find_brand_asset(fname, subdir="fonts")
+        if asset is None:
+            continue
+        try:
+            font_id = QFontDatabase.addApplicationFont(str(asset))
+            if font_id >= 0:
+                loaded.extend(QFontDatabase.applicationFontFamilies(font_id))
+        except Exception:  # noqa: BLE001
+            continue
+    return loaded
+
+
 def apply(app: QApplication) -> None:
     """在 QApplication 建好后调用一次：统一皮肤、浅色调色板、字体、QSS 与图标。"""
+    register_bundled_fonts()
     T.apply_ui_font_size(float(settings.get("ui_font_size", T.FONT_BODY_DEFAULT) or T.FONT_BODY_DEFAULT))
     app.setStyle(_OrcaProxyStyle("Fusion"))
     try:

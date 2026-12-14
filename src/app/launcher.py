@@ -14,6 +14,34 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 
+def _configure_linux_gl() -> None:
+    """Linux 图形栈预配置（须在 Qt 载入 GL 之前执行）。
+
+    1) 显式软件渲染开关：``ORCA_VIEW_SOFTWARE_GL=1`` 时强制 Mesa llvmpipe，
+       用于显卡驱动异常或无 GPU 的机器；命令行写入方式见 README「Linux 版」。
+    2) 依赖探测：系统缺 libGL / libEGL 时记录到 ``ORCAVIEW_GL_MISSING``，
+       由启动日志明确提示安装 Mesa，避免用户只看到空白窗口却不知原因。
+    """
+    if sys.platform != "linux":
+        return
+    if os.environ.get("ORCA_VIEW_SOFTWARE_GL", "").strip().lower() in ("1", "true", "yes", "on"):
+        os.environ.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
+        os.environ.setdefault("GALLIUM_DRIVER", "llvmpipe")
+    missing: list[str] = []
+    for lib in ("libGL.so.1", "libEGL.so.1"):
+        try:
+            import ctypes
+
+            ctypes.CDLL(lib)
+        except OSError:
+            missing.append(lib)
+    if missing:
+        os.environ["ORCAVIEW_GL_MISSING"] = ",".join(missing)
+
+
+_configure_linux_gl()
+
+
 def _install_frozen_vispy_qt_shims() -> None:
     """仅在冻结打包环境中为 VisPy 遗留探针提供零开销 QtOpenGL/QtTest 占位模块。
 

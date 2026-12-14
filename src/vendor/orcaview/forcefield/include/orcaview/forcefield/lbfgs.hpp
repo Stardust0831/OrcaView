@@ -12,17 +12,22 @@
 
 namespace ov::ff {
 
+// L-BFGS 参数：置于命名空间级而非类内嵌套。gcc / Clang 严格执行「嵌套类型的默认成员初始化器
+// 不得在封闭类结束前使用」，会把 `const Options& opt = {}` 判为非法（MSVC 宽容）；
+// 命名空间级定义使 MSVC / gcc / Clang 三端对同一份头文件一致通过。
+struct LbfgsOptions {
+    int max_iterations = 800;
+    int memory = 8;            // L-BFGS 记忆步数
+    double gtol = 1e-4;        // 收敛判据：max|g| < gtol（kcal/mol/Å）
+    double ftol = 1e-4;        // Armijo 充分下降系数
+    double step_min = 1e-12;
+    double max_step = 0.5;     // 单步最大位移（Å），防过刚键项一步跨太远
+    int max_line_search = 40;
+};
+
 class Lbfgs {
 public:
-    struct Options {
-        int max_iterations = 800;
-        int memory = 8;            // L-BFGS 记忆步数
-        double gtol = 1e-4;        // 收敛判据：max|g| < gtol（kcal/mol/Å）
-        double ftol = 1e-4;        // Armijo 充分下降系数
-        double step_min = 1e-12;
-        double max_step = 0.5;     // 单步最大位移（Å），防过刚键项一步跨太远
-        int max_line_search = 40;
-    };
+    using Options = LbfgsOptions;   // 保留旧名 Lbfgs::Options（optimizer.hpp 引用）
 
     struct Result {
         int iterations = 0;

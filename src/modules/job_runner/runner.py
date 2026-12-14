@@ -62,8 +62,12 @@ def orca_exe(orca_dir: str | None = None) -> str:
     d = orca_dir or detect_orca_dir()
     if not d:
         return ""
-    exe = os.path.join(d, "orca.exe")
-    return exe if os.path.isfile(exe) else ""
+    # Windows 发行名 orca.exe；Linux/macOS 为无扩展名的 orca（同一套 ORCA 二进制布局）
+    for name in ("orca.exe", "orca"):
+        exe = os.path.join(d, name)
+        if os.path.isfile(exe):
+            return exe
+    return ""
 
 
 def orca_2mkl_exe(orca_dir: str | None = None) -> str:
@@ -139,6 +143,70 @@ def terminate_process_tree(pid: int) -> None:
             os.kill(int(pid), 15)
         except OSError:
             pass
+
+
+def list_orca_processes() -> list[tuple[int, str]]:
+    """列出运行中的 ORCA 进程 (pid, 进程名)。
+
+    Windows 走 ``tasklist``；Linux/macOS 扫 ``/proc``，以 ``comm`` 匹配 ``orca`` 与 ``orca_*``
+    并行内核（``_is_orca_binary`` 已排除含 view 的本程序自身）。
+    """
+    if os.name == "nt":
+        try:
+            out = subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq orca.exe", "/FO", "CSV", "/NH"],
+                capture_output=True, text=True,
+                creationflags=CREATE_NO_WINDOW, timeout=10, check=False,
+            )
+        except Exception:  # noqa: BLE001
+            return []
+        rows: list[tuple[int, str]] = []
+        for line in out.stdout.splitlines():
+            parts = [p.strip().strip('"') for p in line.split(",")]
+            if len(parts) < 2 or not _is_orca_binary(parts[0]):
+                continue
+            try:
+                rows.append((int(parts[1]), parts[0]))
+            except ValueError:
+                continue
+        return rows
+
+    from core import procfs
+
+    if not procfs.available():
+        return []
+    rows = []
+    for pid in procfs.list_pids():
+        st = procfs.pid_stat(pid)
+        if st is None or not _is_orca_binary(st["comm"]):
+            continue
+        rows.append((pid, st["comm"]))
+    return rows
+
+
+def kill_orca_processes() -> int:
+    """终止全部 ORCA 进程，返回已发送终止信号的进程数（0 表示本来就没有）。"""
+    targets = list_orca_processes()
+    if not targets:
+        return 0
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "orca.exe"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=CREATE_NO_WINDOW, timeout=10, check=False,
+            )
+        except Exception:  # noqa: BLE001
+            return 0
+        return len(targets)
+    killed = 0
+    for pid, _name in targets:
+        try:
+            os.kill(int(pid), 15)      # SIGTERM：让 ORCA 有机会清理暂存文件
+            killed += 1
+        except OSError:
+            continue
+    return killed
 
 
 def run_orca_2mkl(
@@ -363,14 +431,14 @@ if os.name == "nt":
 
 
 class SystemUsage:
-    """Sample CPU utilization and physical memory load for this Windows host."""
+    """Sample CPU utilization and physical memory load for this host (Win32 / Linux)."""
 
     def __init__(self):
         self._times = None
 
     def sample_detail(self) -> dict | None:
         if os.name != "nt":
-            return None
+            return self._sample_detail_posix()
         idle, kernel, user = _FILETIME(), _FILETIME(), _FILETIME()
         memory = _MemoryStatus()
         memory.length = _sizeof(memory)
@@ -404,6 +472,32 @@ class SystemUsage:
         if detail is None:
             return None
         return detail["cpu_pct"], detail["ram_pct"]
+
+    def _sample_detail_posix(self) -> dict | None:
+        """Linux：以 /proc/stat 与 /proc/meminfo 求整机 CPU 与内存负载（口径对齐 Win32 分支）。"""
+        from core import procfs
+
+        if not procfs.available():
+            return None
+        times = procfs.cpu_times()
+        mem = procfs.meminfo()
+        if times is None or mem is None:
+            return None
+        busy, total = times
+        previous, self._times = self._times, (busy, total)
+        cpu = None
+        if previous is not None and total > previous[1]:
+            ratio = (busy - previous[0]) / float(total - previous[1])
+            cpu = 100.0 * min(1.0, max(0.0, ratio))
+        total_gb = mem["total_kb"] / (1024.0 ** 2)
+        used_gb = (mem["total_kb"] - mem["available_kb"]) / (1024.0 ** 2)
+        ram_pct = (used_gb / total_gb * 100.0) if total_gb > 0 else 0.0
+        return {
+            "cpu_pct": cpu,
+            "ram_pct": ram_pct,
+            "ram_used_gb": used_gb,
+            "ram_total_gb": total_gb,
+        }
 
 
 def _win32_snapshot_processes() -> list[tuple[int, int, str]]:
@@ -479,12 +573,58 @@ def _win32_query_process(pid: int) -> dict | None:
         _K32.CloseHandle(handle)
 
 
+def _posix_snapshot_processes() -> list[tuple[int, int, str]]:
+    """枚举 Linux 进程列表 → [(pid, ppid, comm)]（与 Win32 快照同构）。"""
+    from core import procfs
+
+    if not procfs.available():
+        return []
+    rows: list[tuple[int, int, str]] = []
+    for pid in procfs.list_pids():
+        st = procfs.pid_stat(pid)
+        if st is None:
+            continue
+        rows.append((pid, st["ppid"], st["comm"]))
+    return rows
+
+
+def _posix_query_process(pid: int) -> dict | None:
+    """Linux 侧单进程遥测：CPU 秒数、RSS、累计磁盘读写（键名与 Win32 分支保持一致）。
+
+    说明：Linux 无「PrivateUsage / WorkingSet」之分，二者均取 RSS；
+    磁盘读写取 /proc/<pid>/io（非本用户进程可能不可读，此时为 0）。
+    """
+    from core import procfs
+
+    st = procfs.pid_stat(pid)
+    if st is None:
+        return None
+    read_b, write_b = procfs.pid_io(pid)
+    rss_mb = st["rss_bytes"] / (1024.0 * 1024.0)
+    return {
+        "create_100ns": int(st["starttime"]),
+        "cpu_sec": (st["utime"] + st["stime"]) / procfs.CLK_TCK,
+        "private_mb": rss_mb,
+        "ws_mb": rss_mb,
+        "read_bytes": read_b,
+        "write_bytes": write_b,
+    }
+
+
+def _query_process(pid: int) -> dict | None:
+    """按平台分派单进程遥测查询。"""
+    if os.name == "nt":
+        return _win32_query_process(pid)
+    return _posix_query_process(pid)
+
+
 def _is_orca_binary(exe_name: str) -> bool:
     """判定是否为 ORCA 主程序或计算子模块（排除 smpd/mpiexec/conhost 等服务与管道代理）。"""
     low = (exe_name or "").strip().lower()
     if "view" in low:
         return False
-    return low == "orca.exe" or (low.startswith("orca_") and low.endswith(".exe"))
+    base = low[:-4] if low.endswith(".exe") else low
+    return base == "orca" or base.startswith("orca_")
 
 
 def _win32_create_and_assign_job(proc) -> int | None:
@@ -590,9 +730,9 @@ class JobResourceMonitor:
         self._external_attached_once = False
 
     def _collect_tree_pids(self, root_pid: int | None, scan_orca_names: bool = False) -> dict[int, str]:
-        """收集根进程及其递归子进程；若由 MPI 服务代启或外部监控，亦可按 orca*.exe 归属探测。"""
+        """收集根进程及其递归子进程；若由 MPI 服务代启或外部监控，亦可按 orca* 归属探测。"""
         if os.name != "nt":
-            return {}
+            return self._collect_tree_pids_posix(root_pid, scan_orca_names)
         all_procs = _win32_snapshot_processes()
         if not all_procs:
             return {}
@@ -639,6 +779,38 @@ class JobResourceMonitor:
                     selected[pid] = exe
         return selected
 
+    def _collect_tree_pids_posix(self, root_pid: int | None, scan_orca_names: bool) -> dict[int, str]:
+        """Linux 进程树采集：根进程递归子进程 + （可选）按 comm 归属 orca 并行内核。
+
+        与 Windows 分支同构：ORCA 6 在 Linux 上以 ``orca`` 与 ``orca_*_mpi`` 等独立可执行文件
+        参与并行，comm 名以 ``orca`` 前缀区分；本程序自身 comm 为 ``ORCA-View``（含 view，不会误选）。
+        """
+        all_procs = _posix_snapshot_processes()
+        if not all_procs:
+            return {}
+
+        names = {pid: comm for pid, _ppid, comm in all_procs}
+        children_map: dict[int, list[int]] = {}
+        for pid, ppid, _comm in all_procs:
+            children_map.setdefault(ppid, []).append(pid)
+
+        selected: dict[int, str] = {}
+        if root_pid and root_pid in names:
+            stack = [root_pid]
+            while stack:
+                cur = stack.pop()
+                if cur in selected:
+                    continue
+                selected[cur] = names.get(cur, "")
+                for ch in children_map.get(cur, ()):
+                    if ch not in selected:
+                        stack.append(ch)
+        elif scan_orca_names:
+            for pid, _ppid, comm in all_procs:
+                if _is_orca_binary(comm):
+                    selected[pid] = comm
+        return selected
+
     def sample(self, root_pid: int | None = None, *, monitor_external_orca: bool = False) -> dict:
         now = time.monotonic()
         host = self._sys.sample_detail() or {
@@ -678,7 +850,7 @@ class JobResourceMonitor:
 
         for pid, exe in sorted(tree.items()):
             is_orca = _is_orca_binary(exe)
-            info = _win32_query_process(pid)
+            info = _query_process(pid)
             if info is None:
                 continue
             key = (pid, info["create_100ns"])

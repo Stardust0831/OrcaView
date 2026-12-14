@@ -198,16 +198,20 @@ inline double metal_theta0_deg(int Z, int CN, double init_angle_deg) {
     }
 }
 
+// UFF 参数：置于命名空间级而非类内嵌套，理由见 lbfgs.hpp 中 LbfgsOptions 的说明
+// （默认实参 `= {}` 需要类型在封闭类结束前完整，gcc / Clang 严格拒绝类内嵌套写法）。
+struct UffParameters {
+    bool electrostatics = true;    // Gasteiger 电荷 + Coulomb（氢键/极性必需）
+    double vdw_14_scale = 0.5;     // 1-4 vdW 缩放
+    double elec_14_scale = 0.75;   // 1-4 静电缩放
+    double k_linear_bend = 20.0;   // 直线弯曲刚度 kcal/mol/rad²
+    double k_metal_angle = 70.0;   // 金属配位角刚度 kcal/mol/rad²
+    double w_bond = 1.0, w_angle = 1.0, w_torsion = 1.0, w_inversion = 1.0, w_vdw = 1.0, w_elec = 1.0;
+};
+
 class UffForceField {
 public:
-    struct Parameters {
-        bool electrostatics = true;    // Gasteiger 电荷 + Coulomb（氢键/极性必需）
-        double vdw_14_scale = 0.5;     // 1-4 vdW 缩放
-        double elec_14_scale = 0.75;   // 1-4 静电缩放
-        double k_linear_bend = 20.0;   // 直线弯曲刚度 kcal/mol/rad²
-        double k_metal_angle = 70.0;   // 金属配位角刚度 kcal/mol/rad²
-        double w_bond = 1.0, w_angle = 1.0, w_torsion = 1.0, w_inversion = 1.0, w_vdw = 1.0, w_elec = 1.0;
-    };
+    using Parameters = UffParameters;   // 保留旧名 UffForceField::Parameters（optimizer.hpp 引用）
 
     explicit UffForceField(const Molecule& mol, const Parameters& p = {}) : mol_(mol), p_(p) {
         build();

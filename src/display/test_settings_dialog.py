@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -324,7 +325,16 @@ class SettingsAndI18nTests(unittest.TestCase):
         dl_file.write_bytes(b"MZ_STUB")
         with patch("display.settings_dialog.QMessageBox.question", return_value=QMessageBox.StandardButton.No):
             dlg._on_update_download_done(str(dl_file))
-        self.assertIn(str(dl_file), dlg.lbl_update_status.text())
+        if sys.platform == "win32":
+            self.assertIn(str(dl_file), dlg.lbl_update_status.text())
+        else:
+            # 非 Windows 无「自动安装并重启」能力：改为询问是否打开下载目录；
+            # 这里覆盖 Yes 分支，确认确实调用了打开目录（Linux 发行包为 tar.gz，需用户自行安装）
+            with patch("core.updater.open_updates_folder") as open_folder, \
+                    patch("display.settings_dialog.QMessageBox.question",
+                          return_value=QMessageBox.StandardButton.Yes):
+                dlg._on_update_download_done(str(dl_file))
+            open_folder.assert_called_once()
 
 
 if __name__ == "__main__":
