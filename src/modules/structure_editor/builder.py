@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import settings, ui_tokens as T
-from display.editor_toolbar import LAYOUT_KEY, POSITIONS, preferences, saved_positions
+from display.editor_toolbar import DEFAULT_LAYOUT, LAYOUT_KEY, POSITIONS, preferences, saved_positions
 from core.i18n import tr
 from display.ui_kit import IconButton, draw_line_icon, make_font
 
@@ -337,9 +337,14 @@ class _Parameters(QFrame):
         self.fill.setVisible(element)
         self.pick.setToolTip(label)
         fm = self.pick.fontMetrics()
-        text = fm.elidedText(label, Qt.ElideRight, max(36, min(175, available - 165))) + " ▾"
+        # A first click can change this label. Keep the shortcuts under the
+        # pointer until the second click, even when the next label is shorter.
+        limit = max(36, min(175, available - 165))
+        suffix = " ▾"
+        text = fm.elidedText(label, Qt.ElideRight, limit) + suffix
         self.pick.setText(text)
-        self.pick.setFixedWidth(fm.horizontalAdvance(text) + 28)
+        width = limit + fm.horizontalAdvance(suffix) if element else fm.horizontalAdvance(text)
+        self.pick.setFixedWidth(width + 28)
         self.controls.layout().activate()
         wrap = element and self.quick.sizeHint().width() + self.controls.sizeHint().width() + 6 > available
         if wrap != self._wrap:
@@ -373,7 +378,7 @@ class BuilderPalette(QFrame):
         self.home.clicked.connect(self.reset_position)
         self.more = IconButton(draw_line_icon("more", 16), tr("更多"), self, size=22)
         self.more.clicked.connect(self._show_more)
-        self.kind = "classic"
+        self.kind = DEFAULT_LAYOUT
         self._size_key = None
         self.lines = []
 

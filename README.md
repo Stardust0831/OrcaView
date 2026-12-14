@@ -5,7 +5,7 @@
 # OrcaView
 
 **所算即所见**<br>
-<sub>面向量子化学程序 ORCA 3.0 – 7.0 的可视化 · 建模 · 作业工作台</sub>
+<sub>面向量子化学程序 ORCA 2.0 – 7.0 的可视化 · 建模 · 作业工作台</sub>
 
 <a href="https://github.com/supereigen/OrcaView/releases/download/v1.0.8/ORCA-View-v1.0.8-win64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows-2563EB?style=for-the-badge&logo=windows&logoColor=white"></a>
 &nbsp;
@@ -159,7 +159,7 @@ cd ORCA-View-v1.0.5-linux64-setup && ./setup.sh
 
 ## 支持格式
 
-可解析 ORCA 3.0 – 7.0 中大部分常见计算任务类型的输出，并自动识别 UTF-8 和 UTF-16 编码。
+可解析 ORCA 2.0 – 7.0 中大部分常见计算任务类型的输出，并自动识别 UTF-8 和 UTF-16 编码。
 
 `.out` `.log` `.inp` `.gbw` `.molden` `.cube` `.hess` `.opt` `.trj`
 
@@ -175,6 +175,8 @@ cd ORCA-View-v1.0.5-linux64-setup && ./setup.sh
 | ✅ 支持 | 单点能、几何优化 / 过渡态、IRC、NEB、弛豫扫描、频率 / IR / Raman / VCD、热化学、TD-DFT / ECD、NMR、电荷与键级、偶极矩与极化率、EPR、AIMD、XAS / XPS、⟨S²⟩、CPCM / SMD、CASSCF |
 | 🟡 初步支持 | NEVPT2、多步任务（`$new_job`）、SOC 吸收谱、ESD 磷光 |
 | ⬜ 暂不支持 | 破对称 J、ZFS、Mössbauer / EFG、CHELPG / RESP、QM/MM、MECP |
+
+> 回归实测数据库覆盖 **22 个 ORCA 版本、374 个真实输出样例**：2.6、2.8、2.9.0、2.9.1、3.0.0–3.0.3、4.1.0–4.2.1、5.0.0–5.0.4、6.0.0–6.1.1、7.0.0。
 
 </details>
 
@@ -209,7 +211,7 @@ src/
 ├── core/           配置、双语文案、元素表、UI 令牌
 ├── display/        通用组件与三维视口
 ├── file_output/    图像 / 矢量 / 表格导出
-├── parsing/        ORCA 3.0–7.0 及结构 / 波函数格式解析
+├── parsing/        ORCA 2.0–7.0 及结构 / 波函数格式解析
 ├── modules/        24 个互相独立的功能模块
 └── vendor/         渲染内核与 C++20 加速库（ov_ff / ov_iso）
 tools/ · tests/ · docs/ · assets/ · installer/ · licenses/

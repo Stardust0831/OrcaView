@@ -105,7 +105,7 @@ class ElementTile(QAbstractButton):
         p.end()
 
 
-class _FragmentCard(QAbstractButton):
+class FragmentCard(QAbstractButton):
     """构型卡片（62×44）：键线式示意图 + 悬停/激活描边。"""
 
     def __init__(self, symbol: str, key: str, parent: QWidget | None = None):
@@ -139,6 +139,9 @@ class _FragmentCard(QAbstractButton):
         if self.isChecked():
             p.setPen(QPen(QColor(T.ACCENT_RING), 1.5))
             p.setBrush(QColor(T.ACCENT_SOFT))
+        elif self.hasFocus():
+            p.setPen(QPen(QColor(T.ACCENT), 1.5))
+            p.setBrush(QColor(T.SURFACE))
         elif self._hovered:
             p.setPen(QPen(QColor(T.LINE_STRONG), 1.0))
             p.setBrush(QColor(T.HOVER))
@@ -202,8 +205,8 @@ class ElementPickerPopover(Popover):
         self._tiles: dict[str, ElementTile] = {}
         self._tile_coords: dict[str, tuple[int, int]] = {}
         self._coord_tiles: dict[tuple[int, int], str] = {}
-        self._frag_cards: list[_FragmentCard] = []
-        self._adv_frag_cards: list[_FragmentCard] = []
+        self._frag_cards: list[FragmentCard] = []
+        self._adv_frag_cards: list[FragmentCard] = []
         self._adv_expanded = False
 
         self.body.setSpacing(8)
@@ -405,7 +408,7 @@ class ElementPickerPopover(Popover):
         self._frag_cards.clear()
 
         for key in element_fragments(symbol):
-            card = _FragmentCard(symbol, key, self._frag_inner)
+            card = FragmentCard(symbol, key, self._frag_inner)
             card.setChecked(key == self._selected_frag)
             card.clicked.connect(lambda _=False, k=key: self.commit(k))
             self._frag_row.addWidget(card)
@@ -423,7 +426,7 @@ class ElementPickerPopover(Popover):
 
         adv_keys = advanced_vsepr_fragments(symbol)
         for key in adv_keys:
-            acard = _FragmentCard(symbol, key, self._adv_frag_inner)
+            acard = FragmentCard(symbol, key, self._adv_frag_inner)
             acard.setChecked(key == self._selected_frag)
             acard.clicked.connect(lambda _=False, k=key: self.commit(k))
             self._adv_frag_row.addWidget(acard)

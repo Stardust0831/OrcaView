@@ -7,14 +7,14 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QEvent, QPoint, Qt
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtGui import QContextMenuEvent, QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit
 
 from core import settings
 from display.editor_toolbar import CHOSEN, LAYOUT_KEY, LAYOUTS, POSITIONS, ToolbarOptions, saved_positions
 from . import wheel_tools as tools
-from .element_bar import ElementPreferences, normalized_elements, shortcut_values
+from .element_bar import ElementPreferences, normalized_elements, shortcut_shapes, shortcut_values
 from .site_symmetry import representative_sites
 from .fragment_library import FragmentLibrary, RECENT_KEY
 from .fragment_picker import remembered_site
@@ -63,6 +63,74 @@ class EditorToolbarTests(unittest.TestCase):
         QTest.keyRelease(self.host, Qt.Key_Tab)
         self.assertIsNone(self.ctrl.wheel)
 
+    def test_default_layout_and_saved_user_choices(self):
+        for raw in ({}, {"layout": "bad", "mode": "bad", "sides": {"horizontal": "left"}}):
+            settings.set(LAYOUT_KEY, raw)
+            self.pal.configure()
+            self.assertEqual((self.pal.kind, self.pal.side), ("horizontal", "bottom"))
+            self.assertTrue(self.pal.wheel.installed)
+        self.configure("horizontal", "top", "normal")
+        opts = ToolbarOptions(self.host, first=True)
+        self.assertEqual((opts.side.currentData(), opts.mode.currentData()), ("top", "normal"))
+        self.configure("classic", "right", "normal")
+        self.assertEqual((self.pal.kind, self.pal.side), ("classic", "right"))
+        self.assertFalse(self.pal.wheel.installed)
+
+    def test_common_shape_cards_and_advanced_presets_are_independent(self):
+        self.assertEqual(shortcut_shapes("N"), ("pyramidal_n", "single_double_pair", "aromatic_pair",
+                                                "terminal_triple", "bare"))
+        self.assertEqual(shortcut_shapes("O"), ("bent_oxygen", "terminal_oxygen", "bare"))
+        self.assertEqual(shortcut_shapes("H"), ("terminal", "bare"))
+        self.assertNotIn("octahedral", shortcut_shapes("S"))
+        self.assertIn("octahedral", shortcut_shapes("Fe"))
+        for sym in tools.ELEMENTS:
+            self.assertTrue(1 <= len(shortcut_shapes(sym)) <= 6, sym)
+            self.assertTrue(set(shortcut_shapes(sym)).issubset(tools.element_choices(sym)))
+        self.assertEqual(normalized_elements([["N", "octahedral"]]), [["N", "octahedral"]])
+
+    def test_shortcut_double_click_and_context_menu_show_only_diagrams(self):
+        tools.choose_element(self.vc, "N", "pyramidal_n")
+        bar = self.pal.parameters.quick
+        n = bar.buttons[3]
+        hist = tools.recent_items("element")
+        before = self.vc.struct.to_xyz()
+        QTest.mouseDClick(n, Qt.LeftButton)
+        QTest.mouseRelease(n, Qt.LeftButton)
+        self.app.processEvents()
+        pop = QApplication.activePopupWidget()
+        self.assertIsNotNone(pop)
+        self.assertEqual(tuple(c.key for c in pop.cards), shortcut_shapes("N"))
+        self.assertTrue(all(not c.text() and not c.icon().isNull() and c.accessibleName() for c in pop.cards))
+        self.assertTrue(pop.cards[0].isChecked())
+        self.assertFalse(self.ctrl._allowed())
+        QTest.keyClick(pop, Qt.Key_Escape)
+        self.assertIsNone(QApplication.activePopupWidget())
+        self.assertEqual(tools.recent_items("element"), hist)
+        b = bar.buttons[2]
+        pt = b.rect().center()
+        self.app.sendEvent(b, QContextMenuEvent(QContextMenuEvent.Mouse, pt, b.mapToGlobal(pt)))
+        self.app.processEvents()
+        pop = QApplication.activePopupWidget()
+        self.assertEqual(tuple(c.key for c in pop.cards), shortcut_shapes("O"))
+        QTest.mouseClick(pop.cards[1], Qt.LeftButton)
+        self.assertIsNone(QApplication.activePopupWidget())
+        self.assertEqual((self.vc._active_element, self.vc._active_fragment), ("O", "terminal_oxygen"))
+        self.assertEqual(self.vc.struct.to_xyz(), before)
+
+    def test_shortcuts_stay_put_when_first_click_changes_geometry_label(self):
+        self.vc._enter_place_mode("element")
+        bar = self.pal.parameters.quick
+        for w in (920, 530):
+            self.host.resize(w, 620)
+            self.app.processEvents()
+            for b in bar.buttons[:6]:
+                pos = b.mapToGlobal(b.rect().center())
+                QTest.mouseClick(b, Qt.LeftButton)
+                self.app.processEvents()
+                self.assertEqual(b.mapToGlobal(b.rect().center()), pos, b.symbol)
+                self.assertEqual(b.symbol, self.vc._active_element)
+                self.assertTrue(b.isChecked())
+
     def test_all_layouts_preserve_state_measurements_and_tools(self):
         vc, pal = self.vc, self.pal
         vc._selected = [0, 1]
@@ -88,6 +156,7 @@ class EditorToolbarTests(unittest.TestCase):
         self.assertEqual(vc.struct.bond_order(0, 1), 1)
 
     def test_drag_saved_separately_resize_clamp_and_home(self):
+        self.configure("classic", "left")
         handle = self.pal._handle
         QTest.mousePress(handle, Qt.LeftButton, pos=QPoint(5, 5))
         QTest.mouseMove(handle, QPoint(95, 25))
@@ -131,12 +200,12 @@ class EditorToolbarTests(unittest.TestCase):
         settings.set(POSITIONS, {"horizontal": [23, 44], "classic": [33, 55]})
         opts = ToolbarOptions(self.host)
         opts.cards["horizontal"].click()
-        opts.side.setCurrentIndex(1)
+        opts.side.setCurrentIndex(opts.side.findData("top"))
         self.assertFalse(settings.get(CHOSEN, False))
         self.assertEqual(len(saved_positions()), 2)
         self.assertEqual(opts.commit_extras(), {CHOSEN: True, POSITIONS: {"classic": [33, 55]}})
         self.assertEqual(opts.commit_extras(), {})
-        self.assertEqual(opts.value()["sides"]["horizontal"], "bottom")
+        self.assertEqual(opts.value()["sides"]["horizontal"], "top")
 
     def test_lists_swap_resize_reset_and_cancel(self):
         original = {"element": ["H", "C", "N", "O"]}

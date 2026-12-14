@@ -15,6 +15,7 @@ from core.i18n import tr
 from display.ui_kit import PrimaryButton, SecondaryButton, make_font
 
 LAYOUTS = ("classic", "double", "horizontal", "vertical")
+DEFAULT_LAYOUT = "horizontal"
 LAYOUT_KEY = "editor_toolbar"
 POSITIONS = "editor_toolbar_positions"
 CHOSEN = "editor_toolbar_chosen"
@@ -32,9 +33,10 @@ def preferences(raw=None):
     sides = sides if isinstance(sides, dict) else {}
     favorites = raw.get("favorites")
     return {
-        "layout": raw.get("layout") if raw.get("layout") in LAYOUTS else "classic",
-        "mode": "modern" if raw.get("mode") == "modern" else "normal",
-        "sides": {k: sides[k] if sides.get(k) in sides_for(k) else sides_for(k)[0] for k in LAYOUTS},
+        "layout": raw.get("layout") if raw.get("layout") in LAYOUTS else DEFAULT_LAYOUT,
+        "mode": "normal" if raw.get("mode") == "normal" else "modern",
+        "sides": {k: sides[k] if sides.get(k) in sides_for(k) else ("bottom" if k == "horizontal" else "left")
+                  for k in LAYOUTS},
         "favorites": deepcopy(favorites) if isinstance(favorites, dict) else {},
         "quick_elements": deepcopy(raw.get("quick_elements")) if isinstance(raw.get("quick_elements"), list) else [],
     }
@@ -223,6 +225,7 @@ class ToolbarChooser(QDialog):
         box.addWidget(title)
         self.options = ToolbarOptions(self, first=True)
         box.addWidget(self.options)
+        self.options.group.checkedButton().setFocus()
         row = QHBoxLayout()
         caption = QLabel(tr("稍后可在设置的「交互与快捷键」中更改。"), self)
         caption.setWordWrap(True)

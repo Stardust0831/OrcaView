@@ -3,17 +3,19 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from PySide6.QtCore import Qt, QSize, Signal
+from PySide6.QtCore import QPoint, QRectF, Qt, QSize, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, qGray
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QListWidget,
-    QListWidgetItem, QMenu, QToolButton, QVBoxLayout, QWidget,
+    QListWidgetItem, QAbstractButton, QVBoxLayout, QWidget,
 )
 
 from core import settings, ui_tokens as T
 from core.elements import ELEMENTS
 from core.i18n import tr
-from display.ui_kit import IconButton, PrimaryButton, SecondaryButton, draw_line_icon, make_font
-from .chemistry import ELEMENT_FRAGMENTS
+from display.ui_kit import IconButton, Popover, PrimaryButton, SecondaryButton, draw_line_icon, make_font
+from .chemistry import ELEMENT_FRAGMENTS, default_fragment, element_fragments
+from .element_picker import FragmentCard
 from .fragment_icons import fragment_icon
 from .wheel_tools import ELEMENT_MEMORY, choose_element, element_choices, element_default, recent_elements
 
@@ -183,7 +185,62 @@ class ElementPreferences(QDialog):
         self._reload(0)
 
 
-class _Shortcut(QToolButton):
+def shortcut_shapes(symbol):
+    """Keep the short list independent of advanced presets and recent choices."""
+    default = default_fragment(symbol)
+    return tuple(key for key in element_fragments(symbol)
+                 if len(ELEMENT_FRAGMENTS[key].orders) <= 4 or key == default)
+
+
+class _ShapePicker(Popover):
+    """One row of the same bond diagrams as the full element picker."""
+    def __init__(self, button):
+        super().__init__(button)
+        self.owner = button.owner
+        self.symbol = button.symbol
+        self.setAttribute(Qt.WA_NoMouseReplay)
+        self.closed.connect(self.deleteLater)
+        self.body.setContentsMargins(6, 6, 6, 6)
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        self.body.addLayout(row)
+        self.cards = []
+        for key in shortcut_shapes(self.symbol):
+            card = FragmentCard(self.symbol, key, self)
+            card.setFixedSize(70, 52)
+            card.setFocusPolicy(Qt.StrongFocus)
+            card.setChecked(key == button.shape)
+            card.clicked.connect(lambda checked=False, k=key: self._pick(k))
+            row.addWidget(card)
+            self.cards.append(card)
+
+    def open(self):
+        button = self.parentWidget()
+        above = button.mapTo(button.window(), QPoint()).y() > button.window().height() / 2
+        self.open_at(button, side="top" if above else "bottom")
+        current = next((c for c in self.cards if c.isChecked()), self.cards[0])
+        current.setFocus(Qt.PopupFocusReason)
+
+    def _pick(self, key):
+        self.close()
+        choose_element(self.owner, self.symbol, key)
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if key in (Qt.Key_Left, Qt.Key_Right):
+            self.focusNextPrevChild(key == Qt.Key_Right)
+        elif key in (Qt.Key_Return, Qt.Key_Enter) and self.focusWidget() in self.cards:
+            self.focusWidget().click()
+        else:
+            super().keyPressEvent(event)
+
+    def mousePressEvent(self, event):
+        # Qt clears this flag on a new press. Never replay a dismissal on the canvas.
+        self.setAttribute(Qt.WA_NoMouseReplay)
+        super().mousePressEvent(event)
+
+
+class _Shortcut(QAbstractButton):
     def __init__(self, owner, parent, recent=False):
         super().__init__(parent)
         self.owner = owner
@@ -191,12 +248,11 @@ class _Shortcut(QToolButton):
         self.setCursor(Qt.PointingHandCursor)
         self.setCheckable(True)
         self.setFixedSize(57 if recent else 36, 32)
-        self.setFont(make_font(10, 600))
+        self.symbol = self.shape = None
+        self.setFont(make_font(9.5, 600))
         self.setFocusPolicy(Qt.NoFocus)
         if recent:
             self.setIcon(draw_line_icon("history", 15, T.TEXT_2))
-            self.setIconSize(QSize(15, 15))
-            self.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.clicked.connect(self._activate)
 
     def refresh(self, symbol, shape):
@@ -212,6 +268,33 @@ class _Shortcut(QToolButton):
             self.setToolTip(tr("最近使用的其他元素") + "\n" + tr("打开元素周期表"))
         self.setAccessibleName(self.toolTip())
 
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        active = self.isChecked()
+        tile = QRectF(self.rect()).adjusted(.75, .75, -.75, -.75)
+        if active or self.underMouse() or self.isDown() or self.recent:
+            edge = T.ACCENT if active else T.LINE
+            p.setPen(QPen(QColor(edge), 1.5 if active else 1))
+            bg = T.ACCENT_SOFT if active else T.HOVER if self.underMouse() else T.SURFACE_ALT
+            p.setBrush(QColor(bg))
+            p.drawRoundedRect(tile, T.RADIUS_CONTROL, T.RADIUS_CONTROL)
+        if self.recent:
+            self.icon().paint(p, 6, 8, 15, 15)
+        x = 26 if self.recent else 6
+        atom = QRectF(x, 4, 24, 24)
+        if self.symbol:
+            color = QColor(*ELEMENTS[self.symbol]["color"])
+            light = qGray(color.rgb()) >= 135
+            p.setPen(QPen(QColor(T.LINE_STRONG) if self.symbol == "H" else color.darker(114), 1))
+            p.setBrush(color)
+            p.drawEllipse(atom)
+            p.setPen(QColor(T.TEXT if light else T.SURFACE))
+        else:
+            p.setPen(QColor(T.TEXT_MUTED))
+        p.drawText(atom, Qt.AlignCenter, self.text())
+        p.end()
+
     def _activate(self):
         if self.symbol:
             choose_element(self.owner, self.symbol, self.shape)
@@ -222,14 +305,7 @@ class _Shortcut(QToolButton):
     def _show_shapes(self):
         if not self.symbol:
             return
-        menu = QMenu(self)
-        menu.setAttribute(Qt.WA_DeleteOnClose)
-        for key in element_choices(self.symbol):
-            action = menu.addAction(fragment_icon(self.symbol, key), ELEMENT_FRAGMENTS[key].label)
-            action.setCheckable(True)
-            action.setChecked(key == self.shape)
-            action.triggered.connect(lambda checked=False, sym=self.symbol, k=key: choose_element(self.owner, sym, k))
-        menu.popup(self.mapToGlobal(self.rect().bottomLeft()))
+        _ShapePicker(self).open()
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.LeftButton and self.symbol:
@@ -250,12 +326,6 @@ class ElementBar(QWidget):
     def __init__(self, owner, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WA_NoMousePropagation)
-        self.setStyleSheet(
-            f"QToolButton[elementKey=true] {{background:{T.SURFACE_ALT}; color:{T.TEXT};"
-            f"border:1px solid {T.LINE};border-radius:6px;padding:0;}}"
-            f"QToolButton[elementKey=true]:hover {{background:{T.ACCENT_SOFT};border-color:{T.ACCENT_BORDER};}}"
-            f"QToolButton[elementKey=true]:checked {{color:{T.ACCENT};background:{T.ACCENT_SOFT};"
-            f"border:1px solid {T.ACCENT};}}")
         self.grid = QGridLayout(self)
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setSpacing(4)
