@@ -275,6 +275,32 @@ class WindowTests(unittest.TestCase):
             fh.write(content)
         return path
 
+    def test_language_change_does_not_resample_or_restart_monitoring(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QApplication, QLabel
+        from core import i18n
+        from modules.job_runner import JobRunnerWindow
+
+        app = QApplication.instance() or QApplication([])
+        self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)
+        i18n.set_language("zh_CN", persist=False)
+        win = JobRunnerWindow(self._write("job.out", OPT_OUT), auto_start=False)
+        self.addCleanup(win.close)
+        win._tick()
+        win._timer.stop()
+        initial = win._active_tab, win._selected_opt_step, win._scf_block_idx
+        with patch.object(win._cpu_plot, "append_point") as sample, patch.object(win, "_tick") as tick:
+            i18n.set_language("en_US", persist=False)
+            self.assertIn("job.out", win.windowTitle())
+            self.assertNotRegex(win.windowTitle(), "[一-鿿]")
+            for widget in win.findChildren(QLabel):
+                self.assertNotRegex(widget.text(), "[一-鿿]")
+            self.assertEqual((win._active_tab, win._selected_opt_step, win._scf_block_idx), initial)
+            self.assertFalse(win._timer.isActive())
+            sample.assert_not_called()
+            tick.assert_not_called()
+        app.processEvents()
+
     def test_monitor_window_from_out(self):
         from PySide6.QtWidgets import QApplication, QMainWindow
         app = QApplication.instance() or QApplication([])

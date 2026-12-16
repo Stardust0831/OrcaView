@@ -39,6 +39,27 @@ class MoleculeInfoTests(unittest.TestCase):
         overview.close()
         bonds.close()
 
+    def test_language_change_keeps_property_values_and_relabels_in_place(self):
+        from PySide6.QtWidgets import QApplication, QLabel
+        from core import i18n
+        from . import StructureOverview
+
+        app = QApplication.instance() or QApplication([])
+        self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)
+        i18n.set_language("zh_CN", persist=False)
+        overview = StructureOverview({"geometry": [{"symbol": "He", "x": 0, "y": 0, "z": 0}],
+                                      "source_name": "显示全部", "route": "NoAutoStart"})
+        self.addCleanup(overview.close)
+        overview.values["几何点群"].setText("Kh")
+        i18n.set_language("en_US", persist=False)
+        self.assertIn("Point group", [label.text() for label in overview.findChildren(QLabel)])
+        self.assertEqual(overview.values["几何点群"].text(), "Kh")
+        self.assertEqual(overview.values["文件"].text(), "显示全部")
+        self.assertEqual(overview.values["计算设置"].text(), "NoAutoStart")
+        i18n.set_language("zh_CN", persist=False)
+        self.assertEqual(overview.values["分子式"].text(), "He")
+        app.processEvents()
+
     def test_summary(self):
         doc = {"geometry": [{"symbol": "O", "x": 0, "y": 0, "z": 0},
                             {"symbol": "H", "x": 0.96, "y": 0, "z": 0},

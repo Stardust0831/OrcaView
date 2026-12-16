@@ -1,7 +1,7 @@
 """Search, explain and insert ORCA keywords."""
 from __future__ import annotations
 
-from core.i18n import tr
+from core.i18n import option_text, tr
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QTableWidgetItem, QMessageBox
 from .orca_keywords_help import CATEGORY_LABEL_BY_KEY, OrcaKeywordEntry, filter_orca_keywords
@@ -20,7 +20,7 @@ class KeywordHelpMixin:
         for r, entry in enumerate(entries):
             it_kw = QTableWidgetItem(entry.keyword)
             it_kw.setFont(_mono_font(8.8))
-            it_cat = QTableWidgetItem(CATEGORY_LABEL_BY_KEY.get(entry.category, entry.category))
+            it_cat = QTableWidgetItem(option_text(CATEGORY_LABEL_BY_KEY.get(entry.category, entry.category)))
             it_sum = QTableWidgetItem(entry.summary)
             self.kw_table.setItem(r, 0, it_kw)
             self.kw_table.setItem(r, 1, it_cat)

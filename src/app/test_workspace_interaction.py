@@ -93,6 +93,42 @@ class WorkspaceInteractionTest(unittest.TestCase):
         self.assertIsNone(w._toolbar_chooser)
         self.assertEqual(w._editor_vc.builder_dock().kind, "vertical")
 
+    def test_language_switch_preserves_active_geometry_and_toolbar(self):
+        from core import i18n
+        from display.editor_toolbar import CHOSEN
+        from modules.structure_editor.wheel_tools import choose_element
+
+        settings.set(CHOSEN, True)
+        self.open_file("methane.xyz")
+        w = self.window
+        w._sidebar._buttons["editor"].click()
+        vc = w._editor_vc
+        self.addCleanup(setattr, vc, "_dirty", False)
+        choose_element(vc, "N", "pyramidal_n")
+        pal = vc.builder_dock()
+        button = pal.parameters.quick.buttons[3]
+        # The results sidebar collapses asynchronously when entering edit mode.
+        deadline = time.monotonic() + 3
+        while vc.canvas.native.width() <= w.width() - 120 and time.monotonic() < deadline:
+            QTest.qWait(16)
+        self.assertGreater(vc.canvas.native.width(), w.width() - 120)
+        before = (vc.struct.to_xyz(), button.icon().cacheKey(), pal.pos())
+        w._open_settings("general")
+        dlg = w._settings_dlg
+        for code, label in [("en_US", "Pyramidal"), ("zh_CN", "三角锥")]:
+            dlg.combo_lang.setCurrentIndex(dlg.combo_lang.findData(code))
+            dlg._apply_changes()
+            QTest.qWait(60)
+            self.assertEqual(i18n.get_language(), code)
+            self.assertIn(label, pal.parameters.pick.text())
+            self.assertIn(label, button.toolTip())
+            self.assertIn("Click to place" if code == "en_US" else "单击放置", w.lbl_status.text())
+            self.assertTrue(button.isChecked())
+            self.assertEqual(before, (vc.struct.to_xyz(), button.icon().cacheKey(), pal.pos()))
+            self.assertIs(vc, w._editor_vc)
+            self.assertEqual(vc._active_fragment, "pyramidal_n")
+        dlg.reject()
+
     def test_common_element_preferences_inline_and_from_settings(self):
         from modules.structure_editor.element_bar import ElementPreferences
         from display.editor_toolbar import CHOSEN, LAYOUT_KEY

@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (
 
 from core import settings, ui_tokens as T
 from display.editor_toolbar import DEFAULT_LAYOUT, LAYOUT_KEY, POSITIONS, preferences, saved_positions
-from core.i18n import tr
+from core.i18n import attach_retranslator, retranslate_tree, tr
+from .editor_labels import active_fragment_name, shape_name
 from display.ui_kit import IconButton, draw_line_icon, make_font
 
 
@@ -318,15 +319,13 @@ class _Parameters(QFrame):
         self.owner._refresh_builder()
 
     def refresh(self, palette):
-        from .chemistry import ELEMENT_FRAGMENTS
-
         vc = self.owner
         element = vc._place_mode == "element"
         if element:
-            label = f"{vc._active_element} · {ELEMENT_FRAGMENTS[vc._active_fragment].label}"
+            label = f"{vc._active_element} · {shape_name(vc._active_fragment)}"
             self.fill.setCurrentIndex(self.fill.findData(vc._placement_fill))
         else:
-            label = vc._active_ring + vc._ring_site_caption()
+            label = active_fragment_name(vc) + vc._ring_site_caption()
         host_width = self.parentWidget().width()
         if palette.kind != "horizontal":
             host_width = max(palette.x(), host_width - palette.geometry().right())
@@ -335,6 +334,9 @@ class _Parameters(QFrame):
         if element:
             self.quick.refresh(palette.config.get("quick_elements"), available)
         self.fill.setVisible(element)
+        if element:
+            self.fill.setMinimumWidth(max(self.fill.fontMetrics().horizontalAdvance(self.fill.itemText(i))
+                                          for i in range(self.fill.count())) + 66)
         self.pick.setToolTip(label)
         fm = self.pick.fontMetrics()
         # A first click can change this label. Keep the shortcuts under the
@@ -388,14 +390,31 @@ class BuilderPalette(QFrame):
         self.owner = vc
         self.tools = {"element": vc._preview_btn, "ring": vc._ring_btn, **vc._builder_btns,
                       **vc._sel_mode_btns, **vc._sel_action_btns}
-        self.labels = dict(zip(vc._builder_btns, (tr("补氢"), tr("删除"), tr("手性"), tr("键长"),
-                           tr("键角"), tr("二面角"), tr("优化"), tr("优化氢"), tr("导入"), tr("变换"),
-                           tr("撤销"), tr("重做"))))
+        self._update_labels()
+        attach_retranslator(self)
         for name, button in self.tools.items():
             if name not in ("element", "ring"):
                 button.clicked.connect(lambda checked=False, k=name: remember(group_for(k), k))
         self.wheel = WheelController(self, vc)
         self.configure()
+
+    def _update_labels(self):
+        self.labels = dict(zip(self.owner._builder_btns, (
+            tr("补氢"), tr("删除"), tr("手性"), tr("键长"), tr("键角"), tr("二面角"),
+            tr("优化"), tr("优化氢"), tr("导入"), tr("变换"), tr("撤销"), tr("重做"))))
+
+    def on_language_changed(self):
+        self.cancel_gesture()
+        self._update_labels()
+        for button in self.owner._builder_btns.values():
+            button.setAccessibleName(button.toolTip().split(" (", 1)[0])
+        self._size_key = None
+        if self.parameters is not None:
+            retranslate_tree(self.parameters)
+        self.reposition()
+        self.owner._refresh_builder()
+        if self.isVisible() and self.owner._place_mode:
+            self.owner._show_placement_hint()
 
     def configure(self):
         self.cancel_gesture()
@@ -802,8 +821,8 @@ class BuilderMixin:
     # ------------------------------------------------------------ 模式与动作调度
 
     def _builder_pick_element(self):
-        from .wheel_tools import remember_element
-        remember_element(self._active_element, self._active_fragment)
+        from .wheel_tools import remember
+        remember("element", self._active_element, self._active_fragment)
         self._enter_place_mode("element")
 
     def _builder_choose_element_and_place(self):
@@ -863,7 +882,7 @@ class BuilderMixin:
     def _builder_delete_clicked(self):
         if self._atom_tool == "delete_atom":
             self._cancel_atom_tool()
-            self._status("已退出连续删除模式")
+            self._status(tr("已退出连续删除模式"))
             return
         picks = list(self._selected) if not self._atom_tool and not self.measure_mode else []
         self._set_tool_mode("rotate")
@@ -873,7 +892,7 @@ class BuilderMixin:
             self._apply_atom_tool(picks)
         else:
             self._draw_selection()
-            self._status("连续删除原子：请点选原子，按 Esc 退出。")
+            self._status(tr("连续删除原子：请点选原子，按 Esc 退出。"))
         self._refresh_builder()
 
     def _enter_place_mode(self, mode: str):
@@ -886,13 +905,15 @@ class BuilderMixin:
         if getattr(self, "_measure_panel", None) is not None and self.measure_mode is not None:
             self._measure_panel.set_mode(None)
         self._place_mode = mode
-        if mode == "element":
-            el = getattr(self, "_active_element", "C")
-            self._status(f"元素放置 [{el}]：点空白加 {el} · 点原子延伸 · Alt+点替换 · Esc 退出")
-        elif mode == "ring":
-            rn = getattr(self, "_active_ring", "苯")
-            self._status(f"片段放置 [{rn}{self._ring_site_caption()}]：点空白处放置或点原子接入 · Esc 退出")
+        self._show_placement_hint()
         self._refresh_builder()
+
+    def _show_placement_hint(self):
+        if self._place_mode == "element":
+            self._status(tr("{el} · 单击放置或延伸，Alt + 单击替换，Esc 退出", el=self._active_element))
+        elif self._place_mode == "ring":
+            self._status(tr("{name}{site} · 单击放置或接入，Esc 退出",
+                            name=active_fragment_name(self), site=self._ring_site_caption()))
 
     def _cancel_place_mode(self):
         self._place_mode = None
@@ -934,7 +955,7 @@ class BuilderMixin:
         else:
             self._selected.clear()
             self._draw_selection()
-            self._status(f"{title}：请点选 {count} 个原子 · Esc 取消")
+            self._status(tr("{tool} · 选择 {count} 个原子，Esc 取消", tool=tr(title), count=count))
         self._refresh_builder()
 
     def _cancel_atom_tool(self):
@@ -951,7 +972,7 @@ class BuilderMixin:
         if tool == "delete_bond" and self.struct.bond_order(*picks) <= 0:
             self._selected = picks[:1]
             self._draw_selection()
-            self._status("这两个原子没有成键。请选择与第一个原子相连的原子")
+            self._status(tr("这两个原子没有成键。请选择与第一个原子相连的原子"))
             return
         self._atom_tool = None
         self._draw_selection()
@@ -977,7 +998,6 @@ class BuilderMixin:
         if not btns:
             return
 
-        from .chemistry import ELEMENT_FRAGMENTS
         from .fragment_icons import fragment_icon
 
         pmode = getattr(self, "_place_mode", None)
@@ -985,7 +1005,7 @@ class BuilderMixin:
         el = getattr(self, "_active_element", "C")
         frag_key = getattr(self, "_active_fragment", "tetrahedral")
         frag_icon = fragment_icon(el, frag_key)
-        frag_lbl = ELEMENT_FRAGMENTS[frag_key].label if frag_key in ELEMENT_FRAGMENTS else frag_key
+        frag_lbl = shape_name(frag_key)
 
         if hasattr(self, "_preview_btn"):
             self._preview_btn.setIcon(frag_icon)
@@ -993,7 +1013,7 @@ class BuilderMixin:
             self._preview_btn.setToolTip(tr("当前元素与配位片段 {element} · {shape} (E)", element=el, shape=frag_lbl))
 
         if hasattr(self, "_ring_btn"):
-            rn = getattr(self, "_active_ring", "苯")
+            rn = active_fragment_name(self)
             smi = getattr(self, "_active_ring_smi", "c1ccccc1")
             self._ring_btn.setIcon(_ring_preview_icon(smi))
             self._ring_btn.setChecked(pmode == "ring")
@@ -1046,9 +1066,9 @@ class BuilderMixin:
         if getattr(self, "_measure_panel", None) is not None and self.measure_mode is not None:
             self._measure_panel.set_mode(None)
         names = {
-            "rotate": "点选 / 旋转模式（右键拖动可框选）",
-            "box": "方框选中模式（左键或右键拖动划框）",
-            "lasso": "套索选中模式（左键自由划圈）",
+            "rotate": tr("点选 / 旋转模式（右键拖动可框选）"),
+            "box": tr("方框选中模式（左键或右键拖动划框）"),
+            "lasso": tr("套索选中模式（左键自由划圈）"),
         }
         self._status(names.get(mode, mode))
         self._refresh_builder()

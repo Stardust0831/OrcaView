@@ -173,6 +173,7 @@ class SettingsDialog(QDialog):
         if not any(self._applied["ssh_profile"][key] for key in ("host", "user", "key_path")):
             self._applied["ssh_profile"] = {}
         self.open_tab(initial_tab)
+        i18n.attach_retranslator(self, static=False)
 
     def _build_ui(self) -> None:
         self.setStyleSheet(
@@ -1510,7 +1511,6 @@ class SettingsDialog(QDialog):
         settings.update({k: v for k, v in payload.items() if k != "display_preset"})
         if payload["language"] != prev_lang:
             i18n.set_language(payload["language"], persist=False)
-            self.retranslate_ui()
         self.settings_applied.emit(changed)
         return payload
 
@@ -1570,9 +1570,16 @@ class SettingsDialog(QDialog):
         self.edit_export_dir.setText("")
         self.spin_cache_limit.setValue(20480)
 
+    def on_language_changed(self) -> None:
+        self._select_combo(self.combo_lang, i18n.get_language())
+        self.retranslate_ui()
+
     def retranslate_ui(self) -> None:
         """切换语言时原地刷新对话框全部可见文案，保留未保存输入。"""
         cur_tab = self._tab_keys[max(0, self.nav.currentRow())]
+        scroll = [self.stack.widget(i).verticalScrollBar().value() for i in range(self.stack.count())]
+        toolbar_dirty = self.toolbar_options.dirty
+        homes = set(self.toolbar_options.homes)
         snap = self._collect_payload(draft=True)
         loaded, dirty = self._loaded_preset, self._preset_dirty
         self.setWindowTitle(tr("设置"))
@@ -1586,6 +1593,7 @@ class SettingsDialog(QDialog):
         while self.stack.count():
             w = self.stack.widget(0)
             self.stack.removeWidget(w)
+            w.setParent(None)
             w.deleteLater()
         self.stack.addWidget(self._wrap_scroll(self._build_general_page()))
         self.stack.addWidget(self._wrap_scroll(self._build_display_page()))
@@ -1597,7 +1605,14 @@ class SettingsDialog(QDialog):
         self._loaded_preset, self._preset_dirty = loaded, dirty
         if self._last_update_result is not None:
             self._render_update_result(self._last_update_result)
+        self.toolbar_options.homes = homes
+        self.toolbar_options.dirty = toolbar_dirty
+        self.toolbar_options._show_side()
         self.open_tab(cur_tab)
+        for i, value in enumerate(scroll):
+            if value:
+                area = self.stack.widget(i)
+                QTimer.singleShot(0, area, lambda a=area, v=value: a.verticalScrollBar().setValue(v))
 
     def _apply_snapshot_to_widgets(self, snap: dict) -> None:
         self._select_combo(self.combo_lang, snap["language"])

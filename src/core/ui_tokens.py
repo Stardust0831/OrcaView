@@ -43,6 +43,8 @@ DANGER_BORDER = "#FECACA"
 DANGER_HOVER = "#FEE2E2"
 DANGER_TEXT = "#B91C1C"
 CHART_INK = "#1F2328"
+# Element letters on light panels. Sulfur and chlorine need darker ink than the 3D sphere colors.
+ELEMENT_INK = {"C": TEXT, "H": TEXT, "S": "#BE8900", "Cl": "#138636"}
 CHART_TOL_OK = "#4B947E"
 CHART_TOL_NO = "#C85A5A"
 LOG_ENERGY = "#0369A1"

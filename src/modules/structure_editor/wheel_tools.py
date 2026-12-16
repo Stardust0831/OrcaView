@@ -14,10 +14,11 @@ from PySide6.QtWidgets import (
 
 from core import settings, ui_tokens as T
 from core.elements import ELEMENTS, category
-from core.i18n import tr
+from core.i18n import attach_retranslator, tr
 from display.ui_kit import PrimaryButton, SecondaryButton, draw_line_icon
 from . import chemistry, fragment_attach as fa
 from .fragment_library import FragmentLibrary
+from .editor_labels import element_name, fragment_name, shape_name
 from .icons import make_icon
 
 
@@ -104,7 +105,7 @@ def action_titles():
 
 def candidates(group, lib, *, saved=None):
     if group == "element":
-        return {sym: sym + "   " + entry["name"] for sym, entry in ELEMENTS.items()}
+        return {sym: sym + "   " + element_name(sym) for sym in ELEMENTS}
     if group == "ring":
         entries = lib.all_entries()
         if saved is not None:
@@ -113,7 +114,7 @@ def candidates(group, lib, *, saved=None):
             if any(slot in RECENT_SLOTS for slot in favorites):
                 favorites = [*favorites, *(k for k, _ in recent_items(group))]
             entries = (e for e in entries if not e.custom or e.key in favorites)
-        return {e.key: e.name for e in entries if not e.custom or usable_custom(e, lib)}
+        return {e.key: fragment_name(e) for e in entries if not e.custom or usable_custom(e, lib)}
     titles = action_titles()
     return {k: titles[k] for k in dict.fromkeys((*DEFAULTS[group], *titles))}
 
@@ -277,10 +278,13 @@ def invoke(vc, key):
         actions[key]()
 
 
-def choose_element(vc, symbol, key):
+def choose_element(vc, symbol, key, *, explicit=True):
     if symbol not in ELEMENTS or key not in element_choices(symbol):
         return
-    remember_element(symbol, key)
+    if explicit:
+        remember_element(symbol, key)
+    else:
+        remember("element", symbol, key)
     if vc._active_element != symbol and category(symbol) == "transition":
         vc._placement_fill = "guides"
     vc._active_element = symbol
@@ -368,7 +372,7 @@ def main_choices(vc, group, lib):
             item = Choice(key, key, fragment_icon(key, value), value=value)
         elif group == "ring":
             entry = lib.entry(key)
-            item = Choice(key, entry.name, entry_icon(entry, lib), value=value)
+            item = Choice(key, fragment_name(entry), entry_icon(entry, lib), value=value)
         else:
             item = Choice(key, catalog[key], action_icon(key), enabled(vc, key))
         item.recent = rank
@@ -386,7 +390,7 @@ def detail_choices(group, key, lib, preferred=None):
         opts = list(chemistry.element_fragments(key))
         if default not in opts:
             opts.append(default)
-        return default, [Choice(f, chemistry.ELEMENT_FRAGMENTS[f].label, fragment_icon(key, f)) for f in opts]
+        return default, [Choice(f, shape_name(f), fragment_icon(key, f)) for f in opts]
     if group != "ring":
         return None, []
     entry = lib.entry(key)
@@ -537,6 +541,20 @@ class WheelPreferences(QDialog):
         self.list.itemClicked.connect(self._pick)
         self.list.itemActivated.connect(self._pick)
         self.load_group()
+        attach_retranslator(self)
+
+    def on_language_changed(self):
+        for i in range(self.count.count()):
+            self.count.setItemText(i, tr("{n} 个方向", n=self.count.itemData(i)))
+        for i in range(1, self.automatic.count()):
+            self.automatic.setItemText(i, recent_title(i))
+        self.catalog = candidates(self.group, self.lib)
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            item.setText(self.catalog[item.data(Qt.UserRole)])
+        self.center.setText(self.groups.currentText())
+        self.select(self.index)
+        self._filter(self.search.text())
 
     def value(self):
         return deepcopy(self.saved)
@@ -587,7 +605,9 @@ class WheelPreferences(QDialog):
             title = (recent_title(RECENT_SLOTS.index(key) + 1)
                      if key in RECENT_SLOTS else self.catalog[key])
             btn.setToolTip(title)
-            btn.setText(btn.fontMetrics().elidedText(title, Qt.ElideRight, 66))
+            btn.setAccessibleName(title)
+            caption = key if self.group == "element" and key in ELEMENTS else title
+            btn.setText(btn.fontMetrics().elidedText(caption, Qt.ElideRight, 66))
 
     def _pick(self, item):
         self._assign(item.data(Qt.UserRole))

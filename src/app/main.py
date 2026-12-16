@@ -909,6 +909,8 @@ class MainWindow(
         cur_status = self.lbl_status.text()
         if cur_status in ("就绪", "Ready"):
             self.lbl_status.setText(tr("就绪"))
+        elif cur_status in ("已应用编辑", "Edits applied"):
+            self.lbl_status.setText(tr("已应用编辑"))
         elif cur_status in ("编辑模式", "Edit Mode"):
             self.lbl_status.setText(tr("编辑模式"))
         elif cur_status in ("已退出编辑模式", "Exited Edit Mode"):
@@ -2422,7 +2424,7 @@ class MainWindow(
         if getattr(self, "_editing", False):
             return
         if self.canvas is None:
-            self.lbl_status.setText("请先打开分子结构")
+            self.lbl_status.setText(tr("请先打开分子结构"))
             return
         if getattr(self, "_appearance_dlg", None) is not None:
             self._appearance_dlg.close()
@@ -2529,7 +2531,7 @@ class MainWindow(
 
         # 右下角信息条保持原样不动，仅左下角状态提示切换为「编辑模式」
         self._view_stats_before_edit = self.lbl_stats.text()
-        self.lbl_status.setText("编辑模式")
+        self.lbl_status.setText(tr("编辑模式"))
         self._editing = True
         self._editor_vc = vc
         vc.status_changed = self._on_editor_status
@@ -2708,10 +2710,10 @@ class MainWindow(
             for s in symbols:
                 counts[s] = counts.get(s, 0) + 1
             self._set_header(hill_formula(counts), n_atoms=len(symbols), n_faces=self.canvas.face_count)
-            self.lbl_status.setText("已应用编辑")
+            self.lbl_status.setText(tr("已应用编辑"))
         else:
             self.lbl_stats.setText(self._view_stats_before_edit)
-            self.lbl_status.setText("已退出编辑模式")
+            self.lbl_status.setText(tr("已退出编辑模式"))
 
         if self.canvas is not None:
             from vispy.util.quaternion import Quaternion
@@ -2806,7 +2808,7 @@ class MainWindow(
 
     def _job_submit_for(self, vc) -> None:
         if not vc.struct.n_atoms:
-            self.lbl_status.setText("请先创建分子结构")
+            self.lbl_status.setText(tr("请先创建分子结构"))
             return
         self._generate_input([atom.symbol for atom in vc.struct.atoms],
                              [atom.position for atom in vc.struct.atoms])

@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from PySide6.QtCore import QPoint, QRectF, Qt, QSize, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, qGray
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QListWidget,
     QListWidgetItem, QAbstractButton, QVBoxLayout, QWidget,
@@ -12,11 +12,12 @@ from PySide6.QtWidgets import (
 
 from core import settings, ui_tokens as T
 from core.elements import ELEMENTS
-from core.i18n import tr
+from core.i18n import attach_retranslator, tr
 from display.ui_kit import IconButton, Popover, PrimaryButton, SecondaryButton, draw_line_icon, make_font
 from .chemistry import ELEMENT_FRAGMENTS, default_fragment, element_fragments
 from .element_picker import FragmentCard
-from .fragment_icons import fragment_icon
+from .editor_labels import element_name, shape_name
+from .fragment_icons import element_ink, fragment_icon
 from .wheel_tools import ELEMENT_MEMORY, choose_element, element_choices, element_default, recent_elements
 
 
@@ -38,12 +39,20 @@ def normalized_elements(raw):
     return [[sym, key] for sym, key in items.items()] or [[sym, None] for sym in DEFAULT_SYMBOLS]
 
 
-def shortcut_values(raw):
+def _shortcut_states(raw):
     pinned = normalized_elements(raw)
     fixed = {sym for sym, _ in pinned}
     extra = next((pair for pair in recent_elements() if pair[0] not in fixed), (None, None))
     memory = settings.get(ELEMENT_MEMORY, {})
-    return [(sym, key or element_default(sym, memory)) for sym, key in pinned] + [extra]
+    for sym, preset in pinned:
+        key = preset or element_default(sym, memory)
+        chosen = preset is not None or (isinstance(memory, dict) and memory.get(sym) == key)
+        yield sym, key, chosen
+    yield (*extra, bool(extra[0]))
+
+
+def shortcut_values(raw):
+    return [(sym, key) for sym, key, _ in _shortcut_states(raw)]
 
 
 class ElementPreferences(QDialog):
@@ -51,7 +60,7 @@ class ElementPreferences(QDialog):
     def __init__(self, raw, parent=None):
         super().__init__(parent)
         self.setWindowTitle(tr("编辑常用元素"))
-        self.resize(610, 398)
+        self.resize(646, 416)
         self.items = normalized_elements(raw)
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 16, 18, 16)
@@ -63,6 +72,7 @@ class ElementPreferences(QDialog):
         self.slots = QListWidget(self)
         self.slots.setIconSize(QSize(34, 24))
         self.slots.setSpacing(2)
+        self.slots.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         body.addWidget(self.slots, 5)
         form = QVBoxLayout()
         form.setSpacing(8)
@@ -110,6 +120,10 @@ class ElementPreferences(QDialog):
         cancel.clicked.connect(self.reject)
         apply.clicked.connect(self.accept)
         self._reload(0)
+        attach_retranslator(self)
+
+    def on_language_changed(self):
+        self._reload(max(0, self.slots.currentRow()))
 
     def value(self):
         return deepcopy(self.items)
@@ -119,7 +133,7 @@ class ElementPreferences(QDialog):
         self.slots.clear()
         for sym, pinned in self.items:
             shape = pinned or element_default(sym)
-            title = ELEMENT_FRAGMENTS[shape].label if pinned else tr("跟随上次构型")
+            title = shape_name(shape) if pinned else tr("跟随上次构型")
             item = QListWidgetItem(fragment_icon(sym, shape), f"{sym}   {title}")
             item.setToolTip(item.text())
             self.slots.addItem(item)
@@ -132,19 +146,19 @@ class ElementPreferences(QDialog):
         sym, pinned = self.items[index]
         used = {s for s, _ in self.items}
         self.symbol.clear()
-        for key, entry in ELEMENTS.items():
+        for key in ELEMENTS:
             if key == sym or key not in used:
-                self.symbol.addItem(f"{key}   {entry['name']}", key)
+                self.symbol.addItem(f"{key}   {element_name(key)}", key)
         self.symbol.setCurrentIndex(self.symbol.findData(sym))
         self.shape.clear()
         current = element_default(sym)
         self.shape.addItem(fragment_icon(sym, current), tr("跟随上次构型"), None)
         for key in element_choices(sym):
-            self.shape.addItem(fragment_icon(sym, key), ELEMENT_FRAGMENTS[key].label, key)
+            self.shape.addItem(fragment_icon(sym, key), shape_name(key), key)
         key = pinned or current
         self.shape.setCurrentIndex(self.shape.findData(key) if pinned else 0)
         self.preview.setPixmap(fragment_icon(sym, key).pixmap(QSize(116, 88)))
-        self.preview.setToolTip(ELEMENT_FRAGMENTS[key].label)
+        self.preview.setToolTip(shape_name(key))
         self.add.setEnabled(len(self.items) < MAX_ELEMENTS)
         self.remove.setEnabled(len(self.items) > 1)
         self.up.setEnabled(index > 0)
@@ -247,20 +261,23 @@ class _Shortcut(QAbstractButton):
         self.recent = recent
         self.setCursor(Qt.PointingHandCursor)
         self.setCheckable(True)
-        self.setFixedSize(57 if recent else 36, 32)
+        self.setFixedSize(64 if recent else 44, 36)
         self.symbol = self.shape = None
-        self.setFont(make_font(9.5, 600))
+        self.chosen = False
+        self.setProperty("literalText", True)
+        self.setFont(make_font(10.5, 600))
         self.setFocusPolicy(Qt.NoFocus)
-        if recent:
-            self.setIcon(draw_line_icon("history", 15, T.TEXT_2))
+        self.clock = draw_line_icon("history", 15, T.TEXT_2) if recent else None
         self.clicked.connect(self._activate)
 
-    def refresh(self, symbol, shape):
-        self.symbol, self.shape = symbol, shape
+    def refresh(self, symbol, shape, chosen):
+        if (symbol, shape, chosen) != (self.symbol, self.shape, self.chosen):
+            self.setIcon(fragment_icon(symbol, shape, compact=True) if chosen else QIcon())
+        self.symbol, self.shape, self.chosen = symbol, shape, chosen
         self.setChecked(symbol == self.owner._active_element and shape == self.owner._active_fragment)
         self.setText(symbol or "—")
         if symbol:
-            detail = f"{symbol} · {ELEMENT_FRAGMENTS[shape].label}"
+            detail = f"{symbol} · {shape_name(shape)}"
             if self.recent:
                 detail = tr("最近使用的其他元素") + "\n" + detail
             self.setToolTip(detail + "\n" + tr("双击或右键选择构型"))
@@ -280,24 +297,19 @@ class _Shortcut(QAbstractButton):
             p.setBrush(QColor(bg))
             p.drawRoundedRect(tile, T.RADIUS_CONTROL, T.RADIUS_CONTROL)
         if self.recent:
-            self.icon().paint(p, 6, 8, 15, 15)
-        x = 26 if self.recent else 6
-        atom = QRectF(x, 4, 24, 24)
-        if self.symbol:
-            color = QColor(*ELEMENTS[self.symbol]["color"])
-            light = qGray(color.rgb()) >= 135
-            p.setPen(QPen(QColor(T.LINE_STRONG) if self.symbol == "H" else color.darker(114), 1))
-            p.setBrush(color)
-            p.drawEllipse(atom)
-            p.setPen(QColor(T.TEXT if light else T.SURFACE))
+            self.clock.paint(p, 5, 10, 15, 15)
+        area = self.rect().adjusted(20 if self.recent else 0, 0, 0, 0)
+        if self.icon().isNull():
+            p.setPen(element_ink(self.symbol) if self.symbol else QColor(T.TEXT_MUTED))
+            p.drawText(area, Qt.AlignCenter, self.text())
         else:
-            p.setPen(QColor(T.TEXT_MUTED))
-        p.drawText(atom, Qt.AlignCenter, self.text())
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
+            self.icon().paint(p, area.adjusted(2, 2, -2, -2), Qt.AlignCenter)
         p.end()
 
     def _activate(self):
         if self.symbol:
-            choose_element(self.owner, self.symbol, self.shape)
+            choose_element(self.owner, self.symbol, self.shape, explicit=self.chosen)
         else:
             self.setChecked(False)
             self.owner._builder_choose_element_and_place()
@@ -338,14 +350,14 @@ class ElementBar(QWidget):
         self._layout_key = None
 
     def refresh(self, raw, width):
-        items = shortcut_values(raw)
+        items = list(_shortcut_states(raw))
         count = len(items)-1
         for i, btn in enumerate(self.buttons):
             if i < count:
                 btn.refresh(*items[i])
             btn.setVisible(i < count)
         self.recent.refresh(*items[-1])
-        cols = max(2, min(count, (width - 94) // 40))
+        cols = max(1, min(count, (width - 98) // 48))
         if self._layout_key != (cols, count):
             self._layout_key = cols, count
             for i, btn in enumerate(self.buttons[:count]):

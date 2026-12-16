@@ -11,7 +11,7 @@ from PySide6.QtGui import QContextMenuEvent, QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit
 
-from core import settings
+from core import i18n, settings
 from display.editor_toolbar import CHOSEN, LAYOUT_KEY, LAYOUTS, POSITIONS, ToolbarOptions, saved_positions
 from . import wheel_tools as tools
 from .element_bar import ElementPreferences, normalized_elements, shortcut_shapes, shortcut_values
@@ -116,6 +116,76 @@ class EditorToolbarTests(unittest.TestCase):
         self.assertIsNone(QApplication.activePopupWidget())
         self.assertEqual((self.vc._active_element, self.vc._active_fragment), ("O", "terminal_oxygen"))
         self.assertEqual(self.vc.struct.to_xyz(), before)
+
+    def test_only_confirmed_shapes_replace_letters_and_keep_their_ink(self):
+        from .fragment_icons import element_ink, fragment_icon
+
+        self.vc._builder_pick_element()
+        bar = self.pal.parameters.quick
+        c, h, o, n, s, cl = bar.buttons[:6]
+        self.assertTrue(all(b.icon().isNull() for b in (c, h, o, n, s, cl)))
+        self.assertEqual(element_ink("H"), element_ink("C"))
+        self.assertEqual(element_ink("C").name().upper(), tools.T.TEXT)
+        self.assertGreater(element_ink("O").red(), element_ink("O").blue())
+        self.assertGreater(element_ink("N").blue(), element_ink("N").red())
+        self.assertGreater(element_ink("S").green(), element_ink("S").blue())
+        self.assertGreater(element_ink("Cl").green(), element_ink("Cl").red())
+        o.click()
+        self.assertTrue(o.icon().isNull())
+        n._show_shapes()
+        popup = QApplication.activePopupWidget()
+        QTest.keyClick(popup, Qt.Key_Escape)
+        self.assertTrue(n.icon().isNull())
+        n._show_shapes()
+        popup = QApplication.activePopupWidget()
+        QTest.mouseClick(popup.cards[0], Qt.LeftButton)
+        self.assertEqual(n.icon().cacheKey(), fragment_icon("N", "pyramidal_n", compact=True).cacheKey())
+        tools.commit(self.vc, "element", "O", "terminal_oxygen", None)
+        self.configure("double", "left")
+        self.assertEqual(o.icon().cacheKey(), fragment_icon("O", "terminal_oxygen", compact=True).cacheKey())
+        self.assertTrue(all(b.icon().isNull() for b in (c, h, s, cl)))
+        for compact in (True, False):
+            icon = fragment_icon("N", "pyramidal_n", compact=compact)
+            pix = icon.pixmap(icon.availableSizes()[0]).toImage()
+            self.assertTrue(any(
+                pix.pixelColor(x, y).getRgb() == element_ink("N").getRgb()
+                for x in range(pix.width() // 3, pix.width() * 2 // 3)
+                for y in range(pix.height() // 3, pix.height() * 2 // 3)
+            ))
+
+    def test_geometry_and_wheel_language_roundtrip_preserves_history(self):
+        from .editor_labels import element_name, shape_name, fragment_name
+        from .fragment_library import LibraryEntry
+
+        tools.choose_element(self.vc, "N", "pyramidal_n")
+        lib = FragmentLibrary({})
+        custom = LibraryEntry("custom:local", "我的片段", "alias", "", [0, None], True)
+        prefs = tools.WheelPreferences({}, self.host)
+        elements = ElementPreferences([["N", "pyramidal_n"]], self.host)
+        initial = (tools.recent_items("element"), self.vc.struct.to_xyz(), elements.value())
+        self.assertEqual(shape_name("pyramidal_n"), "三角锥")
+        self.assertEqual(shape_name("bare"), "裸原子")
+        self.assertEqual(shape_name("single_double_pair"), "单键＋双键")
+        for language in ("en_US", "zh_CN"):
+            i18n.set_language(language, persist=False)
+            self.assertEqual((tools.recent_items("element"), self.vc.struct.to_xyz(), elements.value()), initial)
+            self.assertEqual(fragment_name(custom), "我的片段")
+            self.assertIn(shape_name("pyramidal_n"), self.pal.parameters.pick.text())
+            self.assertEqual(elements.shape.currentText(), shape_name("pyramidal_n"))
+            if language == "en_US":
+                self.assertEqual(prefs.slots[0].text(), "C")
+                self.assertIn("Carbon", prefs.slots[0].toolTip())
+                for sym in tools.ELEMENTS:
+                    self.assertTrue(element_name(sym).isascii())
+                    for key in tools.element_choices(sym):
+                        self.assertNotRegex(shape_name(key), "[一-鿿]")
+                for item in tools.main_choices(self.vc, "ring", lib):
+                    self.assertNotRegex(item.title, "[一-鿿]")
+                _, choices = tools.detail_choices("element", "N", lib)
+                self.assertEqual(choices[0].title, "Pyramidal")
+                self.assertTrue(all("·" not in c.title for c in choices))
+                self.assertEqual(self.pal.parameters.quick.buttons[3].shape, "pyramidal_n")
+        self.assertIn("三角锥", self.pal.parameters.pick.text())
 
     def test_shortcuts_stay_put_when_first_click_changes_geometry_label(self):
         self.vc._enter_place_mode("element")
@@ -386,6 +456,63 @@ class EditorToolbarTests(unittest.TestCase):
         picker.close()
         self.assertIsNone(remembered_site(key, None))
         self.assertFalse(self.vc._history)
+
+    def test_edit_feedback_follows_active_language(self):
+        from types import SimpleNamespace
+        from vispy import keys
+        from .chemistry import bond_order_name
+
+        self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)
+        vc = self.vc
+        for code, single in (("en_US", "Single"), ("zh_CN", "单键")):
+            i18n.set_language(code, persist=False)
+            vc.status_log.clear()
+            vc._selected = [0]
+            vc._run_add_hydrogens()
+            vc._on_key(SimpleNamespace(key=keys.ESCAPE, modifiers=[], text=""))
+            self.assertFalse(vc._selected)
+            vc._remove_hydrogens()
+            vc._run_add_hydrogens()
+            vc._undo()
+            vc._undo()
+            self.assertEqual(vc.struct.n_atoms, 8)
+            self.assertEqual(bond_order_name(1.0), single)
+            self.assertGreaterEqual(len(vc.status_log), 6)
+            if code == "en_US":
+                self.assertNotRegex(" ".join(vc.status_log), "[一-鿿]")
+                self.assertIn("Selection cleared", vc.status_log)
+                self.assertIn("Aromatic", bond_order_name(1.5))
+            else:
+                self.assertIn("已清空选择", vc.status_log)
+                self.assertEqual(bond_order_name(1.5), "芳香键")
+
+    def test_open_fragment_picker_relabels_in_place(self):
+        from .editor_labels import fragment_name
+
+        self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)
+        i18n.set_language("zh_CN", persist=False)
+        key = tools.DEFAULTS["ring"][4]
+        self.vc._fragment_dialog(anchor=0, entry_key=key)
+        picker = self.vc._active_popover
+        self.addCleanup(picker.close)
+        picker.site_view.set_site([2, 10], emit=True)
+        menu = picker.btn_import.menu()
+        original = [a.text() for a in menu.actions()]
+        for language in ("en_US", "zh_CN"):
+            i18n.set_language(language, persist=False)
+            self.assertEqual(picker._current.key, key)
+            self.assertEqual(picker.site_view.site(), [2, 10])
+            self.assertEqual(picker.search_edit.text(), fragment_name(picker._current))
+            self.assertIn("C1", picker.hint_lbl.text())
+            actions = [a.text() for a in menu.actions()]
+            if language == "en_US":
+                self.assertNotRegex(picker.hint_lbl.text() + "".join(actions), "[一-鿿]")
+            else:
+                self.assertEqual(actions, original)
+            self.assertIsNone(remembered_site(key, None))
+        picker.search_edit.setText("cyclo")
+        i18n.set_language("en_US", persist=False)
+        self.assertEqual(picker.search_edit.text(), "cyclo")
 
     def test_chair_equivalence_preserves_hydrogen_and_exact_memory(self):
         lib = FragmentLibrary()

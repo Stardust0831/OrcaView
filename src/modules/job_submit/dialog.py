@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 
 from core import ui_tokens as T
 from core.elements import hill_formula
-from core.i18n import tr
+from core.i18n import attach_retranslator, option_text, tr
 from core.orca_scheduler import (
     get_shared_scheduler, set_shared_scheduler_interval,
 )
@@ -102,10 +102,10 @@ def _populate_versioned_combo(
     combo.blockSignals(True)
     combo.clear()
     for label, data in compat:
-        combo.addItem(label, data)
+        combo.addItem(option_text(label), data)
     model = combo.model()
     for label, data in incompat:
-        combo.addItem(label, data)
+        combo.addItem(option_text(label), data)
         row = combo.count() - 1
         item = model.item(row) if hasattr(model, "item") else None
         if item is not None:
@@ -230,7 +230,7 @@ class _FullGeomDialog(QDialog):
 
     def __init__(self, text: str, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("完整几何坐标块预览")
+        self.setWindowTitle(tr("完整几何坐标块预览"))
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
         self.setModal(False)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
@@ -245,7 +245,7 @@ class _FullGeomDialog(QDialog):
         lay.addWidget(self._view, 1)
         row = QHBoxLayout()
         row.addStretch(1)
-        btn = PrimaryButton("关闭", self)
+        btn = PrimaryButton(tr("关闭"), self)
         btn.clicked.connect(self.close)
         row.addWidget(btn)
         lay.addLayout(row)
@@ -413,6 +413,37 @@ class JobSubmitDialog(
         self._refresh_parallel_queue_table()
         if initial_tab and initial_tab in self._tab_order:
             self._tabs.set_current(initial_tab, emit=True)
+        attach_retranslator(self)
+
+    def _set_iteration_hint(self):
+        self.geom_maxiter_spin.setToolTip(
+            tr("默认最大优化步数为 {n} 步（取 3 倍原子数与 50 的较大值）；等于默认步数时不在输入文件中写出。",
+               n=self._default_geom_maxiter)
+        )
+
+    def on_language_changed(self):
+        # Only refresh presentation. Do not regenerate a manually edited input.
+        self._set_iteration_hint()
+        if self.uses_ssh:
+            self._target_available()
+            self._ssh_batch_note.setText(self.target_note.text())
+        self._update_mol_badge()
+        self._update_mem_hint()
+        self._update_geom_preview(self.collect_settings())
+        self._rebuild_job_selector()
+        self._refresh_parallel_queue_table()
+        for name, button in self._quick_solv_btns.items():
+            label = option_text(SOLVENT_INFO.get(name, (name,))[0])
+            button.setText(label)
+            button.setToolTip(label if label == name else f"{label} ({name})")
+        self._refresh_solvent_card_meta()
+        entry = self._selected_help_entry()
+        self._refresh_help_table()
+        if entry:
+            for index, item in enumerate(self._filtered_help_entries):
+                if item.keyword == entry.keyword:
+                    self.kw_table.selectRow(index)
+                    break
 
     def apply_calc_preset(self, preset_key: str) -> str | None:
         """按未计算性质/光谱一键预选对应计算任务、波函数性质开关或输入块，并切换至对应配置标签页。"""
@@ -601,7 +632,7 @@ class JobSubmitDialog(
         tb.setContentsMargins(16, 0, 16, 0)
         tb.setSpacing(8)
 
-        lbl_pre = QLabel("快捷方案", top_bar)
+        lbl_pre = QLabel(tr("快捷方案"), top_bar)
         lbl_pre.setFont(make_font(T.FONT_LABEL, 600))
         lbl_pre.setStyleSheet(f"color: {T.TEXT_2}; background: transparent;")
         tb.addWidget(lbl_pre)
@@ -623,7 +654,7 @@ class JobSubmitDialog(
         self.btn_tpl_menu.clicked.connect(self._show_template_menu)
         tb.addWidget(self.btn_tpl_menu)
 
-        btn_reset = GhostButton("恢复默认", top_bar)
+        btn_reset = GhostButton(tr("恢复默认"), top_bar)
         btn_reset.setFixedHeight(28)
         btn_reset.clicked.connect(self._reset_defaults)
         tb.addWidget(btn_reset)
@@ -707,18 +738,18 @@ class JobSubmitDialog(
         self.err_label.setWordWrap(True)
         fb.addWidget(self.err_label, 1)
 
-        self.btn_cancel = GhostButton("关闭", footer)
+        self.btn_cancel = GhostButton(tr("关闭"), footer)
         self.btn_cancel.clicked.connect(self.reject)
         fb.addWidget(self.btn_cancel)
 
-        self.btn_generate = PrimaryButton("生成 .inp", footer)
+        self.btn_generate = PrimaryButton(tr("生成 .inp"), footer)
         self.btn_generate.setAutoDefault(False)
         self.btn_generate.clicked.connect(lambda: self._on_generate(run=False))
         fb.addWidget(self.btn_generate)
 
         self.btn_run = None
         if self._run_requested is not None:
-            self.btn_run = SecondaryButton("保存并运行 ORCA", footer)
+            self.btn_run = SecondaryButton(tr("保存并运行 ORCA"), footer)
             self.btn_run.setObjectName("runOrcaButton")
             self.btn_run.setAutoDefault(False)
             self.btn_run.setFont(make_font(T.FONT_BODY, 600))
@@ -733,7 +764,7 @@ class JobSubmitDialog(
                 f"QPushButton#runOrcaButton:disabled {{ background: {T.HOVER};"
                 f" color: {T.TEXT_3}; border-color: {T.LINE}; }}"
             )
-            self.btn_run.setToolTip("保存输入文件并立即启动实时作业监控")
+            self.btn_run.setToolTip(tr("保存输入文件并立即启动实时作业监控"))
             self.btn_run.clicked.connect(lambda: self._on_generate(run=True))
             fb.addWidget(self.btn_run)
 
@@ -799,7 +830,7 @@ class JobSubmitDialog(
         self.orca_version_combo = QComboBox(page)
         self.orca_version_combo.setFixedHeight(32)
         for v_lbl, v_key in ORCA_VERSIONS:
-            self.orca_version_combo.addItem(v_lbl, v_key)
+            self.orca_version_combo.addItem(option_text(v_lbl), v_key)
         vi_init = max(0, self.orca_version_combo.findData(self._initial["orca_version"]))
         self.orca_version_combo.setCurrentIndex(vi_init)
         form.add_row(tr("ORCA 版本"), self.orca_version_combo)
@@ -807,8 +838,8 @@ class JobSubmitDialog(
         self.task_combo = QComboBox(page)
         self.task_combo.setFixedHeight(32)
         for label, _kw, key in TASKS:
-            self.task_combo.addItem(label, key)
-        form.add_row("计算任务", self.task_combo)
+            self.task_combo.addItem(option_text(label), key)
+        form.add_row(tr("计算任务"), self.task_combo)
         lay.addWidget(form)
 
         # 多任务第 2+ 步：是否继承上一步最终构型
@@ -856,11 +887,7 @@ class JobSubmitDialog(
         self.geom_maxiter_spin.setRange(1, 10000)
         self.geom_maxiter_spin.setValue(self._default_geom_maxiter)
         self.geom_maxiter_spin.setSuffix(tr(" 步"))
-        self.geom_maxiter_spin.setToolTip(
-            tr("默认最大优化步数为 {n} 步（取 3 倍原子数与 50 的较大值）；等于默认步数时不在输入文件中写出。").format(
-                n=self._default_geom_maxiter
-            )
-        )
+        self._set_iteration_hint()
         opt_basic_form.add_row(tr("优化步数"), self.geom_maxiter_spin)
 
         # 约束 / 固定原子行（常驻精简入口，仅用户设置约束时才写入 %geom Constraints）
@@ -990,14 +1017,14 @@ class JobSubmitDialog(
         sv.setContentsMargins(0, 0, 0, 0)
         sv.setSpacing(8)
         sv.addWidget(_hline(self.scan_row))
-        sv.addWidget(_section_label("势能面扫描坐标", self.scan_row))
+        sv.addWidget(_section_label(tr("势能面扫描坐标"), self.scan_row))
         s_inner = QHBoxLayout()
         s_inner.setContentsMargins(0, 0, 0, 0)
         s_inner.setSpacing(8)
-        self.scan_button = SecondaryButton("定义扫描坐标…", self.scan_row)
+        self.scan_button = SecondaryButton(tr("定义扫描坐标…"), self.scan_row)
         self.scan_button.setFixedHeight(28)
         self.scan_button.clicked.connect(self._open_scan)
-        self.scan_label = QLabel("未定义", self.scan_row)
+        self.scan_label = QLabel(tr("未定义"), self.scan_row)
         self.scan_label.setFont(make_font(T.FONT_CAPTION))
         self.scan_label.setStyleSheet(f"color: {T.TEXT_3}; background: transparent;")
         s_inner.addWidget(self.scan_button)
@@ -1022,11 +1049,11 @@ class JobSubmitDialog(
         meta_form = FormGrid(self._task_adv_panel, label_width=_FGRID_W)
         self.title_edit = QLineEdit(self._task_adv_panel)
         self.title_edit.setFixedHeight(28)
-        self.title_edit.setPlaceholderText("可选，作为首行 # 注释写入输入文件")
-        meta_form.add_row("作业标题", self.title_edit)
+        self.title_edit.setPlaceholderText(tr("可选，作为首行 # 注释写入输入文件"))
+        meta_form.add_row(tr("作业标题"), self.title_edit)
 
-        self.rb_none = QRadioButton("Cartesian", self._task_adv_panel)
-        self.rb_int = QRadioButton("Internal", self._task_adv_panel)
+        self.rb_none = QRadioButton(tr("笛卡尔坐标"), self._task_adv_panel)
+        self.rb_int = QRadioButton(tr("内坐标"), self._task_adv_panel)
         self.rb_none.setChecked(True)
         self.rb_none.hide()
         self.rb_int.hide()
@@ -1042,7 +1069,7 @@ class JobSubmitDialog(
         self.symmetry_combo = QComboBox(self._task_adv_panel)
         self.symmetry_combo.setFixedHeight(28)
         for label, key in SYMMETRY:
-            self.symmetry_combo.addItem(label, key)
+            self.symmetry_combo.addItem(option_text(label), key)
         meta_form.add_row(tr("对称性 / 点群"), self.symmetry_combo)
         tap.addWidget(meta_form)
 
@@ -1070,7 +1097,7 @@ class JobSubmitDialog(
             (tr("极严收敛"), "VeryTightOpt"),
             (tr("自定义判据"), "custom"),
         ):
-            self.opt_combo.addItem(label, key)
+            self.opt_combo.addItem(option_text(label), key)
         conv_hdr_row.addWidget(self.opt_combo, 1)
         self._btn_reset_opt_tols = GhostButton(tr("重置判据"), conv_hdr_wrap)
         self._btn_reset_opt_tols.setFixedHeight(26)
@@ -1163,25 +1190,25 @@ class JobSubmitDialog(
         self.geom_step_combo = QComboBox(self._geom_adv_box)
         self.geom_step_combo.setFixedHeight(28)
         for lbl_s, key_s in GEOM_STEP_ALGOS:
-            self.geom_step_combo.addItem(lbl_s, key_s)
+            self.geom_step_combo.addItem(option_text(lbl_s), key_s)
         opt_form.add_row(tr("优化步长算法"), self.geom_step_combo)
 
         self.geom_update_combo = QComboBox(self._geom_adv_box)
         self.geom_update_combo.setFixedHeight(28)
         for lbl_u, key_u in GEOM_UPDATERS:
-            self.geom_update_combo.addItem(lbl_u, key_u)
+            self.geom_update_combo.addItem(option_text(lbl_u), key_u)
         opt_form.add_row(tr("二阶导数更新"), self.geom_update_combo)
 
         self.geom_coordsys_combo = QComboBox(self._geom_adv_box)
         self.geom_coordsys_combo.setFixedHeight(28)
         for lbl_c, key_c in GEOM_COORDSYS:
-            self.geom_coordsys_combo.addItem(lbl_c, key_c)
+            self.geom_coordsys_combo.addItem(option_text(lbl_c), key_c)
         opt_form.add_row(tr("优化坐标系"), self.geom_coordsys_combo)
 
         self.geom_inhess_combo = QComboBox(self._geom_adv_box)
         self.geom_inhess_combo.setFixedHeight(28)
         for lbl_h, key_h in GEOM_INHESS_OPTIONS:
-            self.geom_inhess_combo.addItem(lbl_h, key_h)
+            self.geom_inhess_combo.addItem(option_text(lbl_h), key_h)
         opt_form.add_row(tr("初始二阶导数"), self.geom_inhess_combo)
 
         self._inhess_file_row = QWidget(self._geom_adv_box)
@@ -1329,12 +1356,12 @@ class JobSubmitDialog(
         self.irc_dir_combo = QComboBox(self._irc_section)
         self.irc_dir_combo.setFixedHeight(28)
         for lbl_d, key_d in IRC_DIRECTIONS:
-            self.irc_dir_combo.addItem(lbl_d, key_d)
+            self.irc_dir_combo.addItem(option_text(lbl_d), key_d)
         iform.add_row(tr("追踪方向"), self.irc_dir_combo)
         self.irc_hess_combo = QComboBox(self._irc_section)
         self.irc_hess_combo.setFixedHeight(28)
         for lbl_ih, key_ih in IRC_INITHESS:
-            self.irc_hess_combo.addItem(lbl_ih, key_ih)
+            self.irc_hess_combo.addItem(option_text(lbl_ih), key_ih)
         iform.add_row(tr("初始二阶导数"), self.irc_hess_combo)
         iv.addWidget(iform)
         self._irc_section.hide()
@@ -1386,19 +1413,19 @@ class JobSubmitDialog(
         lay.addWidget(_hline(page))
 
         # 电子态（紧贴理论方法，符合化学直觉）
-        lay.addWidget(_section_label("电子态（电荷与自旋）", page))
+        lay.addWidget(_section_label(tr("电子态（电荷与自旋）"), page))
         state_row = QHBoxLayout()
         state_row.setContentsMargins(0, 0, 0, 0)
         state_row.setSpacing(10)
 
-        lbl_q = QLabel("净电荷", page)
+        lbl_q = QLabel(tr("净电荷"), page)
         lbl_q.setStyleSheet(f"color: {T.TEXT_2};")
         self.charge_spin = QSpinBox(page)
         self.charge_spin.setFixedSize(84, 30)
         self.charge_spin.setRange(-20, 20)
         self.charge_spin.setValue(self.structure["charge"])
 
-        lbl_m = QLabel("多重度", page)
+        lbl_m = QLabel(tr("多重度"), page)
         lbl_m.setStyleSheet(f"color: {T.TEXT_2};")
         self.mult_spin = QSpinBox(page)
         self.mult_spin.setFixedSize(84, 30)
@@ -1418,7 +1445,7 @@ class JobSubmitDialog(
         lay.addLayout(state_row)
 
         lay.addWidget(_hline(page))
-        lay.addWidget(_section_label("理论方法", page))
+        lay.addWidget(_section_label(tr("理论方法"), page))
 
         self._method_ver_hint = QLabel("", page)
         self._method_ver_hint.setWordWrap(True)
@@ -1431,17 +1458,17 @@ class JobSubmitDialog(
         mform = FormGrid(page, label_width=_FGRID_W)
         self.method_combo = QComboBox(page)
         self.method_combo.setFixedHeight(30)
-        mform.add_row("计算方法", self.method_combo)
+        mform.add_row(tr("计算方法"), self.method_combo)
 
         self.dispersion_combo = QComboBox(page)
         self.dispersion_combo.setFixedHeight(30)
         for lbl_dp, key_dp in DISPERSION_OPTIONS:
-            self.dispersion_combo.addItem(lbl_dp, key_dp)
-        mform.add_row("色散修正", self.dispersion_combo)
+            self.dispersion_combo.addItem(option_text(lbl_dp), key_dp)
+        mform.add_row(tr("色散修正"), self.dispersion_combo)
         lay.addWidget(mform)
 
         # 复合方法说明提示
-        self._composite_banner = QLabel("该复合方法已内置匹配基组与色散修正，无需另行指定基组。", page)
+        self._composite_banner = QLabel(tr("该复合方法已内置匹配基组与色散修正，无需另行指定基组。"), page)
         self._composite_banner.setFont(make_font(T.FONT_CAPTION))
         self._composite_banner.setStyleSheet(
             f"background: {T.ACCENT_SOFT}; color: {T.ACCENT};"
@@ -1457,18 +1484,18 @@ class JobSubmitDialog(
         bv.setContentsMargins(0, 0, 0, 0)
         bv.setSpacing(8)
         bv.addWidget(_hline(self.basis_widget))
-        bv.addWidget(_section_label("基组与加速拟合", self.basis_widget))
+        bv.addWidget(_section_label(tr("基组与加速拟合"), self.basis_widget))
 
         bform = FormGrid(self.basis_widget, label_width=_FGRID_W)
         self.family_combo = QComboBox(self.basis_widget)
         self.family_combo.setFixedHeight(30)
         for fi, (fam, _names) in enumerate(BASIS_FAMILIES):
-            self.family_combo.addItem(fam, fi)
-        bform.add_row("基组家族", self.family_combo)
+            self.family_combo.addItem(option_text(fam), fi)
+        bform.add_row(tr("基组家族"), self.family_combo)
 
         self.basis_combo = QComboBox(self.basis_widget)
         self.basis_combo.setFixedHeight(30)
-        bform.add_row("基组", self.basis_combo)
+        bform.add_row(tr("基组"), self.basis_combo)
 
         self.def2j_check = ToggleSwitch(tr("启用密度拟合与链球交换加速"), self.basis_widget)
         bform.add_row(tr("积分加速"), self.def2j_check)
@@ -1494,12 +1521,12 @@ class JobSubmitDialog(
         self.custom_button = SecondaryButton(tr("自定义基组与赝势…"), cust_wrap)
         self.custom_button.setFixedHeight(28)
         self.custom_button.clicked.connect(self._open_custom_basis)
-        self.custom_label = QLabel("未设置", cust_wrap)
+        self.custom_label = QLabel(tr("未设置"), cust_wrap)
         self.custom_label.setFont(make_font(T.FONT_CAPTION))
         self.custom_label.setStyleSheet(f"color: {T.TEXT_3}; background: transparent;")
         cr.addWidget(self.custom_button)
         cr.addWidget(self.custom_label, 1)
-        bform.add_row("混合基组", cust_wrap)
+        bform.add_row(tr("混合基组"), cust_wrap)
         bv.addWidget(bform)
         lay.addWidget(self.basis_widget)
 
@@ -1519,14 +1546,14 @@ class JobSubmitDialog(
         self.method_cat_combo = QComboBox(self._method_adv_panel)
         self.method_cat_combo.setFixedHeight(28)
         for cat_name, _items in METHOD_CATEGORIES:
-            self.method_cat_combo.addItem(cat_name, cat_name)
+            self.method_cat_combo.addItem(option_text(cat_name), cat_name)
         mform_adv.add_row(tr("方法分类筛选"), self.method_cat_combo)
         self._populate_methods(0)
 
         self.ref_type_combo = QComboBox(self._method_adv_panel)
         self.ref_type_combo.setFixedHeight(28)
         for lbl_rf, key_rf in REFERENCE_TYPES:
-            self.ref_type_combo.addItem(lbl_rf, key_rf)
+            self.ref_type_combo.addItem(option_text(lbl_rf), key_rf)
         mform_adv.add_row(tr("参考态 / 限制"), self.ref_type_combo)
 
         rel_wrap = QWidget(self._method_adv_panel)
@@ -1536,7 +1563,7 @@ class JobSubmitDialog(
         self.rel_combo = QComboBox(rel_wrap)
         self.rel_combo.setFixedHeight(28)
         for lbl_rl, key_rl in RELATIVISTIC_OPTIONS:
-            self.rel_combo.addItem(lbl_rl, key_rl)
+            self.rel_combo.addItem(option_text(lbl_rl), key_rl)
         rel_lay.addWidget(self.rel_combo, 1)
         self.finite_nuc_check = ToggleSwitch(tr("有限核模型"), rel_wrap)
         rel_lay.addWidget(self.finite_nuc_check)
@@ -1545,13 +1572,13 @@ class JobSubmitDialog(
         self.pno_combo = QComboBox(self._method_adv_panel)
         self.pno_combo.setFixedHeight(28)
         for lbl_pn, key_pn in PNO_LEVELS:
-            self.pno_combo.addItem(lbl_pn, key_pn)
+            self.pno_combo.addItem(option_text(lbl_pn), key_pn)
         mform_adv.add_row(tr("局部相关精度"), self.pno_combo)
 
         self.ri_combo = QComboBox(self._method_adv_panel)
         self.ri_combo.setFixedHeight(28)
         for lbl_ri, key_ri in RI_OPTIONS:
-            self.ri_combo.addItem(lbl_ri, key_ri)
+            self.ri_combo.addItem(option_text(lbl_ri), key_ri)
         mform_adv.add_row(tr("密度拟合算法"), self.ri_combo)
 
         self.autoaux_check = ToggleSwitch(tr("自动生成辅助基组"), self._method_adv_panel)
@@ -1574,7 +1601,7 @@ class JobSubmitDialog(
             ("ExtremeSCF", "ExtremeSCF"),
             (tr("自定义阈值…"), "custom"),
         ):
-            self.scf_combo.addItem(label, key)
+            self.scf_combo.addItem(option_text(label), key)
         cform_adv.add_row(tr("自洽场收敛"), self.scf_combo)
 
         self.scf_maxiter_spin = QSpinBox(self._method_adv_panel)
@@ -1588,13 +1615,13 @@ class JobSubmitDialog(
         self.scf_strategy_combo = QComboBox(self._method_adv_panel)
         self.scf_strategy_combo.setFixedHeight(28)
         for lbl_st, key_st in SCF_STRATEGIES:
-            self.scf_strategy_combo.addItem(lbl_st, key_st)
+            self.scf_strategy_combo.addItem(option_text(lbl_st), key_st)
         cform_adv.add_row(tr("收敛策略"), self.scf_strategy_combo)
 
         self.scf_guess_combo = QComboBox(self._method_adv_panel)
         self.scf_guess_combo.setFixedHeight(28)
         for lbl_g, key_g in SCF_GUESSES:
-            self.scf_guess_combo.addItem(lbl_g, key_g)
+            self.scf_guess_combo.addItem(option_text(lbl_g), key_g)
         cform_adv.add_row(tr("波函数初猜"), self.scf_guess_combo)
 
         self._moinp_row = QWidget(self._method_adv_panel)
@@ -1647,7 +1674,7 @@ class JobSubmitDialog(
         self.scf_maxdisk = QSpinBox(self.scf_custom_frame)
         self.scf_maxdisk.setRange(0, 10_000)
         self.scf_maxdisk.setValue(0)
-        self.scf_maxdisk.setSpecialValueText("默认")
+        self.scf_maxdisk.setSpecialValueText(tr("默认"))
         self.scf_extra = self._dspin(0.0, 7)
         for i, (lab, w) in enumerate((
             ("TolE", self.scf_etol), ("TolRMSP", self.scf_rtol),
@@ -1818,11 +1845,11 @@ class JobSubmitDialog(
         qgrid.setSpacing(6)
         self._quick_solv_btns: dict[str, QPushButton] = {}
         for i, name in enumerate(QUICK_SOLVENTS):
-            zh_nm = SOLVENT_INFO.get(name, (name, 0.0, 0.0))[0]
+            zh_nm = option_text(SOLVENT_INFO.get(name, (name, 0.0, 0.0))[0])
             btn = QPushButton(zh_nm, self._solvent_picker_box)
             btn.setCheckable(True)
             btn.setFixedHeight(28)
-            btn.setToolTip(f"{zh_nm} ({name})")
+            btn.setToolTip(zh_nm if zh_nm == name else f"{zh_nm} ({name})")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setStyleSheet(
                 f"QPushButton {{ background: {T.SURFACE}; color: {T.TEXT_2};"
@@ -2053,7 +2080,7 @@ class JobSubmitDialog(
         self.chain_preset_combo.setFixedHeight(30)
         self.chain_preset_combo.addItem(tr("选择常用串联计算流程…"), None)
         for lbl_mp, jobs_mp in MULTI_JOB_PRESETS:
-            self.chain_preset_combo.addItem(lbl_mp, jobs_mp)
+            self.chain_preset_combo.addItem(option_text(lbl_mp), jobs_mp)
         cform.add_row(tr("串联流程模板"), self.chain_preset_combo)
         slay.addWidget(cform)
 
@@ -2244,7 +2271,7 @@ class JobSubmitDialog(
         self.kw_cat_combo.setFixedHeight(30)
         self.kw_cat_combo.setMinimumWidth(148)
         for cat_key, cat_lbl in KEYWORD_CATEGORIES:
-            self.kw_cat_combo.addItem(cat_lbl, cat_key)
+            self.kw_cat_combo.addItem(option_text(cat_lbl), cat_key)
         filter_row.addWidget(self.kw_cat_combo)
 
         self.lbl_kw_count = QLabel("", page)
@@ -2346,7 +2373,7 @@ class JobSubmitDialog(
         hdr.setContentsMargins(0, 0, 0, 0)
         hdr.setSpacing(6)
 
-        lbl = QLabel("ORCA 输入预览", pane)
+        lbl = QLabel(tr("ORCA 输入预览"), pane)
         lbl.setFont(make_font(T.FONT_LABEL, 600))
         lbl.setStyleSheet(f"color: {T.TEXT}; background: transparent;")
         hdr.addWidget(lbl)
@@ -2359,12 +2386,12 @@ class JobSubmitDialog(
         hdr.addWidget(self._sync_badge)
         hdr.addStretch(1)
 
-        btn_copy = GhostButton("复制", pane)
+        btn_copy = GhostButton(tr("复制"), pane)
         btn_copy.setFixedHeight(26)
         btn_copy.clicked.connect(self._copy_preview)
         hdr.addWidget(btn_copy)
 
-        self._btn_resync = GhostButton("重新同步", pane)
+        self._btn_resync = GhostButton(tr("重新同步"), pane)
         self._btn_resync.setFixedHeight(26)
         self._btn_resync.setEnabled(False)
         self._btn_resync.clicked.connect(self._force_refresh)
@@ -2393,12 +2420,12 @@ class JobSubmitDialog(
 
         gh = QHBoxLayout()
         gh.setContentsMargins(0, 0, 0, 0)
-        self._geom_header_lbl = QLabel("几何坐标块", geom_card)
+        self._geom_header_lbl = QLabel(tr("几何坐标块"), geom_card)
         self._geom_header_lbl.setFont(make_font(T.FONT_CAPTION, 600))
         self._geom_header_lbl.setStyleSheet(f"color: {T.TEXT_2}; background: transparent; border: none;")
         gh.addWidget(self._geom_header_lbl, 1)
 
-        btn_full_geom = GhostButton("查看完整坐标", geom_card)
+        btn_full_geom = GhostButton(tr("查看完整坐标"), geom_card)
         btn_full_geom.setFixedHeight(22)
         btn_full_geom.clicked.connect(self._show_full_geometry)
         gh.addWidget(btn_full_geom)
@@ -2648,7 +2675,7 @@ class JobSubmitDialog(
         self.method_template_combo.clear()
         self.method_template_combo.addItem(tr("按当前任务智能推荐…"), None)
         for label, cfg in recs:
-            self.method_template_combo.addItem(label, cfg)
+            self.method_template_combo.addItem(option_text(label), cfg)
         self.method_template_combo.setCurrentIndex(0)
         self.method_template_combo.blockSignals(False)
 
@@ -2914,7 +2941,7 @@ class JobSubmitDialog(
         self._user_templates = load_templates(self._templates_path)
         self.preset_combo.blockSignals(True)
         self.preset_combo.clear()
-        self.preset_combo.addItem("（手动配置）", None)
+        self.preset_combo.addItem(tr("（手动配置）"), None)
         target_idx = 0
         for tpl in self._user_templates:
             tag = tr("★ [我的模板] {name}").format(name=tpl["name"])
@@ -2922,7 +2949,7 @@ class JobSubmitDialog(
             if select_tpl_name and tpl["name"] == select_tpl_name:
                 target_idx = self.preset_combo.count() - 1
         for label, cfg in PRESETS:
-            self.preset_combo.addItem(label, cfg)
+            self.preset_combo.addItem(option_text(label), cfg)
         self.preset_combo.setCurrentIndex(target_idx)
         self.preset_combo.blockSignals(False)
 
@@ -3247,7 +3274,7 @@ class JobSubmitDialog(
         cur_solv = (self.solvent_combo.currentText() or "").strip()
         info = SOLVENT_INFO.get(cur_solv)
         if info:
-            self._solvent_prop_lbl.setText(f"{info[0]} · ε = {info[1]:.2f} · n = {info[2]:.3f}")
+            self._solvent_prop_lbl.setText(f"{option_text(info[0])} · ε = {info[1]:.2f} · n = {info[2]:.3f}")
         else:
             self._solvent_prop_lbl.setText("")
 
@@ -3293,12 +3320,12 @@ class JobSubmitDialog(
 
     def _update_mol_badge(self) -> None:
         syms = self.structure["symbols"]
-        formula = hill_formula(Counter(syms)) if syms else "空结构"
+        formula = hill_formula(Counter(syms)) if syms else tr("空结构")
         ne = n_electrons(syms, self.charge_spin.value())
         mult = self.mult_spin.value()
-        spin_lbl = _SPIN_NAMES.get(mult, f"{mult} 重态")
-        self._mol_badge.setText(f"{formula} · {self.n_atoms} 原子 · {ne} 电子")
-        self._spin_hint.setText(f"{spin_lbl}（{ne} 电子）")
+        spin_lbl = tr(_SPIN_NAMES[mult]) if mult in _SPIN_NAMES else tr("{mult} 重态", mult=mult)
+        self._mol_badge.setText(tr("{formula} · {n} 原子 · {ne} 电子", formula=formula, n=self.n_atoms, ne=ne))
+        self._spin_hint.setText(tr("{spin}（{ne} 电子）", spin=spin_lbl, ne=ne))
 
     def _update_mem_hint(self) -> None:
         nprocs = int(self.nprocs_spin.value() or 1)
@@ -3312,19 +3339,19 @@ class JobSubmitDialog(
         mode = "int" if settings.get("coord_mode") == "int" else "xyz"
         q = int(settings.get("charge") or 0)
         m = int(settings.get("mult") or 1)
-        self._geom_header_lbl.setText(f"* {mode} {q} {m}   （共 {self.n_atoms} 个原子）")
+        self._geom_header_lbl.setText(f"* {mode} {q} {m}   " + tr("（共 {n} 个原子）", n=self.n_atoms))
         lines = build_geometry(settings, self.structure)
         if len(lines) <= 6:
             preview = "\n".join(lines)
         else:
-            preview = "\n".join(lines[:4] + [f"  … 省略其余 {self.n_atoms - 3} 个原子 …", "*"])
+            preview = "\n".join(lines[:4] + [tr("  … 省略其余 {n} 个原子 …", n=self.n_atoms - 3), "*"])
         self._geom_preview.setText(preview)
 
     def _copy_preview(self) -> None:
         cb = QApplication.clipboard()
         if cb is not None:
             cb.setText(self._final_text())
-            self._sync_badge.setText("已复制 .inp")
+            self._sync_badge.setText(tr("已复制 .inp"))
 
     def _show_full_geometry(self) -> None:
         geom = "\n".join(build_geometry(self.collect_settings(), self.structure))
@@ -3366,7 +3393,7 @@ class JobSubmitDialog(
             if line not in existing:
                 self._constraints.append(line)
                 existing.add(line)
-        self.constraints_label.setText(f"已自动同步 {len(self._constraints)} 条冻结约束")
+        self.constraints_label.setText(tr("已自动同步 {n} 条冻结约束", n=len(self._constraints)))
 
     def _import_constraints_from_groups(self) -> None:
         geom_atoms: set[int] = set()
@@ -3385,14 +3412,14 @@ class JobSubmitDialog(
             if line not in existing:
                 self._constraints.append(line)
                 existing.add(line)
-        self.constraints_label.setText(f"已设 {len(self._constraints)} 条约束")
+        self.constraints_label.setText(tr("已设 {n} 条约束", n=len(self._constraints)))
         self._refresh_summary()
 
     def _open_aux(self) -> None:
         dlg = AuxBasisDialog(self._aux_basis, self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._aux_basis = dlg.selected
-            self.aux_label.setText(self._aux_basis or "未指定")
+            self.aux_label.setText(self._aux_basis or tr("未指定"))
             self._refresh_summary()
 
     def _open_custom_basis(self) -> None:
@@ -3404,7 +3431,7 @@ class JobSubmitDialog(
         if code == QDialog.DialogCode.Accepted:
             self._custom_basis = dlg.entries()
             self.custom_label.setText(
-                f"已设 {len(self._custom_basis)} 条" if self._custom_basis else "未设置"
+                tr("已设 {n} 条", n=len(self._custom_basis)) if self._custom_basis else tr("未设置")
             )
             self._validate_basis_covers()
             self._refresh_summary()
@@ -3441,7 +3468,7 @@ class JobSubmitDialog(
         if code == QDialog.DialogCode.Accepted:
             self._constraints = dlg.result()
             self.constraints_label.setText(
-                f"已设 {len(self._constraints)} 条约束" if self._constraints else "未设置"
+                tr("已设 {n} 条约束", n=len(self._constraints)) if self._constraints else tr("未设置")
             )
             self._refresh_summary()
 

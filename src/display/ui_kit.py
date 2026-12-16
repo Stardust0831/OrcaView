@@ -677,6 +677,7 @@ class PropertyGrid(QWidget):
     def add_row(self, label: str, value) -> QWidget:
         lbl = QLabel(label, self)
         lbl.setFixedWidth(self._label_width)
+        lbl.setWordWrap(True)
         lbl.setMinimumHeight(26)
         lbl.setFont(make_font(T.FONT_BODY))
         lbl.setStyleSheet(f"color: {T.TEXT_2}; background: transparent; border: none;")

@@ -11,16 +11,17 @@ from PySide6.QtWidgets import (
 
 from core import ui_tokens as T
 from core.elements import ELEMENTS, category, lookup
-from core.i18n import tr
+from core.i18n import attach_retranslator, tr
 from display.ui_kit import (
     IconButton, Popover, PrimaryButton, SegmentedControl, draw_line_icon, make_font,
 )
 
 from .chemistry import (
-    ELEMENT_FRAGMENTS, advanced_vsepr_fragments, default_fragment, element_fragments,
+    advanced_vsepr_fragments, default_fragment, element_fragments,
     lanthanide_actinide_rows, periodic_rows,
 )
 from .fragment_icons import fragment_icon
+from .editor_labels import element_name, shape_name
 
 _CATEGORY_BACKGROUNDS = {
     "nonmetal": "#F1F5F9",
@@ -45,6 +46,7 @@ class ElementTile(QAbstractButton):
     def __init__(self, symbol: str, parent: QWidget | None = None):
         super().__init__(parent)
         self.symbol = symbol
+        self.setProperty("literalText", True)
         info = lookup(symbol)
         self.z = int(info.get("z", 0))
         self.zh_name = str(info.get("name", ""))
@@ -56,7 +58,7 @@ class ElementTile(QAbstractButton):
         self.setFont(make_font(10.5, 600))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setAccessibleName(f"{symbol} {self.zh_name}")
+        self.setAccessibleName(f"{symbol} {element_name(symbol)}")
         self.setToolTip(f"{self.z} {symbol}")
 
     def set_dimmed(self, dimmed: bool) -> None:
@@ -116,7 +118,7 @@ class FragmentCard(QAbstractButton):
         self.setFixedSize(62, 44)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setIcon(fragment_icon(symbol, key))
-        lbl = ELEMENT_FRAGMENTS[key].label
+        lbl = shape_name(key)
         self.setToolTip(f"{symbol} · {lbl}")
         self.setAccessibleName(f"{symbol} · {lbl}")
 
@@ -214,6 +216,16 @@ class ElementPickerPopover(Popover):
         self._build_table()
         self._build_fragment_bar(initial_fill)
         self.select_symbol(self._selected)
+        attach_retranslator(self)
+
+    def on_language_changed(self):
+        for sym, tile in self._tiles.items():
+            tile.setAccessibleName(f"{sym} {element_name(sym)}")
+        for card in (*self._frag_cards, *self._adv_frag_cards):
+            title = f"{self._selected} · {shape_name(card.key)}"
+            card.setToolTip(title)
+            card.setAccessibleName(title)
+        self.select_symbol(self._selected)
 
     @staticmethod
     def _resolve_fragment(symbol: str, preferred: str | None = None) -> str:
@@ -233,7 +245,7 @@ class ElementPickerPopover(Popover):
         self.search_edit = QLineEdit(header)
         self.search_edit.setObjectName("ptSearch")
         self.search_edit.setFixedSize(165, 28)
-        self.search_edit.setPlaceholderText("搜索元素…")
+        self.search_edit.setPlaceholderText(tr("搜索元素…"))
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.addAction(
             draw_line_icon("search", 15, T.TEXT_3),
@@ -249,7 +261,7 @@ class ElementPickerPopover(Popover):
         self.search_edit.returnPressed.connect(self.commit)
         row.addWidget(self.search_edit)
         row.addStretch(1)
-        btn_close = IconButton(draw_line_icon("close", 16, T.TEXT_2), "关闭", header)
+        btn_close = IconButton(draw_line_icon("close", 16, T.TEXT_2), tr("关闭"), header)
         btn_close.clicked.connect(self.close)
         row.addWidget(btn_close)
         self.body.addWidget(header)
@@ -322,7 +334,7 @@ class ElementPickerPopover(Popover):
         row.addWidget(self.btn_adv_vsepr)
 
         self.fill_seg = SegmentedControl(
-            [("hydrogens", "补氢"), ("guides", "空键"), ("bare", "留空")],
+            [("hydrogens", tr("补氢")), ("guides", tr("空键")), ("bare", tr("留空"))],
             self._frag_section,
             compact=True,
         )
@@ -331,7 +343,7 @@ class ElementPickerPopover(Popover):
         self.fill_seg.setVisible(not self._replacing)
         row.addWidget(self.fill_seg)
 
-        verb = "替换为" if self._replacing else "放置"
+        verb = tr("替换为") if self._replacing else tr("放置")
         self.btn_commit = PrimaryButton(f"{verb} {self._selected}", self._frag_section)
         self.btn_commit.setFixedHeight(28)
         self.btn_commit.setEnabled(self._tiles[self._selected].isEnabled())
@@ -389,7 +401,7 @@ class ElementPickerPopover(Popover):
         tile.setChecked(True)
         if not self._replacing and changed and tile.cat_key == "transition":
             self.fill_seg.set_current("guides", emit=False)
-        verb = "替换为" if self._replacing else "放置"
+        verb = tr("替换为") if self._replacing else tr("放置")
         self.btn_commit.setText(f"{verb} {symbol}")
         self.btn_commit.setEnabled(True)
         if changed or not self._frag_cards:
@@ -474,11 +486,12 @@ class ElementPickerPopover(Popover):
                 continue
             sym_l = sym.lower()
             zh = tile.zh_name.lower()
-            matched = sym_l.startswith(q) or (q in zh) or (str(tile.z) == q)
+            name = element_name(sym).lower()
+            matched = sym_l.startswith(q) or q in zh or q in name or str(tile.z) == q
             tile.set_dimmed(not matched)
             if matched:
                 matches.append(sym)
-                if sym_l == q or zh == q:
+                if q in (sym_l, zh, name):
                     exact = sym
 
         if exact is not None:

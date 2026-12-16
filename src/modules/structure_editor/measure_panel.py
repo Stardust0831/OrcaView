@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import ui_tokens as T
-from core.i18n import tr
+from core.i18n import attach_retranslator, get_language, tr
 from display.ui_kit import (
     IconButton, PrimaryButton, SecondaryButton, SegmentedControl, draw_line_icon, make_font,
 )
@@ -68,7 +68,7 @@ class MeasurePanel(QFrame):
         self.value_lbl.setStyleSheet(f"color: {T.TEXT}; background: transparent; border: none;")
         self.value_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         header.addWidget(self.value_lbl, 1)
-        close_btn = IconButton(draw_line_icon("close", 13, T.TEXT_3), "退出测量", size=22)
+        close_btn = IconButton(draw_line_icon("close", 13, T.TEXT_3), tr("退出测量"), size=22)
         close_btn.clicked.connect(lambda: self.set_mode(None))
         header.addWidget(close_btn)
         layout.addLayout(header)
@@ -89,7 +89,7 @@ class MeasurePanel(QFrame):
         self.target.setFixedHeight(28)
         self.target.valueChanged.connect(self._on_target)
         num_row.addWidget(self.target, 1)
-        self.apply_btn = PrimaryButton("应用", self._num_host)
+        self.apply_btn = PrimaryButton(tr("应用"), self._num_host)
         self.apply_btn.setFixedSize(52, 28)
         self.apply_btn.clicked.connect(self._commit)
         num_row.addWidget(self.apply_btn)
@@ -102,8 +102,8 @@ class MeasurePanel(QFrame):
 
         # 向后兼容旧 scope 属性（隐藏，始终与末端可移动原子模式同步）
         self.scope = QComboBox(self._num_host)
-        self.scope.addItem("仅移动目标原子（其余固定）", False)
-        self.scope.addItem("连带移动末端基团", True)
+        self.scope.addItem(tr("仅移动目标原子（其余固定）"), False)
+        self.scope.addItem(tr("连带移动末端基团"), True)
         self.scope.setCurrentIndex(1)
         self.scope.hide()
         self.scope.currentIndexChanged.connect(self._on_legacy_scope_changed)
@@ -140,7 +140,7 @@ class MeasurePanel(QFrame):
             cmb = QComboBox(row_w)
             cmb.setFixedHeight(25)
             for txt, key in _ATOM_MOVE_MODES:
-                cmb.addItem(txt, key)
+                cmb.addItem(tr(txt), key)
             cmb.currentIndexChanged.connect(self._on_atom_mode_changed)
             rl.addWidget(lbl)
             rl.addWidget(cmb, 1)
@@ -158,7 +158,7 @@ class MeasurePanel(QFrame):
         self._axis_lbl.setFixedWidth(64)
         self._axis_lbl.setFont(make_font(T.FONT_CAPTION, 600, mono=True))
         self._axis_lbl.setStyleSheet(f"color: {T.TEXT_3}; background: transparent; border: none;")
-        self._axis_badge = QLabel("旋转轴固定", self._axis_row)
+        self._axis_badge = QLabel(tr("旋转轴固定"), self._axis_row)
         self._axis_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._axis_badge.setFixedHeight(24)
         self._axis_badge.setFont(make_font(T.FONT_CAPTION))
@@ -171,7 +171,7 @@ class MeasurePanel(QFrame):
         am_lay.insertWidget(1, self._axis_row)
         self._axis_row.hide()
 
-        self._fixed_warn = QLabel("请至少将一端设为可移动", self._atom_modes_host)
+        self._fixed_warn = QLabel(tr("请至少将一端设为可移动"), self._atom_modes_host)
         self._fixed_warn.setFont(make_font(T.FONT_CAPTION))
         self._fixed_warn.setStyleSheet(f"color: {T.WARNING}; background: transparent; border: none;")
         self._fixed_warn.hide()
@@ -182,16 +182,16 @@ class MeasurePanel(QFrame):
         self.order = QComboBox(self._num_host)
         for label, value in (
             (tr("半键 0.5"), 0.5),
-            ("单键", 1),
-            ("芳香 1.5", 15),
-            ("双键", 2),
-            ("三键", 3),
-            ("断键", 0),
+            (tr("单键"), 1),
+            (tr("芳香 1.5"), 15),
+            (tr("双键"), 2),
+            (tr("三键"), 3),
+            (tr("断键"), 0),
         ):
             self.order.addItem(label, value)
         self.order.hide()
         self._order_seg = SegmentedControl(
-            [("0.5", "0.5"), ("1", "单"), ("15", "1.5"), ("2", "双"), ("3", "三"), ("0", "断")],
+            self._order_labels(),
             self._num_host,
             compact=True,
         )
@@ -229,6 +229,21 @@ class MeasurePanel(QFrame):
 
         self.hide()
         self._refresh()
+        attach_retranslator(self)
+
+    @staticmethod
+    def _order_labels():
+        names = {"1": "单", "2": "双", "3": "三"} if get_language() == "zh_CN" else {}
+        return [("0.5", "0.5"), ("1", names.get("1", "1")), ("15", "1.5"),
+                ("2", names.get("2", "2")), ("3", names.get("3", "3")), ("0", tr("断"))]
+
+    def on_language_changed(self):
+        for key, label in self._order_labels():
+            self._order_seg._btns[key].setText(label)
+        if self.mode and self.hint.isHidden():
+            self._refresh_atom_mode_rows()
+        elif self.mode:
+            self._refresh()
 
     # ------------------------------------------------------------ 逐原子移动模式同步
 
@@ -423,9 +438,9 @@ class MeasurePanel(QFrame):
         if chosen:
             remember("order", chosen)
         if float(order_val) <= 1e-6:
-            vc._mutate("断键", lambda: vc.struct.remove_bond(i, j))
+            vc._mutate(tr("断键"), lambda: vc.struct.remove_bond(i, j))
         else:
-            vc._mutate("改键级", lambda: vc.struct.set_bond_order(i, j, order_val))
+            vc._mutate(tr("改键级"), lambda: vc.struct.set_bond_order(i, j, order_val))
         self._refresh()
 
     def _update_measurement(self) -> float:
@@ -465,7 +480,7 @@ class MeasurePanel(QFrame):
             self._atom_labels[0].setText(f"1  {struct.symbol(i)}{i + 1}")
             self._atom_labels[1].setText(f"2  {struct.symbol(j)}{j + 1}")
             self._atom_labels[2].setText(f"3  {struct.symbol(k)}{k + 1}")
-            self.atom_mode_combos[1].setToolTip("默认作为顶点支点固定；当 1、3 均固定时可沿角平分线移动顶点")
+            self.atom_mode_combos[1].setToolTip(tr("默认作为顶点支点固定；当 1、3 均固定时可沿角平分线移动顶点"))
             self._atom_rows[0].show()
             self._atom_rows[1].show()
             self._atom_rows[2].show()
@@ -473,7 +488,7 @@ class MeasurePanel(QFrame):
             i, j, k, l = self.picks
             self._atom_labels[0].setText(f"1  {struct.symbol(i)}{i + 1}")
             self._axis_lbl.setText("2–3")
-            self._axis_badge.setText(f"{struct.symbol(j)}{j + 1}–{struct.symbol(k)}{k + 1} · 旋转轴")
+            self._axis_badge.setText(f"{struct.symbol(j)}{j + 1}–{struct.symbol(k)}{k + 1} · " + tr("旋转轴"))
             self._atom_labels[3].setText(f"4  {struct.symbol(l)}{l + 1}")
             self._atom_rows[0].show()
             self._axis_row.show()
@@ -495,7 +510,7 @@ class MeasurePanel(QFrame):
             self._fixed_warn.hide()
             if self.mode == "bond":
                 label = "键长"
-            self.hint.setText(f"{label} · {len(self.picks)}/{need}" if need else "")
+            self.hint.setText(f"{tr(label)} · {len(self.picks)}/{need}" if need else "")
             self.value_lbl.clear()
             self.adjustSize()
             return

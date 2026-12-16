@@ -26,7 +26,7 @@ from shiboken6 import isValid
 
 from core import ui_tokens as T
 from core.elements import atomic_mass
-from core.i18n import tr
+from core.i18n import attach_retranslator, tr
 from core.tasks import run_in_background
 
 __version__ = "0.1.0"
@@ -820,7 +820,7 @@ class SymmetryAnalyzerWidget(QWidget):
         self.combo_constrain.currentIndexChanged.connect(self._on_constraint_ui_changed)
         con_row.addWidget(self.combo_constrain, 1)
 
-        self.btn_constrain = SecondaryButton("约束", self._constraint_box)
+        self.btn_constrain = SecondaryButton(tr("约束"), self._constraint_box)
         self.btn_constrain.setFixedHeight(28)
         self.btn_constrain.setMinimumWidth(68)
         self.btn_constrain.setToolTip(tr("开启或取消按所选点群约束分子编辑"))
@@ -850,7 +850,7 @@ class SymmetryAnalyzerWidget(QWidget):
         # 识别容差（4 档分段控件 + 隐藏兼容 combo_tol）
         self.combo_tol = QComboBox(self)
         for _, label, val in TOLERANCE_LEVELS:
-            self.combo_tol.addItem(label, val)
+            self.combo_tol.addItem(tr(label), val)
         tol_idx = 1
         for idx, (_, _, val) in enumerate(TOLERANCE_LEVELS):
             if math.isclose(val, self.session.tolerance, abs_tol=1e-6):
@@ -861,13 +861,13 @@ class SymmetryAnalyzerWidget(QWidget):
         self.combo_tol.currentIndexChanged.connect(self._on_combo_tol)
 
         self._seg_tol = SegmentedControl(
-            [(key, label.split()[0]) for key, label, _ in TOLERANCE_LEVELS],
+            [(key, tr(label.split()[0])) for key, label, _ in TOLERANCE_LEVELS],
             self._sym_box,
             compact=True,
         )
         self._seg_tol.setAccessibleName(tr("识别容差"))
         for key, label, _ in TOLERANCE_LEVELS:
-            self._seg_tol.set_item_tooltip(key, label)
+            self._seg_tol.set_item_tooltip(key, tr(label))
         self._seg_tol.set_current(TOLERANCE_LEVELS[tol_idx][0], emit=False)
         self._seg_tol.currentChanged.connect(self._on_seg_tol)
         sb_lay.addWidget(self._seg_tol)
@@ -908,6 +908,25 @@ class SymmetryAnalyzerWidget(QWidget):
 
         self._sync_enabled_widgets()
         self.analyze()
+        attach_retranslator(self)
+
+    def on_language_changed(self):
+        # Keep the selected target, the active constraint and any preview intact.
+        if self._last is None:
+            return
+        for combo in (self.combo_constrain, self.combo_target):
+            for i in range(combo.count()):
+                pg = combo.itemData(i)
+                if pg not in self._last.candidates:
+                    text = tr("{pg}（近似 · {tol:.2f} Å）", pg=pg, tol=self._target_tolerances[pg])
+                else:
+                    tag = tr("当前") if combo is self.combo_constrain else tr("当前最高")
+                    text = tr("{pg}（{tag}）", pg=pg, tag=tag if pg == self._last.point_group else tr("子群"))
+                combo.setItemText(i, text)
+        self._preview_target()
+        self._refresh_hero_display()
+        self._update_constrain_btn()
+        self._update_reduce_btn()
 
     def _sync_enabled_widgets(self) -> None:
         on = self.chk_enable.isChecked()
@@ -1179,7 +1198,7 @@ class SymmetryAnalyzerWidget(QWidget):
             self.combo_constrain.clear()
             for pg in current:
                 tag = tr("当前") if pg == res.point_group else tr("子群")
-                self.combo_constrain.addItem(f"{pg}（{tag}）", pg)
+                self.combo_constrain.addItem(tr("{pg}（{tag}）", pg=pg, tag=tag), pg)
             if self.session.is_constraining():
                 self.combo_constrain.setCurrentIndex(self.combo_constrain.findData(active))
         finally:
@@ -1191,7 +1210,7 @@ class SymmetryAnalyzerWidget(QWidget):
                 self.combo_target.addItem(tr("{pg}（近似 · {tol:.2f} Å）", pg=pg, tol=tolerances[pg]), pg)
         for pg in current:
             tag = tr("当前最高") if pg == res.point_group else tr("子群")
-            self.combo_target.addItem(f"{pg}（{tag}）", pg)
+            self.combo_target.addItem(tr("{pg}（{tag}）", pg=pg, tag=tag), pg)
         self.combo_target.setEnabled(bool(fits))
         self._preview_target()
         self._refresh_hero_display(status=status)

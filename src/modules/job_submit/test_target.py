@@ -22,6 +22,66 @@ class TargetTests(unittest.TestCase):
         self.d = build_dialog(None, STRUCT, run_requested=Mock(), cluster_monitor=self.callback)
         self.addCleanup(self.d.close)
 
+    def test_live_language_switch_preserves_input_and_manual_draft(self):
+        from core import i18n
+        d = self.d
+        self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)
+        i18n.set_language("zh_CN", persist=False)
+        d._seg_solv_model._btns["SMD"].click()
+        d._pick_quick_solvent("THF")
+        d._keyword_buttons["EField"].click()
+        d._components["EField"][0].setValue(.012)
+        d.title_edit.setText("自定义小分子")
+        original = d._final_text()
+        values = d.collect_settings()
+        i18n.set_language("en_US", persist=False)
+        self.assertEqual(d.title_edit.text(), "自定义小分子")
+        self.assertEqual(d._final_text(), original)
+        self.assertEqual(d.collect_settings(), values)
+        self.assertEqual(d.windowTitle(), "Create ORCA input")
+        self.assertNotRegex(d._mol_badge.text(), "[一-鿿]")
+        self.assertNotRegex(d._keyword_buttons["EField"].text(), "[一-鿿]")
+        self.assertEqual(d.solvent_combo.currentText(), "THF")
+        self.assertEqual(d._keyword_buttons["AutoAux"].text(), "AutoAux")
+        d.summary_edit.setPlainText("! HF SP\n# 用户草稿")
+        i18n.set_language("zh_CN", persist=False)
+        self.assertEqual(d._keyword_buttons["AutoAux"].text(), "AutoAux")
+        self.assertEqual(d.summary_edit.toPlainText(), "! HF SP\n# 用户草稿")
+        self.assertEqual(d._components["EField"][0].value(), .012)
+        self.assertEqual(d.windowTitle(), "创建 ORCA 输入文件")
+
+    def test_incomplete_ssh_warning_switches_language_without_submission(self):
+        from core import i18n
+        self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)
+        with patch.object(Cluster, "load", return_value=Cluster(SSHProfile())):
+            i18n.set_language("zh_CN", persist=False)
+            self.d.target.set_current("ssh", emit=True)
+            self.d._seg_queue_mode.set_current("parallel", emit=True)
+            self.assertRegex(self.d.target_note.text(), "[一-鿿]")
+            i18n.set_language("en_US", persist=False)
+            self.assertIn("SSH", self.d.target_note.text())
+            self.assertNotRegex(self.d.target_note.text(), "[一-鿿]")
+            self.assertEqual(self.d._ssh_batch_note.text(), self.d.target_note.text())
+            self.assertTrue(self.d.uses_ssh)
+            self.callback.assert_not_called()
+
+    def test_keyword_help_translates_every_entry_without_changing_commands(self):
+        from core import i18n
+        from .keyword_help_en import KEYWORD_HELP_EN
+        from .orca_keywords_help import ORCA_KEYWORDS, filter_orca_keywords
+
+        self.assertEqual({e.keyword for e in ORCA_KEYWORDS}, set(KEYWORD_HELP_EN))
+        self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)
+        i18n.set_language("en_US", persist=False)
+        translated = filter_orca_keywords()
+        self.assertEqual(len(translated), len(ORCA_KEYWORDS))
+        for raw, entry in zip(ORCA_KEYWORDS, translated):
+            self.assertEqual((raw.keyword, raw.insert_text, raw.category, raw.placement),
+                             (entry.keyword, entry.insert_text, entry.category, entry.placement))
+            self.assertNotRegex(entry.summary + entry.detail, "[一-鿿]")
+        self.assertIn("OptTS", [e.keyword for e in filter_orca_keywords("saddle point")])
+        self.assertIn("OptTS", [e.keyword for e in filter_orca_keywords("鞍点")])
+
     def test_gas_phase_click_clears_model_and_advanced_options(self):
         d = self.d
         for model in ("SMD", "CPCM"):

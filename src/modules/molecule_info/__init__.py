@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.elements import atomic_mass, hill_formula, lookup
-from core.i18n import tr
+from core.i18n import attach_retranslator, tr
 from display.viewport3d import perceive_bond_orders
 
 __version__ = "0.1.0"
@@ -299,9 +299,11 @@ class StructureOverview(QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setStyleSheet(f"QScrollArea {{ background: {T.SURFACE}; border: none; }}")
         self.set_document(doc)
+        attach_retranslator(self)
 
     def set_document(self, doc):
         import re
+        from PySide6.QtGui import QFontMetrics
         from PySide6.QtWidgets import QFrame
         from core import ui_tokens as T
         from display.ui_kit import PropertyGrid, Section, make_font
@@ -334,6 +336,7 @@ class StructureOverview(QScrollArea):
             hv.setSpacing(0)
             formula_html = re.sub(r"(\d+)", r"<sub>\1</sub>", info["formula"])
             lbl_f = QLabel(formula_html, hero)
+            lbl_f.setProperty("literalText", True)
             lbl_f.setTextFormat(Qt.TextFormat.RichText)
             lbl_f.setWordWrap(True)
             lbl_f.setFont(make_font(15.0, 700))
@@ -341,11 +344,16 @@ class StructureOverview(QScrollArea):
             hv.addWidget(lbl_f)
             layout.addWidget(hero)
 
-        def add_section(title, fields):
+        metrics = QFontMetrics(make_font(T.FONT_BODY))
+        label_width = max(T.FORM_LABEL_W, metrics.horizontalAdvance("Multiplicity") + 4)
+
+        def add_section(title, fields, *, literal_values=False):
             sec = Section(title, parent=body)
-            grid = PropertyGrid(sec)
+            grid = PropertyGrid(sec, label_width=label_width)
             for label, value in fields:
                 w = grid.add_row(tr(label), str(value) if value is not None else tr("未指定"))
+                if literal_values and value is not None:
+                    w.setProperty("literalText", True)
                 self.values[label] = w
             sec.addWidget(grid)
             layout.addWidget(sec)
@@ -355,7 +363,7 @@ class StructureOverview(QScrollArea):
             ("原子总数", len(symbols)),
             ("元素计数", "  ".join(f"{s} × {n}" for s, n in sorted(counts.items()))),
             ("摩尔质量", f"{info['molecular_weight']:.3f} g/mol"),
-        ])
+        ], literal_values=True)
         elec_fields = [
             ("总电荷", charge),
             ("自旋多重度", info["multiplicity"]),
@@ -375,7 +383,7 @@ class StructureOverview(QScrollArea):
             ) if v
         ]
         if source:
-            add_section(tr("计算来源"), source)
+            add_section(tr("计算来源"), source, literal_values=True)
         layout.addStretch(1)
         self.setWidget(body)
 

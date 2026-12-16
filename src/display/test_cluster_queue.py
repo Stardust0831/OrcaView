@@ -31,6 +31,27 @@ class QueueTests(unittest.TestCase):
         self.p = SSHProfile("example.invalid", self._testMethodName)
         self.c = replace(Cluster.preset(self.p, "Slurm"), auto=True, orca="/apps/orca")
 
+    def test_language_switch_reuses_queue_and_keeps_overridden_path(self):
+        from core import i18n
+        self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)
+        i18n.set_language("zh_CN", persist=False)
+        view = QueueView(self.c)
+        self.addCleanup(view.close)
+        view.session.account = {"7": Job("7", "RUNNING", "orca", "/work", "/work/a.out", match="name")}
+        view.render()
+        view.output.setText("/work/edited.out")
+        view.output.setModified(True)
+        initial = view.table.item(0, 2).text()
+        with patch("display.cluster_queue.run_in_background") as worker:
+            i18n.set_language("en_US", persist=False)
+            self.assertNotEqual(view.table.item(0, 2).text(), initial)
+            self.assertNotRegex(view.table.item(0, 4).text(), "[一-鿿]")
+            i18n.set_language("zh_CN", persist=False)
+            self.assertEqual(view.table.item(0, 2).text(), initial)
+            worker.assert_not_called()
+        self.assertEqual(view.selected_id(), "7")
+        self.assertEqual(view.output.text(), "/work/edited.out")
+
     def test_profile_site_change_and_named_restore(self):
         d = SettingsDialog()
         self.addCleanup(d.close)

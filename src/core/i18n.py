@@ -1031,43 +1031,80 @@ def _source_text(text: str) -> str | None:
     return _REVERSE.get(text)
 
 
+def option_text(label: str) -> str:
+    """Resolve a static choice that may have been imported in another language."""
+    return tr(_source_text(label) or label)
+
+
 def retranslate_tree(root) -> None:
     """按当前语言重设 root 及其全部子控件的静态文本（标签、按钮、复选框、分组框、页签、
     表头、下拉项、提示与窗口标题）。带格式化参数的动态文本由各控件自行刷新。"""
-    from PySide6.QtWidgets import (QAbstractButton, QComboBox, QGroupBox, QLabel, QTableWidget,
-                                   QTabWidget, QWidget)
+    from PySide6.QtCore import QSignalBlocker
+    from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QComboBox, QGroupBox,
+                                   QLabel, QLineEdit, QPlainTextEdit, QTabBar, QTableWidget,
+                                   QTabWidget, QTextEdit, QWidget)
 
-    def _apply(get, set_):
-        src = _source_text(get())
-        if src is not None:
-            set_(tr(src))
+    lang = get_language()
+
+    def _apply(get, set_, field=None):
+        value = get()
+        if not value:
+            return
+        # Multiple source strings can share one English translation. Keep
+        # the original with the property and only reuse it while it matches.
+        key = field or get.__name__
+        originals = getattr(w, "_ov_i18n_sources", {})
+        if lang == "en_US":
+            if value not in _EN_CATALOG:
+                return
+            translated = _EN_CATALOG[value]
+            if _source_text(translated) != value:
+                originals[key] = (value, translated)
+                w._ov_i18n_sources = originals
+            else:
+                originals.pop(key, None)
+        else:
+            source, previous = originals.pop(key, (None, None))
+            translated = source if value == previous else _source_text(value)
+        if translated is not None and translated != value:
+            set_(translated)
 
     widgets = [root] + list(root.findChildren(QWidget))
     for w in widgets:
         try:
             if isinstance(w, (QLabel, QAbstractButton)):
-                _apply(w.text, w.setText)
+                if not w.property("literalText"):
+                    _apply(w.text, w.setText)
             elif isinstance(w, QGroupBox):
                 _apply(w.title, w.setTitle)
-            if isinstance(w, QTabWidget):
+            if isinstance(w, (QTabWidget, QTabBar)):
                 for i in range(w.count()):
-                    _apply(lambda i=i: w.tabText(i), lambda t, i=i: w.setTabText(i, t))
-            if isinstance(w, QComboBox):
-                for i in range(w.count()):
-                    _apply(lambda i=i: w.itemText(i), lambda t, i=i: w.setItemText(i, t))
+                    _apply(lambda i=i: w.tabText(i), lambda t, i=i: w.setTabText(i, t), ("tab", i))
+            if isinstance(w, (QLineEdit, QPlainTextEdit, QTextEdit)):
+                _apply(w.placeholderText, w.setPlaceholderText)
+            if isinstance(w, QAbstractSpinBox):
+                _apply(w.specialValueText, w.setSpecialValueText)
+                if hasattr(w, "suffix"):
+                    _apply(w.suffix, w.setSuffix)
+            if isinstance(w, QComboBox) and not w.isEditable():
+                # Changing visible choices must not run handlers for input generation.
+                with QSignalBlocker(w):
+                    for i in range(w.count()):
+                        _apply(lambda i=i: w.itemText(i), lambda t, i=i: w.setItemText(i, t), ("item", i))
             if isinstance(w, QTableWidget):
                 for c in range(w.columnCount()):
                     it = w.horizontalHeaderItem(c)
                     if it is not None:
-                        _apply(it.text, it.setText)
+                        _apply(it.text, it.setText, ("header", c))
             _apply(w.toolTip, w.setToolTip)
+            _apply(w.accessibleName, w.setAccessibleName)
             if w.isWindow():
                 _apply(w.windowTitle, w.setWindowTitle)
         except RuntimeError:   # 控件已被销毁
             continue
 
 
-def attach_retranslator(widget) -> None:
+def attach_retranslator(widget, *, static=True) -> None:
     """语言切换时自动重译 widget 子树；控件销毁后自动注销（弱引用，不延长控件生命周期）。"""
     import weakref
     ref = weakref.ref(widget)
@@ -1077,7 +1114,8 @@ def attach_retranslator(widget) -> None:
         if w is None:
             unregister_listener(_cb)
             return
-        retranslate_tree(w)
+        if static:
+            retranslate_tree(w)
         hook = getattr(w, "on_language_changed", None)
         if callable(hook):
             hook()

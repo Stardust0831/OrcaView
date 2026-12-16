@@ -7,6 +7,9 @@
 """
 from __future__ import annotations
 
+from functools import partial
+
+from core.i18n import tr
 from .viewer import _chemistry, _qt
 
 
@@ -119,11 +122,11 @@ class DialogMixin:
         else:
             anchor = None
         if self.struct.n_atoms == 0:
-            action_hint = "放置后片段直接加入画布。"
+            action_hint = partial(tr, "放置后片段直接加入画布。")
         elif anchor is not None:
-            action_hint = f"放置后通过连接位点接到 {self.struct.symbol(anchor)}{anchor + 1}。"
+            action_hint = partial(tr, "放置后接到 {atom}。", atom=f"{self.struct.symbol(anchor)}{anchor + 1}")
         else:
-            action_hint = "放置后单击画布空白处或已有原子即可接入。"
+            action_hint = partial(tr, "放置后单击画布空白处或已有原子即可接入。")
 
         def _selection():
             return (self.struct, list(self._selected)) if self._selected else (None, [])
@@ -136,11 +139,7 @@ class DialogMixin:
         )
 
         if entry_key is not None:
-            pop.wheel_entry = entry_key
-            entry = pop.lib.entry(entry_key)
-            if entry is not None:
-                pop.search_edit.setText(entry.name)
-                pop._select_key(entry_key)
+            pop.select_wheel_entry(entry_key)
 
         def _on_selected(name: str, smi: str, site=None) -> None:
             self._fragment_library_tab = pop.current_tab_index()
@@ -151,7 +150,7 @@ class DialogMixin:
                               tuple(round(v, 4) for v in self.struct.atoms[target].position)) == anchor_sig)
                 if not valid:
                     target = None
-                    self._status("目标原子已在编辑中改变，请在画布中单击要接入的原子")
+                    self._status(tr("目标原子已在编辑中改变，请在画布中单击要接入的原子"))
             if getattr(pop, "_current", None) is not None:
                 self._active_ring_key = pop._current.key
             self._select_fragment_template(name, smi, target, site)

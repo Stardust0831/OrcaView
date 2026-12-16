@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from core import settings
-from core.i18n import tr
+from core.i18n import attach_retranslator, tr
 from core.ssh_monitor import SFTP, SSHError, SSHProfile, remote_path
 from core.tasks import run_in_background
 
@@ -302,7 +302,8 @@ class MonitorSourceDialog(QDialog):
         self.action.clicked.connect(self._submit)
         row.addWidget(self.action)
         layout.addLayout(row)
-        self._local_label = tr("选择输入文件…") if launch else tr("选择本地文件…")
+        self._launch = launch
+        attach_retranslator(self)
         if launch:
             local_box.itemAt(0).widget().setText(tr("选择本地 .inp 文件，启动 ORCA 并监控计算。"))
         self.remote = None
@@ -318,7 +319,8 @@ class MonitorSourceDialog(QDialog):
         self.scheduler_label.setVisible(visible)
 
     def _set_tab(self, index):
-        self.action.setText(tr("开始监控") if index else self._local_label)
+        local = tr("选择输入文件…") if self._launch else tr("选择本地文件…")
+        self.action.setText(tr("开始监控") if index else local)
         if index == 2:
             self.action.setText(tr("打开作业队列"))
         for widget in (self.output_label, self.output_row, self.id_label, self.job_id):

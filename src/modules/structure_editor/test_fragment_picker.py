@@ -9,6 +9,8 @@ from unittest.mock import patch
 import numpy as np
 from PySide6.QtWidgets import QApplication
 
+from core import settings
+
 from modules.structure_editor import fragment_catalog as fc
 from modules.structure_editor import fragment_library, fragment_picker, wheel_tools
 from modules.structure_editor.fragment_library import FAVORITES, FragmentLibrary, structure_from_selection
@@ -32,6 +34,9 @@ class _MemSettings:
 
 
 def _patched_settings(testcase):
+    home = testcase.enterContext(tempfile.TemporaryDirectory())
+    testcase.enterContext(patch.dict(os.environ, LOCALAPPDATA=home))
+    testcase.enterContext(patch.object(settings, "_PATH", None))
     mem = _MemSettings()
     for mod in (fragment_picker, fragment_library, wheel_tools):
         p = patch.object(mod, "settings", mem)

@@ -136,7 +136,22 @@ class ToolWheel(QWidget):
         p.setPen(QPen(tint(T.TEXT, 36), .9))
         p.drawLine(polar(a - width / 2, start + 3), polar(a - width / 2, end - 20))
 
-    def _item(self, p, choice, point, active, width):
+    @staticmethod
+    def _caption(p, text, box, *, wrap=False):
+        """Fit short names as whole words, especially in the hub and outer arc."""
+        font = p.font()
+        flags = Qt.AlignCenter | (Qt.TextWordWrap if wrap else Qt.TextSingleLine)
+        for px in range(12, 8, -1):
+            font.setPixelSize(px)
+            p.setFont(font)
+            metrics = p.fontMetrics()
+            bounds = metrics.boundingRect(box.toRect(), flags, text)
+            if bounds.width() <= box.width() and bounds.height() <= box.height():
+                p.drawText(box, flags, text)
+                return
+        p.drawText(box, Qt.AlignCenter, metrics.elidedText(text, Qt.ElideRight, int(box.width())))
+
+    def _item(self, p, choice, point, active, width, *, detail=False):
         p.save()
         p.translate(point)
         if not choice.active:
@@ -157,8 +172,8 @@ class ToolWheel(QWidget):
         font.setBold(active)
         p.setFont(font)
         p.setPen(QColor(T.ACCENT if active else T.TEXT))
-        text = p.fontMetrics().elidedText(choice.title, Qt.ElideRight, width)
-        p.drawText(QRectF(-width / 2, 10, width, 18), Qt.AlignCenter, text)
+        self._caption(p, choice.title, QRectF(-width / 2, 7 if detail else 10, width, 29 if detail else 18),
+                      wrap=detail)
         p.restore()
 
     def paintEvent(self, event):
@@ -179,14 +194,18 @@ class ToolWheel(QWidget):
         for i, item in enumerate(self.choices):
             a = i * self.step
             self._sector(p, a, self.step, self.INNER, radius, i == self.index)
-            self._item(p, item, polar(a, 81), i == self.index, 62)
+        for i, item in enumerate(self.choices):
+            self._item(p, item, polar(i * self.step, 81), i == self.index, 62)
         if outer:
             for i, item in enumerate(self.details):
                 a = self.index * self.step + (i - self.base) * self.STEP
                 self._sector(p, a, self.STEP, self.MAIN, self.OUTER + 17, False)
                 if i == self.detail:
                     self._sector(p, a, self.STEP, self.MAIN, self.OUTER + 17, True)
-                self._item(p, item, polar(a, 168), i == self.detail, 59)
+            # Draw captions last so the next wedge cannot cover a long word.
+            for i, item in enumerate(self.details):
+                a = self.index * self.step + (i - self.base) * self.STEP
+                self._item(p, item, polar(a, 168), i == self.detail, 64, detail=True)
         font = p.font()
         font.setPixelSize(12)
         font.setBold(True)
@@ -195,8 +214,7 @@ class ToolWheel(QWidget):
         title = self.title if self.index is None else self.choices[self.index].title
         if self.detail is not None:
             title = self.details[self.detail].title
-        p.drawText(QRectF(-30, -28, 60, 56), Qt.AlignCenter | Qt.TextWrapAnywhere,
-                   p.fontMetrics().elidedText(title, Qt.ElideRight, 140))
+        self._caption(p, title, QRectF(-30, -25, 60, 50), wrap=True)
         p.end()
 
 

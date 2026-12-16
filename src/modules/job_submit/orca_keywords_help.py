@@ -6,9 +6,10 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from core.i18n import tr
+from core.i18n import get_language, option_text, tr
+from .keyword_help_en import KEYWORD_HELP_EN
 
 
 @dataclass(frozen=True)
@@ -416,21 +417,24 @@ def filter_orca_keywords(
     exact_or_prefix: list[OrcaKeywordEntry] = []
     contains: list[OrcaKeywordEntry] = []
 
+    english = get_language() == "en_US"
     for entry in ORCA_KEYWORDS:
         if cat and cat != "all" and entry.category != cat:
             continue
+        summary, detail = KEYWORD_HELP_EN.get(entry.keyword, (entry.summary, entry.detail))
+        display = replace(entry, summary=summary, detail=detail) if english else entry
         if not tokens:
-            exact_or_prefix.append(entry)
+            exact_or_prefix.append(display)
             continue
         kw_low = entry.keyword.lower()
         ins_low = entry.insert_text.lower()
-        cat_lbl = CATEGORY_LABEL_BY_KEY.get(entry.category, "").lower()
-        hay = f"{kw_low} {ins_low} {entry.summary.lower()} {entry.detail.lower()} {cat_lbl}"
+        cat_lbl = option_text(CATEGORY_LABEL_BY_KEY.get(entry.category, "")).lower()
+        hay = f"{kw_low} {ins_low} {entry.summary} {entry.detail} {summary} {detail} {cat_lbl}".lower()
         if not all(tok in hay for tok in tokens):
             continue
         if kw_low == q or kw_low.startswith(tokens[0]):
-            exact_or_prefix.append(entry)
+            exact_or_prefix.append(display)
         else:
-            contains.append(entry)
+            contains.append(display)
 
     return exact_or_prefix + contains

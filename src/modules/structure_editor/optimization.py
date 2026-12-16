@@ -22,7 +22,7 @@ class OptimizationMixin:
         target = set(self._selected) if self._selected else set(range(n))
         movable = sorted(target - frozen)
         if not movable:
-            self._status("所选目标原子均已冻结，未执行力场优化")
+            self._status(tr("所选目标原子均已冻结，未执行力场优化"))
             return
         from core.tasks import run_in_background
         from . import forcefield
@@ -33,7 +33,7 @@ class OptimizationMixin:
         from core.cancellation import CancellationToken
         self._opt_token = CancellationToken()
         self._optimizing = True
-        frozen_hint = f"（已固定 {len(frozen)} 个冻结原子）" if frozen else ""
+        frozen_hint = tr("（已固定 {n} 个冻结原子）", n=len(frozen)) if frozen else ""
         self._status(tr("正在优化结构{hint}，再次点击可取消。", hint=frozen_hint))
 
         def _done(out, err):
@@ -42,14 +42,14 @@ class OptimizationMixin:
             if self._closed:
                 return
             if err is not None or out is None:
-                self._status(f"力场优化失败：{err}")
+                self._status(tr("力场优化失败：{err}", err=err))
                 return
             self._finish_gimbal_drag()
             if self.struct.atoms != snap.atoms or self.struct.bond_overrides() != snap.bond_overrides():
-                self._status("结构在优化期间已编辑，已保留当前结构")
+                self._status(tr("结构在优化期间已编辑，已保留当前结构"))
                 return
             if frozen_atom_indices(self.struct.atom_groups, self.struct.n_atoms) != frozen_snap:
-                self._status("冻结状态在优化期间已变更，已保留当前结构")
+                self._status(tr("冻结状态在优化期间已变更，已保留当前结构"))
                 return
             self._history.append(self.struct.copy())
             self._future.clear()
@@ -74,17 +74,17 @@ class OptimizationMixin:
         n = self.struct.n_atoms
         all_h = {i for i in range(n) if self.struct.symbol(i) == "H"}
         if not all_h:
-            self._status("当前结构不含氢原子，未执行氢原子优化")
+            self._status(tr("当前结构不含氢原子，未执行氢原子优化"))
             return
         scope = set(self._selected) if self._selected else set(range(n))
         target_h = scope & all_h
         if not target_h:
-            self._status("当前选区不含氢原子，未执行氢原子优化")
+            self._status(tr("当前选区不含氢原子，未执行氢原子优化"))
             return
         frozen = frozen_atom_indices(self.struct.atom_groups, n)
         movable = sorted(target_h - frozen)
         if not movable:
-            self._status("目标氢原子均已冻结，未执行氢原子优化")
+            self._status(tr("目标氢原子均已冻结，未执行氢原子优化"))
             return
 
         from core.tasks import run_in_background
@@ -103,14 +103,14 @@ class OptimizationMixin:
             if self._closed:
                 return
             if err is not None or out is None:
-                self._status(f"氢原子优化失败：{err}")
+                self._status(tr("氢原子优化失败：{err}", err=err))
                 return
             self._finish_gimbal_drag()
             if self.struct.atoms != snap.atoms or self.struct.bond_overrides() != snap.bond_overrides():
-                self._status("结构在优化期间已编辑，已保留当前结构")
+                self._status(tr("结构在优化期间已编辑，已保留当前结构"))
                 return
             if frozen_atom_indices(self.struct.atom_groups, self.struct.n_atoms) != frozen_snap:
-                self._status("冻结状态在优化期间已变更，已保留当前结构")
+                self._status(tr("冻结状态在优化期间已变更，已保留当前结构"))
                 return
             self._history.append(self.struct.copy())
             self._future.clear()

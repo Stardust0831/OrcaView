@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import settings, ui_tokens as T
-from core.i18n import tr
+from core.i18n import attach_retranslator, tr
 from display.ui_kit import PrimaryButton, SecondaryButton, make_font
 
 LAYOUTS = ("classic", "double", "horizontal", "vertical")
@@ -224,6 +224,7 @@ class ToolbarChooser(QDialog):
         title.setFont(make_font(14, 600))
         box.addWidget(title)
         self.options = ToolbarOptions(self, first=True)
+        attach_retranslator(self)
         box.addWidget(self.options)
         self.options.group.checkedButton().setFocus()
         row = QHBoxLayout()

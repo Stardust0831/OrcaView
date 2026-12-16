@@ -93,11 +93,11 @@ HYBRIDIZATIONS = {
 }
 
 BOND_ORDER_NAMES: dict[int | float, str] = {
-    0.5: tr("0.5 半键"),
+    0.5: "0.5 半键",
     1: "单键",
-    1.5: tr("芳香键"),
+    1.5: "芳香键",
     2: "双键",
-    2.5: tr("2.5 级键"),
+    2.5: "2.5 级键",
     3: "三键",
     15: "芳香键",
 }
@@ -105,14 +105,14 @@ BOND_ORDER_NAMES: dict[int | float, str] = {
 
 def bond_order_name(order: int | float) -> str:
     if order in BOND_ORDER_NAMES:
-        return BOND_ORDER_NAMES[order]
+        return tr(BOND_ORDER_NAMES[order])
     val = float(order)
     if abs(val - 15.0) < 1e-6 or abs(val - 1.5) < 1e-6:
         return tr("芳香键")
     if abs(val - 0.5) < 1e-6:
         return tr("0.5 半键")
     if abs(val - round(val)) < 1e-6 and int(round(val)) in BOND_ORDER_NAMES:
-        return BOND_ORDER_NAMES[int(round(val))]
+        return tr(BOND_ORDER_NAMES[int(round(val))])
     return tr("{val:g} 级键", val=val)
 
 

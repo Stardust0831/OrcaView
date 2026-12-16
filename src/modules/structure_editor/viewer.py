@@ -34,6 +34,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from core.i18n import tr
+from .editor_labels import active_fragment_name, shape_name
 
 # 鼠标方案（与 structure_viewer 完全一致）：1=左(旋转/点选) 2=右(拖动方框选/单击菜单) 3=中(自由平移)
 MOUSE = {"left": 1, "right": 2, "middle": 3}
@@ -304,9 +305,9 @@ class ViewerCanvas(
         self.canvas.events.key_press.connect(self._on_key)
         self.canvas.events.resize.connect(self._on_canvas_resize)
         if self.struct.n_atoms:
-            self._status(f"加载 {self.source.name}：{self.struct.n_atoms} 原子")
+            self._status(tr("加载 {name}：{n} 原子", name=self.source.name, n=self.struct.n_atoms))
         else:
-            self._status("空画布 — 右键或 Ctrl+O 打开文件")
+            self._status(tr("空画布 — 右键或 Ctrl+O 打开文件"))
 
     # ── 应用级跨标签剪贴板 ─────────────────────────────────────────────
     @property
@@ -939,9 +940,9 @@ class ViewerCanvas(
         caption = f"{self._symbols[anchor]}{anchor + 1}"
         points = None
         if deleting and idx is None and guide is not None:
-            caption = f"删除 {self._symbols[anchor]}{anchor + 1} 的未连接空键"
+            caption = tr("删除 {atom} 的未连接空键", atom=f"{self._symbols[anchor]}{anchor + 1}")
         elif deleting and idx is not None:
-            caption = f"删除原子 {self._symbols[anchor]}{anchor + 1}"
+            caption = tr("删除原子 {atom}", atom=f"{self._symbols[anchor]}{anchor + 1}")
         elif placing:
             if (
                 self._active_element == "H"
@@ -956,11 +957,11 @@ class ViewerCanvas(
                     points = self.np.asarray([self.struct.atoms[attach].position, end], dtype="float32")
                     caption = f"{self._symbols[attach]}{attach + 1} · {_chemistry().bond_order_name(order)} → {self._active_element}"
                     if replaced is not None:
-                        caption += f"（取代 H{replaced + 1}）"
+                        caption += tr("（取代 H{n}）", n=replaced + 1)
                 except ValueError as error:
                     caption = str(error)
         elif self._place_mode == "element":
-            caption += f" → {self._active_element}（原位替换）"
+            caption += tr(" → {el}（原位替换）", el=self._active_element)
         if points is not None:
             if self._preview_line is None:
                 self._preview_line = self.scene.visuals.Line(color=(1, 0.60, 0.1, 1), width=3, parent=self.view.scene)
@@ -1273,19 +1274,19 @@ class ViewerCanvas(
         atom_label = (
             f"{self.struct.symbol(indices[0])}{indices[0] + 1}"
             if len(indices) == 1 and 0 <= indices[0] < self.struct.n_atoms
-            else f"{len(indices)} 原子"
+            else tr("{n} 个原子", n=len(indices))
         )
-        rot_msg = f"已旋转分子片段（{len(indices)} 原子）"
+        rot_msg = tr("已旋转分子片段（{n} 原子）", n=len(indices))
         msg_map = {
-            "atom_translate": f"已移动原子 {atom_label}",
-            "frag_translate": f"已平移分子片段（{len(indices)} 原子）",
+            "atom_translate": tr("已移动原子 {atom}", atom=atom_label),
+            "frag_translate": tr("已平移分子片段（{n} 原子）", n=len(indices)),
             "frag_rotate": rot_msg,
             "frag_roll": rot_msg,
         }
         sess = getattr(self, "_symmetry_session", None)
         force_rebuild = bool(sess is not None and sess.is_constraining())
         self._mutate(
-            msg_map.get(st["kind"], "已调整片段姿态"),
+            msg_map.get(st["kind"], tr("已调整片段姿态")),
             lambda: self._gimbal_commit_transform(indices, rot, eff_shift),
             keep_selection=True,
             recenter=False,
@@ -1891,7 +1892,7 @@ class ViewerCanvas(
             self.struct.clear_open_valences(atom_idx)
             self.struct.add_open_valences(atom_idx, directions)
 
-        self._mutate(f"已设定配位构型：{chem.COORDINATION_GEOMS[geom]['label']}", apply,
+        self._mutate(tr("构型 · {name}", name=shape_name(geom)), apply,
                      keep_selection=True)
 
     def _replace_elements(self, indices, symbol, frag_key: str | None = None):
@@ -1914,10 +1915,9 @@ class ViewerCanvas(
             }
 
         if frag_key and frag_key != "bare" and frag_key in _chemistry().ELEMENT_FRAGMENTS:
-            lbl = _chemistry().ELEMENT_FRAGMENTS[frag_key].label
-            msg = f"替换为 {symbol}（{lbl}）"
+            msg = tr("替换为 {symbol}（{shape}）", symbol=symbol, shape=shape_name(frag_key))
         else:
-            msg = f"改元素为 {symbol}"
+            msg = tr("改元素为 {symbol}", symbol=symbol)
         self._mutate(msg, apply)
 
 
@@ -1970,7 +1970,7 @@ class ViewerCanvas(
         if ov_idx is not None:
             anchor, direction, order = self.struct.bond_sites[ov_idx]
             if order not in allowed:
-                raise ValueError(f"该位点需要{_chemistry().bond_order_name(order)}，请选择相应的元素片段。")
+                raise ValueError(tr("该位点需要{order}，请选择相应的元素片段。", order=_chemistry().bond_order_name(order)))
             site = allowed.index(order)
             direction = self.np.asarray(direction)
         elif anchor is not None:
@@ -1987,7 +1987,7 @@ class ViewerCanvas(
                 direction = self._free_valence_direction(anchor)
 
         if anchor is not None and self.struct.symbol(anchor) == "H" and order != 1:
-            raise ValueError("氢原子仅支持单键。")
+            raise ValueError(tr("氢原子仅支持单键。"))
         if anchor is not None:
             anchor_pos = self.np.asarray(self.struct.atoms[anchor].position)
             position = anchor_pos + direction * self._ideal_bond_len(self.struct.symbol(anchor), sym)
@@ -1996,7 +1996,7 @@ class ViewerCanvas(
         else:
             position = self._cursor_world(pos) if pos is not None else self.np.zeros(3)
         if not self.np.all(self.np.isfinite(position)):
-            raise ValueError("无法确定放置位置。")
+            raise ValueError(tr("无法确定放置位置。"))
         return anchor, direction, position, replaced_h, ov_idx, site, order
 
     def _place_element_at(self, pos=None, *, center=None, hit_idx=None, ov_idx=None, replace=False):
@@ -2045,13 +2045,13 @@ class ViewerCanvas(
             ):
                 relax_vsepr_around_center(self.struct, attach_to, new_neighbor_idx=new_idx)
 
-        label = _chemistry().ELEMENT_FRAGMENTS[self._active_fragment].label
+        label = shape_name(self._active_fragment)
         if replaced_h is not None:
-            msg = f"已用 {sym} 取代氢原子"
+            msg = tr("已用 {sym} 取代氢原子", sym=sym)
         elif center is not None:
-            msg = f"已在选区几何中心放置 {sym}，{label}"
+            msg = tr("已在选区几何中心放置 {sym}，{label}", sym=sym, label=label)
         else:
-            msg = f"已放置 {sym}，{label}" if anchor is None else f"已连接 {sym}"
+            msg = tr("已放置 {sym}，{label}", sym=sym, label=label) if anchor is None else tr("已连接 {sym}", sym=sym)
         self._mutate(msg, apply, recenter=False)
         if was_empty:
             self._fit_camera()
@@ -2063,9 +2063,9 @@ class ViewerCanvas(
 
         from . import ring_library
         if self._fragment_loading is not None:
-            self._status(f"正在生成 {self._fragment_loading[0]} 的三维结构…")
+            self._status(tr("正在为 {name} 生成三维结构…", name=self._fragment_loading[0]))
             return
-        name, smi = self._active_ring, self._active_ring_smi
+        name, smi = active_fragment_name(self), self._active_ring_smi
         if center is not None:
             world_pos = center
         else:
@@ -2087,7 +2087,7 @@ class ViewerCanvas(
         coords_at_request = self._coords
         request = (name,)
         self._fragment_loading = request
-        self._status(f"正在生成 {name} 的三维结构…")
+        self._status(tr("正在为 {name} 生成三维结构…", name=name))
 
         def done(frag, error):
             if self._fragment_loading is not request:
@@ -2098,9 +2098,9 @@ class ViewerCanvas(
             if self._place_mode != "ring" or self._active_ring_smi != smi:
                 return
             if self._coords is not coords_at_request:
-                self._status("结构已变更，请重新选择片段放置位置")
+                self._status(tr("结构已变更，请重新选择片段放置位置"))
             elif error is not None:
-                self._status(f"无法生成 {name} 的三维结构：{error}")
+                self._status(tr("无法生成 {name} 的三维结构：{error}", name=name, error=error))
             elif frag is not None:
                 self._apply_ring_placement(frag, name, world_pos, anchor_idx, ov_idx)
 
@@ -2115,7 +2115,7 @@ class ViewerCanvas(
         if ov_idx is not None:
             anchor_idx, guide, order = self.struct.bond_sites[ov_idx]
             if order != 1:
-                self._status("连接此片段需要单键位点。")
+                self._status(tr("连接此片段需要单键位点。"))
                 return
         # 若点中已有原子：沿自由价方向接上环（若点中 H 且该 H 有重原子邻居，取代位点替换该 H；
         # 若为 η 环中心位点且点中非金属上的 H，则保留该 H 并沿键方向按 X–H···π 距离放置）
@@ -2170,7 +2170,7 @@ class ViewerCanvas(
                     )
                     link = [frag_heavy]
             except ValueError as exc:
-                self._status(f"无法接入 {name}：{exc}")
+                self._status(tr("无法接入 {name}：{exc}", name=name, exc=exc))
                 return
 
             def do_attach():
@@ -2185,7 +2185,7 @@ class ViewerCanvas(
                     self.struct.add_bond(attach_atom, new_idx[k], 1)
                 self._selected = new_idx
 
-            self._mutate(f"拼接 {name}", do_attach, recenter=False)
+            self._mutate(tr("拼接 {name}", name=name), do_attach, recenter=False)
             return
 
         # 空白处点击：把环中心放到光标 3D 焦平面位置（空画布则放原点附近）
@@ -2199,7 +2199,7 @@ class ViewerCanvas(
             new_idx = self.struct.merge(frag, offset=tuple(map(float, shift)), infer_cross_bonds=False)
             self._selected = new_idx
 
-        self._mutate(f"已放置 {name}", do_place, keep_selection=True, recenter=False)
+        self._mutate(tr("已放置 {name}", name=name), do_place, keep_selection=True, recenter=False)
         if was_empty:
             self._fit_camera()
 
@@ -2487,11 +2487,11 @@ class ViewerCanvas(
                 return
             if getattr(self, "_place_mode", None):
                 self._cancel_place_mode()
-                self._status("已退出放置模式")
+                self._status(tr("已退出放置模式"))
                 return
             if self._atom_tool:
                 self._cancel_atom_tool()
-                self._status("已取消工具")
+                self._status(tr("已取消工具"))
                 return
             if self.measure_mode:
                 self._measure_panel.set_mode(None)
@@ -2499,7 +2499,7 @@ class ViewerCanvas(
                 return
             self._selected = []
             self._draw_selection()
-            self._status("已清空选择")
+            self._status(tr("已清空选择"))
         elif self.gimbal_active() and getattr(self, "_gimbal_selected_part", None) is not None and self._gimbal_handle_key(event):
             return
         elif key in (keys.DELETE, keys.BACKSPACE):
@@ -2531,11 +2531,11 @@ class ViewerCanvas(
             self._optimize()
         elif text == "r":
             self._fit_camera()
-            self._status("已重置视角")
+            self._status(tr("已重置视角"))
         elif text == "c":
             cx, cy, cz = self.struct.center()
             self.view.camera.center = (cx, cy, cz)
-            self._status("画面中心已对齐结构重心")
+            self._status(tr("画面中心已对齐结构重心"))
         elif key in (keys.LEFT, keys.RIGHT, keys.UP, keys.DOWN, keys.PAGEUP, keys.PAGEDOWN) and sel:
             self._nudge(sel[-1], key)
 
@@ -2601,11 +2601,11 @@ class ViewerCanvas(
         """把选中原子复制到内部剪贴板。"""
         global _INTERNAL_CLIP_ACTIVE
         if not self._selected:
-            self._status("先选中要复制的原子")
+            self._status(tr("先选中要复制的原子"))
             return
         self._clipboard = self.struct.substructure(self._selected)
         _INTERNAL_CLIP_ACTIVE = True
-        self._status(f"已复制 {self._clipboard.n_atoms} 个原子到剪贴板")
+        self._status(tr("已复制 {n} 个原子到剪贴板", n=self._clipboard.n_atoms))
 
     def _paste_external_structure(self, kind: str, payload: bytes | str) -> bool:
         """将系统剪贴板中的 ChemDraw / Molfile / CDXML / SMILES / XYZ 粘贴到画布。"""
@@ -2654,7 +2654,7 @@ class ViewerCanvas(
                     self._status(tr("粘贴结构失败：{err}").format(err=exc))
                     return
         if clip is None or clip.n_atoms == 0:
-            self._status("剪贴板为空")
+            self._status(tr("剪贴板为空"))
             return
         was_empty = (self.struct.n_atoms == 0)
         clip_pts = self.np.array([a.position for a in clip.atoms], dtype=self.np.float64)
@@ -2695,12 +2695,12 @@ class ViewerCanvas(
         target_sel = list(self._selected) if self._selected else None
         out, added = add_hydrogens_scoped(self.struct, target_sel)
         if added <= 0:
-            scope = "选中原子" if target_sel else "当前分子"
-            self._status(f"{scope}价态已满足，无需补氢")
+            self._status(tr("选中原子价态已满足，无需补氢") if target_sel
+                         else tr("当前分子价态已满足，无需补氢"))
             return
-        scope = "选区" if target_sel else "全分子"
+        scope = tr("选区") if target_sel else tr("全分子")
         self._mutate(
-            f"{scope}补氢（+{added} H）",
+            tr("{scope}补氢（+{n} H）", scope=scope, n=added),
             lambda: setattr(self, "struct", out),
             keep_selection=bool(target_sel),
         )
@@ -2713,12 +2713,12 @@ class ViewerCanvas(
         target_sel = list(self._selected) if self._selected else None
         out, removed = remove_hydrogens_scoped(self.struct, target_sel)
         if removed <= 0:
-            self._status("当前范围不含可删除的氢原子")
+            self._status(tr("当前范围不含可删除的氢原子"))
             return
         self._hidden = set()
-        scope = "选区" if target_sel else "全分子"
+        scope = tr("选区") if target_sel else tr("全分子")
         self._mutate(
-            f"已删除{scope} {removed} 个氢原子",
+            tr("已删除{scope} {n} 个氢原子", scope=scope, n=removed),
             lambda: setattr(self, "struct", out),
             keep_selection=False,
         )
@@ -2727,7 +2727,7 @@ class ViewerCanvas(
         """融合 / 并环合并（空间重叠自动焊合 / 4 原子抗折叠并环 / 2 原子螺环融合，一步撤销）。"""
         from .modeling_ops import fuse_or_merge_selection
         if len(self._selected) < 2:
-            self._status("请先跨两个孤立片段选中至少 2 个原子后再执行融合 / 并环合并")
+            self._status(tr("请先跨两个孤立片段选中至少 2 个原子后再执行融合 / 并环合并"))
             return
         try:
             merged, new_sel, summary = fuse_or_merge_selection(self.struct, list(self._selected))
@@ -2753,7 +2753,7 @@ class ViewerCanvas(
                 self._hidden = set()
                 self._selected = list(range(self.struct.n_atoms))
 
-            self._mutate(f"已导入 3D 结构（{frag.n_atoms} 原子）", do_replace, keep_selection=True)
+            self._mutate(tr("已导入 3D 结构（{n} 原子）", n=frag.n_atoms), do_replace, keep_selection=True)
             self._record_import_charge(frag, replace=True)
             self._fit_camera()
             return
@@ -2773,7 +2773,7 @@ class ViewerCanvas(
             self._selected = new_idx
 
         self._mutate(
-            f"已偏移追加导入分子（+{frag.n_atoms} 原子）",
+            tr("已偏移追加导入分子（+{n} 原子）", n=frag.n_atoms),
             do_append,
             keep_selection=True,
             recenter=False,
@@ -2862,7 +2862,7 @@ class ViewerCanvas(
                 self._build_labels()
         if recenter:
             self._recenter()
-        self._status(f"{msg}（{self.struct.n_atoms} 原子）")
+        self._status(tr("{msg}（{n} 原子）", msg=tr(msg), n=self.struct.n_atoms))
 
     def _notify_atom_groups_changed(self):
         cb = getattr(self, "atom_groups_changed", None)
@@ -2893,9 +2893,9 @@ class ViewerCanvas(
             self.struct.atom_groups, self._selected, n_atoms=self.struct.n_atoms
         )
         if added <= 0:
-            self._status("所选原子均已处于冻结状态")
+            self._status(tr("所选原子均已处于冻结状态"))
             return
-        self._set_atom_groups(new_groups, f"已冻结 {added} 个原子（群组：{gname}）", preferred_name=gname)
+        self._set_atom_groups(new_groups, tr("已冻结 {n} 个原子（群组：{group}）", n=added, group=gname), preferred_name=gname)
 
     def _unfreeze_selected(self):
         from core.atom_groups import unfreeze_atoms
@@ -2905,9 +2905,9 @@ class ViewerCanvas(
             self.struct.atom_groups, self._selected, n_atoms=self.struct.n_atoms
         )
         if removed <= 0:
-            self._status("所选原子未处于冻结状态")
+            self._status(tr("所选原子未处于冻结状态"))
             return
-        self._set_atom_groups(new_groups, f"已解除 {removed} 个原子的冻结状态")
+        self._set_atom_groups(new_groups, tr("已解除 {n} 个原子的冻结状态", n=removed))
 
     def _add_selected_to_group(self, group_name: str):
         from core.atom_groups import add_atoms_to_group
@@ -2918,7 +2918,7 @@ class ViewerCanvas(
             self.struct.atom_groups, group_name, self._selected,
             kind=kind, n_atoms=self.struct.n_atoms,
         )
-        self._set_atom_groups(new_groups, f"已将 {len(self._selected)} 个原子加入原子群「{group_name}」", preferred_name=group_name)
+        self._set_atom_groups(new_groups, tr("已将 {n} 个原子加入原子群「{group}」", n=len(self._selected), group=group_name), preferred_name=group_name)
 
     def _create_group_from_selected(self):
         from core.atom_groups import add_atoms_to_group
@@ -2926,7 +2926,7 @@ class ViewerCanvas(
             return
         QtW, _, _ = _qt()
         name, ok = QtW.QInputDialog.getText(
-            self.canvas.native, "新建原子群", "请输入新原子群名称：", text="",
+            self.canvas.native, tr("新建原子群"), tr("请输入新原子群名称："), text="",
         )
         name = (name or "").strip()
         if not ok or not name:
@@ -2935,7 +2935,7 @@ class ViewerCanvas(
             self.struct.atom_groups, name, self._selected,
             kind="selection", n_atoms=self.struct.n_atoms,
         )
-        self._set_atom_groups(new_groups, f"已创建原子群「{name}」（{len(self._selected)} 原子）", preferred_name=name)
+        self._set_atom_groups(new_groups, tr("已创建原子群「{name}」（{n} 原子）", name=name, n=len(self._selected)), preferred_name=name)
 
     # ── 实时编辑（测量栏：只压一次撤销快照，拖动期间连续刷新不重复入栈）──
     def _live_apply(self, fn):
@@ -2966,7 +2966,7 @@ class ViewerCanvas(
             self._dirty = True
             self._edited = True
             self._refresh_builder()
-            self._status(f"已编辑（{self.struct.n_atoms} 原子）")
+            self._status(tr("已编辑（{n} 原子）", n=self.struct.n_atoms))
             self._notify_symmetry_geometry_changed(live=False)
 
     def _live_cancel(self):
@@ -3002,7 +3002,7 @@ class ViewerCanvas(
                 self._measure_panel._refresh()
             return
         if not self._history:
-            self._status("无撤销")
+            self._status(tr("无撤销"))
             return
         self._future.append(self.struct.copy())
         self._restore_snapshot(self._history.pop(), "撤销")
@@ -3010,7 +3010,7 @@ class ViewerCanvas(
     def _redo(self):
         self._finish_gimbal_drag()
         if not self._future:
-            self._status("无重做")
+            self._status(tr("无重做"))
             return
         self._history.append(self.struct.copy())
         self._restore_snapshot(self._future.pop(), "重做")
@@ -3025,7 +3025,7 @@ class ViewerCanvas(
             self._refresh_atom_groups()
             self._draw_selection()
             self._refresh_builder()
-            self._status(f"{message}原子群修改")
+            self._status(tr("{action}原子群修改", action=tr(message)))
             return
         self._selected = []
         self._changed(message, keep_selection=True, recenter=self._atom_tool != "delete_atom")
@@ -3044,10 +3044,10 @@ class ViewerCanvas(
             QtW, _, _ = _qt()
             if src_ext == ".out" or not self.source.name:
                 default_ext = ".inp"
-                filters = "ORCA 输入文件 (*.inp);;XYZ 结构文件 (*.xyz)"
+                filters = tr("ORCA 输入文件 (*.inp);;XYZ 结构文件 (*.xyz)")
             else:
                 default_ext = ".xyz"
-                filters = "XYZ 结构文件 (*.xyz);;ORCA 输入文件 (*.inp)"
+                filters = tr("XYZ 结构文件 (*.xyz);;ORCA 输入文件 (*.inp)")
             if self._saved_path is not None:
                 default_name = str(self._saved_path)
             elif self.source.name:
@@ -3055,7 +3055,7 @@ class ViewerCanvas(
             else:
                 default_name = f"structure{default_ext}"
             path, selected_filter = QtW.QFileDialog.getSaveFileName(
-                self.canvas.native, "保存结构", default_name, filters)
+                self.canvas.native, tr("保存分子结构"), default_name, filters)
             if not path:
                 return None
             out = Path(path)
@@ -3071,7 +3071,7 @@ class ViewerCanvas(
             write_xyz(self.struct, out)
         self._saved_path = out
         self._dirty = False
-        self._status(f"已保存 {out.name}")
+        self._status(tr("已保存 {name}", name=out.name))
         return out
 
     # ── 打开文件 / 右键菜单 / 拖入 ────────────────────────────────────
@@ -3081,10 +3081,10 @@ class ViewerCanvas(
             return
         QtW, _, _ = _qt()
         path, _ = QtW.QFileDialog.getOpenFileName(
-            self.canvas.native, "打开结构文件", "",
-            "结构文件 (*.inp *.out *.xyz *.trj *.mol *.sdf *.sd *.mol2 *.pdb *.ent *.cif *.mmcif "
+            self.canvas.native, tr("打开结构文件"), "",
+            tr("结构文件") + " (*.inp *.out *.xyz *.trj *.mol *.sdf *.sd *.mol2 *.pdb *.ent *.cif *.mmcif "
             "*.cml *.gjf *.com *.mae *.c3xml *.c3d *.c3t *.cc1 *.cc2 *.alc *.ct *.mcm *.msm "
-            "*.smd *.sml *.mop *.mopin *.int *.gro *.vasp *.molden *.log *.txt);;所有文件 (*)")
+            "*.smd *.sml *.mop *.mopin *.int *.gro *.vasp *.molden *.log *.txt);;" + tr("所有文件") + " (*)")
         if path:
             self._load_path(path)
 
@@ -3093,7 +3093,7 @@ class ViewerCanvas(
         try:
             struct = load(path)
         except Exception as exc:  # noqa: BLE001
-            self._status(f"打开失败：{exc}")
+            self._status(tr("打开失败：{error}", error=exc))
             return
         self._finish_gimbal_interaction()
         if self.gimbal_active():
@@ -3118,7 +3118,7 @@ class ViewerCanvas(
         self._refresh_atom_groups()
         self._rebuild()
         self._fit_camera()
-        self._status(f"加载 {Path(path).name}：{self.struct.n_atoms} 原子")
+        self._status(tr("加载 {name}：{n} 原子", name=Path(path).name, n=self.struct.n_atoms))
 
     def _setup_drag_drop(self):
         """把 .xyz/.out/.molden 拖到窗口上直接打开。"""
@@ -3153,7 +3153,7 @@ class ViewerCanvas(
         path = export_canvas(self.canvas.native, self.canvas.native,
                              default, dialog=False)
         if path:
-            self._status(f"已导出图像：{path}")
+            self._status(tr("已导出图像：{path}", path=path))
 
     def _properties_dialog(self):
         """分子性质（化学式/分子量；有 .out 数据时主窗口另注入偶极矩/电荷/键级）。"""
@@ -3167,18 +3167,18 @@ class ViewerCanvas(
         if self.job_submit_requested is not None:
             self.job_submit_requested()
         else:
-            self._status("作业提交需从主窗口打开")
+            self._status(tr("作业提交需从主窗口打开"))
 
     def _hide_selected(self):
         """真隐藏当前选中原子（完全隐藏原子与相连键，并跳过点选以便直击内层原子）。"""
         if not self._selected:
-            self._status("先选中要隐藏的原子")
+            self._status(tr("先选中要隐藏的原子"))
             return
         self._hidden.update(self._selected)
         self._selected = []
         self._rebuild()
         self._refresh_builder()
-        self._status(f"已隐藏 {len(self._hidden)} 个原子（点击「显示全部」恢复）")
+        self._status(tr("已隐藏 {n} 个原子（点击「显示全部」恢复）", n=len(self._hidden)))
 
     def _toggle_hide(self):
         """隐藏/恢复选中原子（兼容旧右键菜单入口）。"""
@@ -3187,12 +3187,12 @@ class ViewerCanvas(
     def _unhide_all(self):
         """恢复全部隐藏原子。"""
         if not self._hidden:
-            self._status("没有隐藏原子")
+            self._status(tr("没有隐藏原子"))
             return
         self._hidden.clear()
         self._rebuild()
         self._refresh_builder()
-        self._status("已恢复显示全部原子")
+        self._status(tr("已恢复显示全部原子"))
 
     def _select_connected_molecules(self):
         self._selected = [i for i in self.struct.connected_atoms(self._selected) if i not in self._hidden]
@@ -3220,13 +3220,13 @@ class ViewerCanvas(
 
     def _populate_select_submenu(self, menu):
         from collections import Counter
-        sel_menu = menu.addMenu("选择")
+        sel_menu = menu.addMenu(tr("选择"))
         has_atoms = self.struct.n_atoms > 0
-        act_all = sel_menu.addAction("全选  Ctrl+A", self._select_all)
+        act_all = sel_menu.addAction(tr("全选  Ctrl+A"), self._select_all)
         act_all.setEnabled(has_atoms)
-        act_inv = sel_menu.addAction("反选", self._invert_selection)
+        act_inv = sel_menu.addAction(tr("反选"), self._invert_selection)
         act_inv.setEnabled(has_atoms)
-        act_mol = sel_menu.addAction("选中所属完整分子", self._select_connected_molecules)
+        act_mol = sel_menu.addAction(tr("选中所属完整分子"), self._select_connected_molecules)
         act_mol.setEnabled(bool(self._selected))
         counts = Counter(
             a.symbol for i, a in enumerate(self.struct.atoms) if i not in self._hidden
@@ -3236,15 +3236,15 @@ class ViewerCanvas(
             ordered = sorted(counts.items(), key=lambda kv: (kv[0] != "C", kv[0] != "H", kv[0]))
             for sym, cnt in ordered:
                 sel_menu.addAction(
-                    f"全部 {sym}（{cnt}）",
+                    tr("全部 {sym}（{cnt}）", sym=sym, cnt=cnt),
                     lambda _=False, s=sym: self._select_by_element(s),
                 )
 
     def _populate_label_submenu(self, menu):
-        lbl_menu = menu.addMenu("原子标签")
+        lbl_menu = menu.addMenu(tr("原子标签"))
         cur = self.label_mode
         for mode_key, text in (("off", "关闭"), ("index", "仅编号"), ("symbol_index", "元素+编号")):
-            act = lbl_menu.addAction(text, lambda _=False, m=mode_key: self.set_label_mode(m))
+            act = lbl_menu.addAction(tr(text), lambda _=False, m=mode_key: self.set_label_mode(m))
             act.setCheckable(True)
             act.setChecked(cur == mode_key)
 
@@ -3267,7 +3267,7 @@ class ViewerCanvas(
         if len(self._selected) < 2:
             return
         if not getattr(self, "_active_ring", None) or not getattr(self, "_active_ring_smi", None):
-            self._active_ring = tr("苯")
+            self._active_ring = "苯"
             self._active_ring_smi = "c1ccccc1"
             self._active_ring_site = None
         center = self._coords[self._selected].mean(axis=0)
@@ -3348,9 +3348,9 @@ class ViewerCanvas(
         if n >= 1 and not blank:
             if n == 1:
                 i = sel[0]
-                _caption(f"原子 {self.struct.symbol(i)}{i + 1}")
-                menu.addAction("更换元素…", lambda: self._element_dialog(i))
-                coordination = menu.addMenu("配位构型")
+                _caption(tr("原子 {atom}", atom=f"{self.struct.symbol(i)}{i + 1}"))
+                menu.addAction(tr("更换元素…"), lambda: self._element_dialog(i))
+                coordination = menu.addMenu(tr("配位构型"))
                 occupied = len(self.struct.neighbors(i))
                 chem = _chemistry()
                 for key in dict.fromkeys(
@@ -3361,18 +3361,18 @@ class ViewerCanvas(
                     if key != "bare" and len(geom["vectors"]) <= occupied:
                         continue
                     coordination.addAction(
-                        geom["short"], lambda _=False, k=key: self._set_coordination_guides(i, k)
+                        shape_name(key), lambda _=False, k=key: self._set_coordination_guides(i, k)
                     )
                 coordination.setEnabled(not coordination.isEmpty())
-                menu.addAction("连接片段…", lambda: self._fragment_dialog(anchor=i))
-                act_chi = menu.addAction("手性反转", lambda: self._start_atom_tool("chirality"))
+                menu.addAction(tr("连接片段…"), lambda: self._fragment_dialog(anchor=i))
+                act_chi = menu.addAction(tr("手性反转"), lambda: self._start_atom_tool("chirality"))
                 act_chi.setEnabled(len(self.struct.neighbors(i)) >= 3)
             else:
-                _caption(f"已选 {n} 个原子")
-                menu.addAction("批量更换元素…", lambda: self._element_dialog(indices=list(sel)))
+                _caption(tr("已选 {n} 个原子", n=n))
+                menu.addAction(tr("批量更换元素…"), lambda: self._element_dialog(indices=list(sel)))
 
             if n == 2:
-                menu.addAction("测量键长…", lambda: self._builder_measure("bond", force_open=True))
+                menu.addAction(tr("测量键长…"), lambda: self._builder_measure("bond", force_open=True))
                 bo_menu = menu.addMenu(tr("设置键级"))
                 cur_bo = self.struct.bond_order(sel[0], sel[1])
                 for bo_lbl, bo_val in (
@@ -3396,31 +3396,31 @@ class ViewerCanvas(
                     )
                 bo_menu.addSeparator()
                 bo_menu.addAction(tr("自定义键级…"), lambda a=sel[0], b=sel[1]: self._prompt_custom_bond_order(a, b))
-                act_db = menu.addAction("删除化学键", lambda: self._start_atom_tool("delete_bond"))
+                act_db = menu.addAction(tr("删除化学键"), lambda: self._start_atom_tool("delete_bond"))
                 act_db.setEnabled(float(cur_bo) > 0)
             elif n == 3:
-                menu.addAction("测量键角…", lambda: self._builder_measure("angle", force_open=True))
+                menu.addAction(tr("测量键角…"), lambda: self._builder_measure("angle", force_open=True))
             elif n == 4:
-                menu.addAction("测量二面角…", lambda: self._builder_measure("dihedral", force_open=True))
+                menu.addAction(tr("测量二面角…"), lambda: self._builder_measure("dihedral", force_open=True))
             if n >= 2:
-                menu.addAction("并环 / 合并", self._fuse_or_merge)
+                menu.addAction(tr("并环 / 合并"), self._fuse_or_merge)
                 el_cur = getattr(self, "_active_element", "C")
-                rn_cur = getattr(self, "_active_ring", tr("苯"))
+                rn_cur = active_fragment_name(self)
                 menu.addAction(tr("在选区中心放置 {el}", el=el_cur), self._place_element_at_selection_center)
                 menu.addAction(tr("在选区中心放置片段（{rn}）", rn=rn_cur), self._place_ring_at_selection_center)
 
             menu.addSeparator()
-            menu.addAction("复制\tCtrl+C", self._copy_selection)
+            menu.addAction(tr("复制\tCtrl+C"), self._copy_selection)
             if has_clip:
-                menu.addAction(f"粘贴（{clip.n_atoms} 个原子）\tCtrl+V", self._paste)
+                menu.addAction(tr("粘贴（{n} 个原子）\tCtrl+V", n=clip.n_atoms), self._paste)
             menu.addAction(
-                "删除\tDel",
-                lambda: self._mutate("删除原子", lambda: self._delete_selected()),
+                tr("删除\tDel"),
+                lambda: self._mutate(tr("删除原子"), lambda: self._delete_selected()),
             )
-            menu.addAction("删除分支", lambda: self._mutate("删除分支", lambda: self._delete_branch()))
-            h_sub = menu.addMenu("氢原子")
-            h_sub.addAction("为所选原子补氢", self._run_add_hydrogens)
-            act_rm_h = h_sub.addAction("删除所选氢或所选原子上的氢", self._remove_hydrogens)
+            menu.addAction(tr("删除分支"), lambda: self._mutate(tr("删除分支"), lambda: self._delete_branch()))
+            h_sub = menu.addMenu(tr("氢原子"))
+            h_sub.addAction(tr("为所选原子补氢"), self._run_add_hydrogens)
+            act_rm_h = h_sub.addAction(tr("删除所选氢或所选原子上的氢"), self._remove_hydrogens)
             act_rm_h.setEnabled(any(
                 self.struct.symbol(k) == "H"
                 or any(self.struct.symbol(nb) == "H" for nb in self.struct.neighbors(k))
@@ -3429,32 +3429,32 @@ class ViewerCanvas(
 
             menu.addSeparator()
             frozen_set = frozen_atom_indices(self.struct.atom_groups, self.struct.n_atoms)
-            grp_menu = menu.addMenu("冻结与原子群")
-            act_frz = grp_menu.addAction("冻结所选原子", self._freeze_selected)
+            grp_menu = menu.addMenu(tr("冻结与原子群"))
+            act_frz = grp_menu.addAction(tr("冻结所选原子"), self._freeze_selected)
             act_frz.setEnabled(any(idx not in frozen_set for idx in sel))
-            act_unfrz = grp_menu.addAction("解除冻结", self._unfreeze_selected)
+            act_unfrz = grp_menu.addAction(tr("解除冻结"), self._unfreeze_selected)
             act_unfrz.setEnabled(any(idx in frozen_set for idx in sel))
             grp_menu.addSeparator()
             existing_names = list(self.struct.atom_groups.keys())
             if existing_names:
-                join_sub = grp_menu.addMenu("加入已有原子群")
+                join_sub = grp_menu.addMenu(tr("加入已有原子群"))
                 for gname in existing_names:
                     join_sub.addAction(gname, lambda _=False, gn=gname: self._add_selected_to_group(gn))
-            grp_menu.addAction("新建原子群…", self._create_group_from_selected)
+            grp_menu.addAction(tr("新建原子群…"), self._create_group_from_selected)
             self._populate_select_submenu(menu)
-            menu.addAction("隐藏所选原子\tCtrl+H", self._hide_selected)
+            menu.addAction(tr("隐藏所选原子\tCtrl+H"), self._hide_selected)
             if self._hidden:
-                menu.addAction(f"显示全部原子（已隐藏 {len(self._hidden)}）\tCtrl+Shift+H", self._unhide_all)
+                menu.addAction(tr("显示全部原子（已隐藏 {n}）\tCtrl+Shift+H", n=len(self._hidden)), self._unhide_all)
 
             # 万向节激活时才出现与所选对象相关的对齐操作
             if self.gimbal_active():
                 gimbal_items = []
                 if n == 2 and self.struct.bond_order(sel[0], sel[1]) > 0:
-                    gimbal_items.append(("万向节对齐到所选化学键",
+                    gimbal_items.append((tr("万向节对齐到所选化学键"),
                                          lambda: self.align_gimbal_to_bond(sel[0], sel[1])))
                 if (getattr(self, "_gimbal_custom_pivot", None) is not None
                         or getattr(self, "_gimbal_custom_basis", None) is not None):
-                    gimbal_items.append(("重置万向节枢轴与坐标系", self.reset_gimbal_anchor))
+                    gimbal_items.append((tr("重置万向节枢轴与坐标系"), self.reset_gimbal_anchor))
                 if gimbal_items:
                     menu.addSeparator()
                     for text, cb in gimbal_items:
@@ -3473,23 +3473,23 @@ class ViewerCanvas(
                 menu.addAction(tr("粘贴化学结构（剪贴板）\tCtrl+V"), self._paste)
             elif has_clip:
                 menu.addAction(tr("粘贴（{n} 个原子）\tCtrl+V").format(n=clip.n_atoms), self._paste)
-            act_undo = menu.addAction("撤销\tCtrl+Z", self._undo)
+            act_undo = menu.addAction(tr("撤销\tCtrl+Z"), self._undo)
             act_undo.setEnabled(bool(self._history or self._live_snapshot is not None))
-            act_redo = menu.addAction("重做\tCtrl+Y", self._redo)
+            act_redo = menu.addAction(tr("重做\tCtrl+Y"), self._redo)
             act_redo.setEnabled(bool(self._future))
             if self.struct.n_atoms:
                 menu.addSeparator()
                 self._populate_select_submenu(menu)
             if self._hidden:
-                menu.addAction(f"显示全部原子（已隐藏 {len(self._hidden)}）\tCtrl+Shift+H", self._unhide_all)
+                menu.addAction(tr("显示全部原子（已隐藏 {n}）\tCtrl+Shift+H", n=len(self._hidden)), self._unhide_all)
             if getattr(self.struct, "open_valences", None):
                 menu.addAction(
-                    f"清除未连接空键（{len(self.struct.open_valences)}）",
-                    lambda: self._mutate("清除空键", lambda: self.struct.clear_open_valences()),
+                    tr("清除未连接空键（{n}）", n=len(self.struct.open_valences)),
+                    lambda: self._mutate(tr("清除空键"), lambda: self.struct.clear_open_valences()),
                 )
             menu.addSeparator()
             self._populate_label_submenu(menu)
-            menu.addAction("重置视角\tR", self._fit_camera)
+            menu.addAction(tr("重置视角") + "\tR", self._fit_camera)
             if self.appearance_requested is not None:
                 menu.addAction(tr("显示设置…"), self.appearance_requested)
             if getattr(self, "export_requested", None) is not None:
@@ -3525,7 +3525,7 @@ class ViewerCanvas(
         from vispy.scene.visuals import Text
         self._hide_empty_hint()
         self._empty_hint = Text(
-            "选择元素或环，再点击画布放置",
+            tr("选择元素或环，再点击画布放置"),
             face=self._cjk_font_face(),
             color=(0.25, 0.25, 0.30, 1.0), font_size=16,
             anchor_x="center", anchor_y="center")
@@ -3539,35 +3539,26 @@ class ViewerCanvas(
     # ── 状态 ──────────────────────────────────────────────────────────
     def _describe_selection(self):
         n = len(self._selected)
-        if n == 0:
-            self._status("未选中")
-        elif n == 1:
-            i = self._selected[0]
-            self._status(f"已选原子 {self.struct.symbol(i)}{i + 1}")
-        elif n == 2:
-            i, j = self._selected[0], self._selected[1]
-            d = self.struct.distance(i, j)
-            self._status(f"{self.struct.symbol(i)}{i + 1}–{self.struct.symbol(j)}{j + 1} 键长 {d:.4f} Å（Enter 测量）")
+        if not n:
+            self._status(tr("未选中"))
+            return
+        if n > 4:
+            self._status(tr("已选 {n} 个原子", n=n))
+            return
+        atoms = "–".join(f"{self.struct.symbol(i)}{i + 1}" for i in self._selected)
+        if n == 1:
+            self._status(tr("已选原子 {atom}", atom=atoms))
+            return
+        if n == 2:
+            msg = tr("{atoms} 键长 {d:.4f} Å", atoms=atoms, d=self.struct.distance(*self._selected))
         elif n == 3:
-            i, j, k = self._selected[:3]
-            a = self.struct.angle(i, j, k)
-            self._status(
-                f"∠{self.struct.symbol(i)}{i + 1}–{self.struct.symbol(j)}{j + 1}–{self.struct.symbol(k)}{k + 1}"
-                f" = {a:.2f}°（Enter 测量）"
-            )
-        elif n == 4:
-            i, j, k, l = self._selected[:4]
-            try:
-                dih = self.struct.dihedral(i, j, k, l)
-                self._status(
-                    f"二面角 {self.struct.symbol(i)}{i + 1}–{self.struct.symbol(j)}{j + 1}"
-                    f"–{self.struct.symbol(k)}{k + 1}–{self.struct.symbol(l)}{l + 1}"
-                    f" = {dih:.2f}°（Enter 测量）"
-                )
-            except ValueError:
-                self._status(f"已选 {n} 个原子（Enter 测量）")
+            msg = f"∠{atoms} = {self.struct.angle(*self._selected):.2f}°"
         else:
-            self._status(f"已选 {n} 个原子")
+            try:
+                msg = tr("二面角 {atoms} = {angle:.2f}°", atoms=atoms, angle=self.struct.dihedral(*self._selected))
+            except ValueError:
+                msg = tr("已选 {n} 个原子", n=n)
+        self._status(msg + tr("（Enter 测量）"))
 
     def _status(self, text: str) -> None:
         title = f"structure_editor — {text}"

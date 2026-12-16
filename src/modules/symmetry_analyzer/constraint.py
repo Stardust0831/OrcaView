@@ -34,13 +34,13 @@ def symmetry_elements_summary(pg: str) -> str:
     if not pg or pg in ("—", "…"):
         return ""
     if pg == "C1":
-        return "h = 1 · 无对称约束"
+        return tr("h = 1 · 无对称约束")
     if pg == "Ci":
         return "h = 2 · E, i"
     if pg == "Cs":
         return "h = 2 · E, σ"
     if pg == "Kh":
-        return "∞ · 球对称"
+        return tr("∞ · 球对称")
     if pg in ("C∞v", "Cinfv"):
         return "∞ · C∞, ∞σv"
     if pg in ("D∞h", "Dinfh"):

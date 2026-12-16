@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import settings, ui_tokens as T
-from core.i18n import tr
+from core.i18n import attach_retranslator, option_text, tr
 from core.tasks import run_in_background
 
 from . import runner
@@ -750,7 +750,8 @@ class JobRunnerWindow(
         self._log_appended_chars = 0
         self._footer_raw_text = tr("点击优化点锁定该步并同步 SCF · ←/→ 切步 · 滚轮缩放 · 双击复位")
 
-        self.setWindowTitle(tr("ORCA 作业监控") + " — " + (f"SSH · {remote.name}" if remote else p.name))
+        self._title_suffix = f"SSH · {remote.name}" if remote else p.name
+        self.setWindowTitle(tr("ORCA 作业监控") + " — " + self._title_suffix)
         self.resize(1060, 660)
         self.setMinimumSize(880, 570)
 
@@ -766,6 +767,26 @@ class JobRunnerWindow(
             self.start_orca()
         self._tick()
         self._timer.start()
+        attach_retranslator(self)
+
+    def on_language_changed(self):
+        if self._closed:
+            return
+        self.setWindowTitle(tr("ORCA 作业监控") + " — " + self._title_suffix)
+        self._sync_buttons()
+        if self.remote:
+            self._remote_message(option_text(self._file_status))
+            if getattr(self, "_queue_feed", None) and not self._remote_paused:
+                self._queue_changed()
+        snap = self._last_snap
+        if snap:
+            self._update_header_footer(snap, self._last_res, self._is_running())
+            self._update_resources(snap, self._last_res, update_memory=False, append=False)
+            if self._active_tab in ("opt", "irc", "scan", "neb", "freq", "tddft", "md"):
+                getattr(self, "_update_" + self._active_tab)(snap)
+            if self._active_tab == "scf" or snap.get("scf_blocks"):
+                self._update_scf(snap)
+            self._update_selected_footer(snap)
 
     # ------------------------------------------------------------ UI 装配
 
@@ -3201,7 +3222,7 @@ class JobRunnerWindow(
                 sub=res_sub,
             )
 
-    def _update_resources(self, snap: dict, res: dict, *, update_memory: bool = True) -> None:
+    def _update_resources(self, snap: dict, res: dict, *, update_memory: bool = True, append=True) -> None:
         t = time.monotonic() - self._t0
         meta = snap.get("job_meta") or {}
         h_cpu = res.get("host_cpu_pct") or 0.0
@@ -3214,10 +3235,11 @@ class JobRunnerWindow(
         disk_r_tot = float(res.get("orca_disk_read_total_mb") or 0.0)
         disk_w_tot = float(res.get("orca_disk_write_total_mb") or 0.0)
 
-        self._cpu_plot.append_point(t, h_cpu, o_cpu)
-        self._mem_plot.set_budget(meta.get("maxcore_mb"), meta.get("nprocs"))
-        self._mem_plot.append_point(t, h_ram, o_mb)
-        self._scr_plot.append_point(t, disk_r, disk_w, disk_r_tot, disk_w_tot)
+        if append:
+            self._cpu_plot.append_point(t, h_cpu, o_cpu)
+            self._mem_plot.set_budget(meta.get("maxcore_mb"), meta.get("nprocs"))
+            self._mem_plot.append_point(t, h_ram, o_mb)
+            self._scr_plot.append_point(t, disk_r, disk_w, disk_r_tot, disk_w_tot)
 
         self._card_cpu.set_readout(
             f"{h_cpu:.0f}%",

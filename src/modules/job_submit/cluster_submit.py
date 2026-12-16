@@ -12,7 +12,7 @@ from shiboken6 import isValid
 
 from core import textio, ui_tokens as T
 from core.cluster import Cluster, submit_input
-from core.i18n import tr
+from core.i18n import attach_retranslator, tr
 from core.orca_scheduler import find_orca_exe, resource_peaks
 from core.ssh_monitor import SSHError
 from core.tasks import run_in_background
@@ -306,6 +306,10 @@ class ClusterBatchPanel(TargetMixin, QWidget):
         layout.addWidget(self._build_ssh_batch(has_editor=False))
         self.target_note = self._ssh_batch_note
         self._target_changed()
+        attach_retranslator(self)
+
+    def on_language_changed(self):
+        self._target_available()
 
     def _target_changed(self):
         self._target_available()

@@ -14,7 +14,7 @@ from shiboken6 import isValid
 
 from core import ui_tokens as T
 from core.cluster_jobs import FAILURES, FINISHED, fetch_jobs, merge_jobs, queue_summary, status_text
-from core.i18n import tr
+from core.i18n import attach_retranslator, tr
 from core.ssh_monitor import SSHError, remote_path
 from core.tasks import run_in_background
 
@@ -165,6 +165,11 @@ class QueueView(QWidget):
         footer.addWidget(action)
         root.addLayout(footer)
         self.render()
+        attach_retranslator(self)
+
+    def on_language_changed(self):
+        self._rendered = None
+        self.render()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -281,3 +286,8 @@ class QueueDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(self.view, 1)
         layout.addWidget(self.switch_source, 0, Qt.AlignmentFlag.AlignRight)
+        attach_retranslator(self, static=False)
+
+    def on_language_changed(self):
+        self.setWindowTitle(tr("计算监控 · SSH 作业队列"))
+        self.switch_source.setText(tr("切换到本机或其他输出…"))

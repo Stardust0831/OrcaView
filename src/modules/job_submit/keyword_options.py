@@ -72,6 +72,7 @@ class KeywordOptionsMixin:
             title = {"EField": tr("电场 EField"), "QField": tr("四极场 QField"),
                      "SmearTemp": tr("电子展宽"), "StabilityAnalysis": tr("稳定性检查")}.get(key, key)
             button = QPushButton(title, page)
+            button.setProperty("literalText", title == key)
             button.setCheckable(True)
             button.setAutoDefault(False)
             button.setFixedHeight(28)

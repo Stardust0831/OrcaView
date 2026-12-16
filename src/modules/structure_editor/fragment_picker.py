@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QMimeData, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush, QColor, QDrag, QFont, QIcon, QPainter, QPen, QPixmap, QRadialGradient,
 )
@@ -26,7 +27,8 @@ from PySide6.QtWidgets import (
 from core import settings
 from core import ui_tokens as T
 from core.elements import lookup
-from core.i18n import tr
+from core.i18n import attach_retranslator, get_language, option_text, tr
+from .editor_labels import fragment_name
 from display.ui_kit import (
     GhostButton, IconButton, Popover, PrimaryButton, SecondaryButton, draw_line_icon, make_font,
 )
@@ -146,7 +148,8 @@ def site_caption(struct, site_json) -> str:
     if isinstance(site, RingSite):
         rings = fragment_attach.planar_rings(struct)
         n = len(rings[site.ring]) if site.ring < len(rings) else 0
-        return f"η{str(n).translate(str.maketrans('0123456789', '⁰¹²³⁴⁵⁶⁷⁸⁹'))} 环中心"
+        count = str(n).translate(str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹"))
+        return tr("η{n} 环中心", n=count)
     return f"{struct.symbol(site.atom)}{site.atom + 1}"
 
 
@@ -290,7 +293,7 @@ class FragmentSiteView(QWidget):
         if self._struct is None:
             if self.background:
                 p.setPen(QColor(T.TEXT_3))
-                p.drawText(rect, Qt.AlignmentFlag.AlignCenter, "选择片段以预览")
+                p.drawText(rect, Qt.AlignmentFlag.AlignCenter, tr("选择片段以预览"))
             p.end()
             return
         proj, scr, rpx = self._layout()
@@ -469,11 +472,11 @@ class FragmentSiteView(QWidget):
         if sym == "H":
             nbrs = st.neighbors(i)
             if len(nbrs) == 1:
-                return f"H{i + 1}：取代此氢，经 {st.symbol(nbrs[0])}{nbrs[0] + 1} 连接"
+                return tr("H{n}：取代此氢，经 {atom} 连接", n=i + 1, atom=f"{st.symbol(nbrs[0])}{nbrs[0] + 1}")
             return f"H{i + 1}"
         if not any(st.symbol(nb) == "H" for nb in st.neighbors(i)):
-            return f"{sym}{i + 1}：没有可取代的氢"
-        return f"{sym}{i + 1}：单击设为连接位点"
+            return tr("{atom}：没有可取代的氢", atom=f"{sym}{i + 1}")
+        return tr("{atom}：单击设为连接位点", atom=f"{sym}{i + 1}")
 
     def pick(self, hit) -> None:
         """hit 可为 ("atom", i) / ("ring", k) / 原子序号。"""
@@ -492,7 +495,7 @@ class FragmentSiteView(QWidget):
                 self.set_site([nbrs[0], i])
             return
         if not any(st.symbol(nb) == "H" for nb in st.neighbors(i)):
-            self.rejected.emit(f"{st.symbol(i)}{i + 1} 没有可取代的氢，不能作为连接位点。")
+            self.rejected.emit(tr("{atom} 没有可取代的氢，不能作为连接位点。", atom=f"{st.symbol(i)}{i + 1}"))
             return
         self.set_site([i, None])
 
@@ -868,7 +871,7 @@ class FragmentPickerPopover(Popover):
 
     selected = Signal(str, str, object)  # (名称, 模板引用：SMILES 或自定义片段键, 位点 JSON)
 
-    def __init__(self, parent: QWidget | None = None, *, initial_tab: int = 0, action_hint: str = "",
+    def __init__(self, parent: QWidget | None = None, *, initial_tab: int = 0, action_hint: str | Callable[[], str] = "",
                  selection_provider=None):
         super().__init__(parent)
         # 工具窗口：不因点击画布等外部操作自动关闭（便于导入文件、命名等对话框交互），Esc / ✕ / 放置后关闭
@@ -880,6 +883,8 @@ class FragmentPickerPopover(Popover):
         self._struct = None
         self._icons: dict[str, QIcon] = {}
         self._action_hint = action_hint
+        self.wheel_entry: str | None = None
+        self._wheel_filter: str | None = None
         self._committed = False
         self._drag_origin: QPoint | None = None
         self._cats = []
@@ -893,7 +898,7 @@ class FragmentPickerPopover(Popover):
         hdr = QHBoxLayout(self._header)
         hdr.setContentsMargins(0, 0, 0, 0)
         hdr.setSpacing(10)
-        title = QLabel("片段库", self._header)
+        title = QLabel(tr("片段库"), self._header)
         title.setFont(make_font(T.FONT_TITLE))
         title.setStyleSheet(f"color: {T.TEXT}; font-weight: 600; background: transparent;")
         hdr.addWidget(title)
@@ -901,7 +906,7 @@ class FragmentPickerPopover(Popover):
         self.search_edit = QLineEdit(self._header)
         self.search_edit.setObjectName("fragSearch")
         self.search_edit.setFixedHeight(30)
-        self.search_edit.setPlaceholderText("搜索名称、英文名或 SMILES")
+        self.search_edit.setPlaceholderText(tr("搜索名称、英文名或 SMILES"))
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.addAction(draw_line_icon("search", 14, T.TEXT_3), QLineEdit.ActionPosition.LeadingPosition)
         self.search_edit.setStyleSheet(
@@ -913,7 +918,7 @@ class FragmentPickerPopover(Popover):
         self.search_edit.returnPressed.connect(self._commit_current)
         hdr.addWidget(self.search_edit, 1)
         self.btn_import = QToolButton(self._header)
-        self.btn_import.setText("导入")
+        self.btn_import.setText(tr("导入"))
         self.btn_import.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         self.btn_import.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.btn_import.setFixedHeight(30)
@@ -925,15 +930,15 @@ class FragmentPickerPopover(Popover):
             "QToolButton::menu-indicator { image: none; width: 0; }"
         )
         imp = _new_light_menu(self.btn_import)
-        imp.addAction("从文件导入片段…", self.import_fragment_file)
-        self.act_from_selection = imp.addAction("将当前选区存为片段…", self.import_from_selection)
+        imp.addAction(tr("从文件导入片段…"), self.import_fragment_file)
+        self.act_from_selection = imp.addAction(tr("将当前选区存为片段…"), self.import_from_selection)
         imp.addSeparator()
-        imp.addAction("导入片段库文件…", self.import_library_file)
-        imp.addAction("导出全部自定义库…", lambda: self.export_library(None))
+        imp.addAction(tr("导入片段库文件…"), self.import_library_file)
+        imp.addAction(tr("导出全部自定义库…"), lambda: self.export_library(None))
         imp.aboutToShow.connect(self._refresh_import_menu)
         self.btn_import.setMenu(imp)
         hdr.addWidget(self.btn_import)
-        btn_close = IconButton(draw_line_icon("close", 15, T.TEXT_2), "关闭", self._header, size=28)
+        btn_close = IconButton(draw_line_icon("close", 15, T.TEXT_2), tr("关闭"), self._header, size=28)
         btn_close.clicked.connect(self.close)
         hdr.addWidget(btn_close)
         self._header.installEventFilter(self)
@@ -966,9 +971,9 @@ class FragmentPickerPopover(Popover):
         self.nav.orderChanged.connect(self._persist_nav_order)
         self.nav.itemChanged.connect(self._on_nav_item_renamed)
         nav_col.addWidget(self.nav, 1)
-        self.btn_new_lib = GhostButton("＋ 新建库", self)
+        self.btn_new_lib = GhostButton(tr("＋ 新建库"), self)
         self.btn_new_lib.setFixedHeight(28)
-        self.btn_new_lib.setToolTip("新建自定义片段库")
+        self.btn_new_lib.setToolTip(tr("新建自定义片段库"))
         self.btn_new_lib.clicked.connect(lambda: self.create_library(rename=True))
         nav_col.addWidget(self.btn_new_lib)
         nav_w = QWidget(self)
@@ -1044,7 +1049,7 @@ class FragmentPickerPopover(Popover):
         side.addWidget(self.site_view)
         site_row = QHBoxLayout()
         site_row.setSpacing(6)
-        cap = QLabel("连接位点", self)
+        cap = QLabel(tr("连接位点"), self)
         cap.setFont(make_font(T.FONT_CAPTION))
         cap.setStyleSheet(f"color: {T.TEXT_2}; background: transparent;")
         site_row.addWidget(cap)
@@ -1056,9 +1061,9 @@ class FragmentPickerPopover(Popover):
         )
         site_row.addWidget(self.site_lbl)
         site_row.addStretch(1)
-        self.btn_reset_site = GhostButton("恢复默认", self)
+        self.btn_reset_site = GhostButton(tr("恢复默认"), self)
         self.btn_reset_site.setFixedHeight(26)
-        self.btn_reset_site.setToolTip("恢复该片段的默认连接位点")
+        self.btn_reset_site.setToolTip(tr("恢复该片段的默认连接位点"))
         self.btn_reset_site.clicked.connect(self._reset_site)
         site_row.addWidget(self.btn_reset_site)
         side.addLayout(site_row)
@@ -1083,7 +1088,7 @@ class FragmentPickerPopover(Popover):
         self.btn_add_lib.clicked.connect(self._open_add_lib_menu)
         lib_row.addWidget(self.btn_add_lib, 1)
         side.addLayout(lib_row)
-        self.btn_place = PrimaryButton("放置", self)
+        self.btn_place = PrimaryButton(tr("放置"), self)
         self.btn_place.setFixedHeight(32)
         self.btn_place.clicked.connect(self._commit_current)
         side.addWidget(self.btn_place)
@@ -1099,6 +1104,48 @@ class FragmentPickerPopover(Popover):
 
         self._rebuild_nav()
         self._select_initial(initial_tab)
+        attach_retranslator(self)
+
+    def select_wheel_entry(self, key: str) -> None:
+        self.wheel_entry = key
+        entry = self.lib.entry(key)
+        if entry is not None:
+            self._wheel_filter = fragment_name(entry)
+            self.search_edit.setText(self._wheel_filter)
+            self._select_key(key)
+
+    @staticmethod
+    def _entry_tip(entry: LibraryEntry) -> str:
+        tip = f"{entry.name} · {entry.en}" if entry.en and get_language() == "zh_CN" else fragment_name(entry)
+        return tip + (tr("（自定义）") if entry.custom else "")
+
+    def on_language_changed(self):
+        for action in self.btn_import.menu().actions():
+            if not action.isSeparator():
+                action.setText(option_text(action.text()))
+        # Keep the current site (including the selected H) and any user search.
+        if (self._wheel_filter and not self.search_edit.isModified()
+                and self.search_edit.text() == self._wheel_filter):
+            entry = self.lib.entry(self.wheel_entry)
+            if entry is not None:
+                with QSignalBlocker(self.search_edit):
+                    self._wheel_filter = fragment_name(entry)
+                    self.search_edit.setText(self._wheel_filter)
+        for index, cat in enumerate(self._cats):
+            if cat.kind != "custom":
+                self.nav.item(index).setText(tr(cat.label))
+        for index in range(self.grid.count()):
+            item = self.grid.item(index)
+            entry = self.lib.entry(item.data(_ROLE_KEY))
+            if entry:
+                item.setText(fragment_name(entry))
+                item.setToolTip(self._entry_tip(entry))
+        if self._current:
+            self.name_lbl.setText(fragment_name(self._current))
+            self._refresh_site_label()
+            self._refresh_meta()
+            self._show_default_hint()
+        self.grid.viewport().update()
 
     # ── 尺寸 ───────────────────────────────────────────────────────────
     def _avail(self):
@@ -1131,13 +1178,17 @@ class FragmentPickerPopover(Popover):
         return super().eventFilter(obj, event)
 
     # ── 库列表 ─────────────────────────────────────────────────────────
+    def _category_name(self, key: str) -> str:
+        return next((c.label if c.kind == "custom" else tr(c.label)
+                     for c in self._cats if c.key == key), "")
+
     def _rebuild_nav(self, select_key: str | None = None) -> None:
         cur_key = select_key or self._current_cat_key()
         self.nav.blockSignals(True)
         self.nav.clear()
         self._cats = self.lib.categories()
         for cat in self._cats:
-            it = QListWidgetItem(cat.label)
+            it = QListWidgetItem(cat.label if cat.kind == "custom" else tr(cat.label))
             it.setData(_ROLE_KEY, cat.key)
             it.setData(_ROLE_COUNT, len(cat.entries))
             it.setData(_ROLE_KIND, cat.kind)
@@ -1193,10 +1244,10 @@ class FragmentPickerPopover(Popover):
     @staticmethod
     def _empty_text(cat) -> str:
         if cat is not None and cat.kind == "custom":
-            return "此库还没有片段。\n可将左侧任意库中的卡片拖到此库，或在卡片右键菜单中选择「加入库」。"
+            return tr("此库还没有片段。\n可将左侧任意库中的卡片拖到此库，或在卡片右键菜单中选择「加入库」。")
         if cat is not None and cat.kind == FAVORITES:
-            return "常用为空。\n在卡片右键菜单或预览区 ☆ 中加入常用。"
-        return "未找到匹配的片段"
+            return tr("常用为空。\n在卡片右键菜单或预览区 ☆ 中加入常用。")
+        return tr("未找到匹配的片段")
 
     def _persist_nav_order(self) -> None:
         keys = [str(self.nav.item(r).data(_ROLE_KEY)) for r in range(self.nav.count())]
@@ -1219,9 +1270,9 @@ class FragmentPickerPopover(Popover):
         names = {lbl for _k, lbl in self.lib.custom_libraries()}
         if not label:
             n = 1
-            while f"新建库 {n}" in names:
+            while tr("新建库 {n}", n=n) in names:
                 n += 1
-            label = f"新建库 {n}"
+            label = tr("新建库 {n}", n=n)
         key = self.lib.create_library(label)
         self.lib.save()
         self._rebuild_nav(select_key=key)
@@ -1234,30 +1285,30 @@ class FragmentPickerPopover(Popover):
         it = self.nav.itemAt(pos)
         if it is None:
             menu = _new_light_menu(self)
-            menu.addAction("新建库", lambda: self.create_library(rename=True))
+            menu.addAction(tr("新建库"), lambda: self.create_library(rename=True))
             menu.exec(self.nav.mapToGlobal(pos))
             return
         key, kind = str(it.data(_ROLE_KEY)), it.data(_ROLE_KIND)
         menu = _new_light_menu(self)
         if kind == "custom":
-            menu.addAction("重命名", lambda: self.nav.editItem(it))
-            menu.addAction("导出此库…", lambda: self.export_library(key))
+            menu.addAction(tr("重命名"), lambda: self.nav.editItem(it))
+            menu.addAction(tr("导出此库…"), lambda: self.export_library(key))
             menu.addSeparator()
-            menu.addAction("删除此库", lambda: self.delete_library(key))
+            menu.addAction(tr("删除此库"), lambda: self.delete_library(key))
         elif kind == FAVORITES:
-            menu.addAction("导出常用…", lambda: self.export_library(FAVORITES))
-            menu.addAction("恢复默认常用", self.reset_favorites)
+            menu.addAction(tr("导出常用…"), lambda: self.export_library(FAVORITES))
+            menu.addAction(tr("恢复默认常用"), self.reset_favorites)
         else:
-            act = menu.addAction("内置分类（可拖动调整顺序）")
+            act = menu.addAction(tr("内置分类（可拖动调整顺序）"))
             act.setEnabled(False)
         menu.addSeparator()
-        menu.addAction("新建库", lambda: self.create_library(rename=True))
+        menu.addAction(tr("新建库"), lambda: self.create_library(rename=True))
         menu.exec(self.nav.mapToGlobal(pos))
 
     def delete_library(self, key: str, *, confirm: bool = True) -> None:
         label = next((lbl for k, lbl in self.lib.custom_libraries() if k == key), "")
         if confirm and QMessageBox.question(
-            self, "删除库", f"删除自定义库「{label}」？\n库中引用的片段不会被删除。",
+            self, tr("删除库"), tr("删除自定义库「{label}」？\n库中引用的片段不会被删除。", label=label),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         ) != QMessageBox.StandardButton.Yes:
@@ -1272,22 +1323,21 @@ class FragmentPickerPopover(Popover):
         self._refresh_after_change()
 
     # ── 卡片 ───────────────────────────────────────────────────────────
-    def _fill_grid(self, entries: list[LibraryEntry], *, empty_text: str = "未找到匹配的片段") -> None:
+    def _fill_grid(self, entries: list[LibraryEntry], *, empty_text: str | None = None) -> None:
         keep = self._current.key if self._current is not None else None
         self.grid.blockSignals(True)
         self.grid.clear()
         target = None
         for entry in entries:
-            it = QListWidgetItem(self._icon_for(entry), entry.name)
+            it = QListWidgetItem(self._icon_for(entry), fragment_name(entry))
             it.setData(_ROLE_KEY, entry.key)
-            tip = f"{entry.name} · {entry.en}" if entry.en else entry.name
-            it.setToolTip(tip + ("（自定义）" if entry.custom else ""))
+            it.setToolTip(self._entry_tip(entry))
             self.grid.addItem(it)
             if entry.key == keep:
                 target = it
         self.grid.relayout(force=True)
         self.grid.blockSignals(False)
-        self.empty_lbl.setText(empty_text)
+        self.empty_lbl.setText(empty_text or tr("未找到匹配的片段"))
         self.empty_lbl.setVisible(self.grid.count() == 0)
         self.empty_lbl.setGeometry(16, 0, max(160, self.grid.width() - 32), 180)
         if self.grid.count():
@@ -1333,11 +1383,11 @@ class FragmentPickerPopover(Popover):
     def _add_to_category(self, cat_key: str, entry_key: str) -> None:
         if self.lib.add_to(cat_key, entry_key):
             self.lib.save()
-            label = next((c.label for c in self._cats if c.key == cat_key), "")
+            label = self._category_name(cat_key)
             self._refresh_after_change()
-            self._set_hint(f"已加入「{label}」。", T.SUCCESS)
+            self._set_hint(tr("已加入「{label}」。", label=label), T.SUCCESS)
         else:
-            self._set_hint("该片段已在此库中。", T.TEXT_3)
+            self._set_hint(tr("该片段已在此库中。"), T.TEXT_3)
 
     def _remove_from_current(self, entry_key: str) -> None:
         cat = self._current_cat()
@@ -1387,26 +1437,26 @@ class FragmentPickerPopover(Popover):
         if entry is None:
             return
         menu = _new_light_menu(self)
-        menu.addAction("放置", self._commit_current)
+        menu.addAction(tr("放置"), self._commit_current)
         menu.addSeparator()
         if self.lib.is_favorite(key):
-            menu.addAction("从常用移除", lambda: self._set_favorite(key, False))
+            menu.addAction(tr("从常用移除"), lambda: self._set_favorite(key, False))
         else:
-            menu.addAction("加入常用", lambda: self._set_favorite(key, True))
-        sub = menu.addMenu("加入库")
+            menu.addAction(tr("加入常用"), lambda: self._set_favorite(key, True))
+        sub = menu.addMenu(tr("加入库"))
         sub.setStyleSheet(_MENU_QSS)
         self._populate_add_library_menu(sub, key)
         cat = self._current_cat()
         if cat is not None and cat.kind == "custom" and not self.search_edit.text().strip():
-            menu.addAction(f"从「{cat.label}」移除", lambda: self._remove_from_current(key))
+            menu.addAction(tr("从「{label}」移除", label=cat.label if cat.kind == "custom" else tr(cat.label)), lambda: self._remove_from_current(key))
         if entry.custom:
             menu.addSeparator()
-            menu.addAction("重命名片段…", lambda: self.rename_custom(key))
-            menu.addAction("删除片段", lambda: self.delete_custom(key))
+            menu.addAction(tr("重命名片段…"), lambda: self.rename_custom(key))
+            menu.addAction(tr("删除片段"), lambda: self.delete_custom(key))
         menu.exec(self.grid.viewport().mapToGlobal(pos))
 
     def _new_library_with(self, entry_key: str) -> None:
-        label, ok = QInputDialog.getText(self, "新建库", "库名称：", text="")
+        label, ok = QInputDialog.getText(self, tr("新建库"), tr("库名称："), text="")
         if not ok:
             return
         lib_key = self.lib.create_library(label)
@@ -1434,7 +1484,7 @@ class FragmentPickerPopover(Popover):
         self.btn_fav.blockSignals(True)
         self.btn_fav.setChecked(fav)
         self.btn_fav.setText("★" if fav else "☆")
-        self.btn_fav.setToolTip("从常用移除" if fav else "加入常用")
+        self.btn_fav.setToolTip(tr("从常用移除") if fav else tr("加入常用"))
         self.btn_fav.setEnabled(has_cur)
         self.btn_fav.blockSignals(False)
         if hasattr(self, "btn_add_fav"):
@@ -1447,7 +1497,7 @@ class FragmentPickerPopover(Popover):
         entry = self.lib.entry(key)
         if entry is None:
             return
-        name, ok = QInputDialog.getText(self, "重命名片段", "片段名称：", text=entry.name)
+        name, ok = QInputDialog.getText(self, tr("重命名片段"), tr("片段名称："), text=entry.name)
         if ok and name.strip():
             self.lib.rename_custom(key, name)
             self.lib.save()
@@ -1461,7 +1511,7 @@ class FragmentPickerPopover(Popover):
         if entry is None:
             return
         if confirm and QMessageBox.question(
-            self, "删除片段", f"删除自定义片段「{entry.name}」？该操作会将其从所有库中移除。",
+            self, tr("删除片段"), tr("删除自定义片段「{name}」？该操作会将其从所有库中移除。", name=entry.name),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         ) != QMessageBox.StandardButton.Yes:
@@ -1499,18 +1549,18 @@ class FragmentPickerPopover(Popover):
         self._rebuild_nav(select_key=target)
         self._on_category_changed(self.nav.currentRow())
         self._select_key(key)
-        label = next((c.label for c in self._cats if c.key == target), "")
-        self._set_hint(f"已新建片段「{name}」并加入「{label}」。可在预览中单击原子设置连接位点。", T.SUCCESS)
+        label = self._category_name(target)
+        self._set_hint(tr("已创建 {name} 并加入 {label}。", name=name, label=label), T.SUCCESS)
         return key
 
     def import_fragment_file(self) -> None:
-        path, _sel = QFileDialog.getOpenFileName(self, "从文件导入片段", settings.get("last_dir", "") or "",
+        path, _sel = QFileDialog.getOpenFileName(self, tr("从文件导入片段"), settings.get("last_dir", "") or "",
                                                  fragment_library.FILE_FILTER)
         if not path:
             return
         from core.tasks import run_in_background
 
-        self._set_hint(f"正在读取 {Path(path).name} 并生成三维结构…", T.TEXT_2)
+        self._set_hint(tr("正在为 {name} 生成三维结构…", name=Path(path).name), T.TEXT_2)
         self.btn_import.setEnabled(False)
 
         def _done(struct, err):
@@ -1518,9 +1568,9 @@ class FragmentPickerPopover(Popover):
                 return
             self.btn_import.setEnabled(True)
             if err is not None or struct is None:
-                self._set_hint(f"导入失败：{err}", T.DANGER)
+                self._set_hint(tr("导入失败：{err}", err=err), T.DANGER)
                 return
-            name, ok = QInputDialog.getText(self, "导入片段", "片段名称：", text=Path(path).stem)
+            name, ok = QInputDialog.getText(self, tr("导入片段"), tr("片段名称："), text=Path(path).stem)
             if not ok:
                 self._show_default_hint()
                 return
@@ -1532,20 +1582,20 @@ class FragmentPickerPopover(Popover):
     def import_from_selection(self) -> None:
         sel = self._selection()
         if sel is None:
-            self._set_hint("请先在画布中选中要保存为片段的原子。", T.DANGER)
+            self._set_hint(tr("请先在画布中选中要保存为片段的原子。"), T.DANGER)
             return
         try:
             frag, site = fragment_library.structure_from_selection(*sel)
         except ValueError as exc:
             self._set_hint(str(exc), T.DANGER)
             return
-        name, ok = QInputDialog.getText(self, "存为片段", "片段名称：", text="我的片段")
+        name, ok = QInputDialog.getText(self, tr("存为片段"), tr("片段名称："), text=tr("我的片段"))
         if not ok:
             return
-        self.add_custom_fragment(name.strip() or "我的片段", frag, site, source="选区")
+        self.add_custom_fragment(name.strip() or tr("我的片段"), frag, site, source="选区")
 
     def import_library_file(self) -> None:
-        path, _sel = QFileDialog.getOpenFileName(self, "导入片段库", "", fragment_library.LIBRARY_FILTER)
+        path, _sel = QFileDialog.getOpenFileName(self, tr("导入片段库"), "", fragment_library.LIBRARY_FILTER)
         if not path:
             return
         try:
@@ -1555,21 +1605,21 @@ class FragmentPickerPopover(Popover):
             return
         self.lib.save()
         self._refresh_after_change()
-        self._set_hint(f"已导入 {n} 个片段条目。", T.SUCCESS)
+        self._set_hint(tr("已导入 {n} 个片段条目。", n=n), T.SUCCESS)
 
     def export_library(self, cat_key: str | None) -> None:
-        label = "常用" if cat_key == FAVORITES else next(
-            (lbl for k, lbl in self.lib.custom_libraries() if k == cat_key), "片段库")
-        path, _sel = QFileDialog.getSaveFileName(self, "导出片段库", f"{label}.ovfrag.json",
+        label = tr("常用") if cat_key == FAVORITES else next(
+            (lbl for k, lbl in self.lib.custom_libraries() if k == cat_key), tr("片段库"))
+        path, _sel = QFileDialog.getSaveFileName(self, tr("导出片段库"), f"{label}.ovfrag.json",
                                                  fragment_library.LIBRARY_FILTER)
         if not path:
             return
         try:
             self.lib.export_to(path, cat_key)
         except Exception as exc:  # noqa: BLE001
-            self._set_hint(f"导出失败：{exc}", T.DANGER)
+            self._set_hint(tr("导出失败：{exc}", exc=exc), T.DANGER)
             return
-        self._set_hint(f"已导出到 {Path(path).name}。", T.SUCCESS)
+        self._set_hint(tr("已导出到 {name}。", name=Path(path).name), T.SUCCESS)
 
     # ── 预览与位点 ─────────────────────────────────────────────────────
     def _on_card_changed(self, item, _prev, *, force: bool = False) -> None:
@@ -1581,7 +1631,7 @@ class FragmentPickerPopover(Popover):
         if not force and self._current is not None and entry.key == self._current.key and self._struct is not None:
             return
         self._current = entry
-        self.name_lbl.setText(entry.name)
+        self.name_lbl.setText(fragment_name(entry))
         self._sync_fav_button()
         try:
             struct = self.lib.structure(entry.key)
@@ -1589,7 +1639,7 @@ class FragmentPickerPopover(Popover):
             self._struct = None
             self.site_view.set_fragment(None, None)
             self.meta_lbl.setText(entry.en)
-            self._set_hint(f"无法生成三维模板：{exc}", T.DANGER)
+            self._set_hint(tr("无法生成三维模板：{exc}", exc=exc), T.DANGER)
             self.btn_place.setEnabled(False)
             return
         self.btn_place.setEnabled(True)
@@ -1606,7 +1656,9 @@ class FragmentPickerPopover(Popover):
             return
         ring = isinstance(fragment_attach.parse_site(self._struct, self.site_view.site()), RingSite)
         formula = attached_formula([a.symbol for a in self._struct.atoms], remove_h=not ring)
-        en = self._current.en or ("自定义片段" if self._current.custom else "")
+        en = self._current.en if get_language() == "zh_CN" else ""
+        if self._current.custom:
+            en = tr("自定义片段")
         self.meta_lbl.setText(f"{en} · {formula}" if en else formula)
 
     def _clear_preview(self) -> None:
@@ -1637,12 +1689,13 @@ class FragmentPickerPopover(Popover):
         self.hint_lbl.setText(text)
 
     def _show_default_hint(self) -> None:
-        base = "单击原子或氢更改连接位点；平面环可选 η 环中心配位；拖动旋转视图。"
-        self._set_hint(f"{self._action_hint}\n{base}" if self._action_hint else base, T.TEXT_3)
+        base = tr("单击原子或氢更改连接位点；平面环可选 η 环中心配位；拖动旋转视图。")
+        hint = self._action_hint() if callable(self._action_hint) else self._action_hint
+        self._set_hint(f"{hint}\n{base}" if hint else base, T.TEXT_3)
 
     def _on_site_changed(self, site) -> None:
         if (self._current is not None and self._struct is not None
-                and getattr(self, "wheel_entry", None) is None):
+                and self.wheel_entry is None):
             default = fragment_attach.site_to_json(fragment_attach.parse_site(self._struct, self._current.site))
             _remember_site(self._current.key, site, default)
         self._refresh_site_label()
@@ -1667,7 +1720,7 @@ class FragmentPickerPopover(Popover):
         if self._committed or self._current is None or self._struct is None or self.grid.currentItem() is None:
             return
         site = self.site_view.site()
-        if getattr(self, "wheel_entry", None) is not None:
+        if self.wheel_entry is not None:
             from .wheel_tools import site_options, verified_site
             fresh = FragmentLibrary()
             current = fresh.entry(self._current.key)
