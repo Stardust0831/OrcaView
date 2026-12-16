@@ -222,11 +222,15 @@ class ViewerCanvas(
         # 测量模式与自由放置模式（SolidWorks / ChemDraw / GaussView 双向交互）
         self._atom_tool = None
         self._place_mode = None          # None | 'element' | 'ring'
+        from core.elements import category
+        from display.editor_toolbar import preferences
+        from .element_bar import normalized_elements
         from .wheel_tools import DEFAULTS, element_default
-        self._active_element: str = "C"
-        self._active_fragment: str = element_default("C")
+        pinned = dict(normalized_elements(preferences()["quick_elements"]))
+        self._active_element = "C" if "C" in pinned else next(iter(pinned))
+        self._active_fragment = pinned[self._active_element] or element_default(self._active_element)
         self._active_ring_key = DEFAULTS["ring"][0]
-        self._placement_fill = "hydrogens"
+        self._placement_fill = "guides" if category(self._active_element) == "transition" else "hydrogens"
         self._active_ring: str = "苯"
         self._active_ring_smi: str = "c1ccccc1"
         self._active_ring_site = None  # 片段库选定的连接位点（模板原子序号, 指定氢或 None）

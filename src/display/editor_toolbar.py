@@ -18,7 +18,9 @@ LAYOUTS = ("classic", "double", "horizontal", "vertical")
 DEFAULT_LAYOUT = "horizontal"
 LAYOUT_KEY = "editor_toolbar"
 POSITIONS = "editor_toolbar_positions"
-CHOSEN = "editor_toolbar_chosen"
+# v1.0.8 also set editor_toolbar_chosen on automatic dismissal. Keep the
+# saved options, but require one explicit confirmation before skipping the picker.
+CHOSEN = "editor_toolbar_confirmed"
 
 
 def sides_for(layout):
@@ -162,14 +164,14 @@ class ToolbarOptions(QWidget):
         self.mode.setCurrentIndex(self.mode.findData(self.draft["mode"]))
         self._show_side()
         self._mode_changed()
-        self.dirty = False
+        self.dirty = self.style_selected = False
 
     def value(self):
         return deepcopy(self.draft)
 
     def _select(self, button):
         self.draft["layout"] = button.key
-        self.dirty = True
+        self.dirty = self.style_selected = True
         self._show_side()
 
     def _show_side(self):
@@ -186,6 +188,7 @@ class ToolbarOptions(QWidget):
 
     def _change_side(self, index):
         self.draft["sides"][self.draft["layout"]] = self.side.itemData(index)
+        self.style_selected = True
         self._home()
 
     def _home(self):
@@ -195,19 +198,19 @@ class ToolbarOptions(QWidget):
 
     def _mode_changed(self):
         self.draft["mode"] = self.mode.currentData()
-        self.dirty = True
+        self.dirty = self.style_selected = True
         self.hint.setText(tr("鼠标对准分子编辑工具，点击Tab或长按左键会发生一些有趣的事")
                           if self.mode.currentData() == "modern" else
                           tr("点击即可使用，双击或右键展开更多内容"))
 
     def commit_extras(self):
         result = {}
-        if self.dirty:
+        if self.style_selected:
             result[CHOSEN] = True
         if self.homes:
             result[POSITIONS] = {k: v for k, v in saved_positions().items() if k not in self.homes}
         self.homes.clear()
-        self.dirty = False
+        self.dirty = self.style_selected = False
         self._show_side()
         return result
 

@@ -400,6 +400,8 @@ class MainWindow(
         if not self._confirm_unsaved():
             event.ignore()
             return
+        if getattr(self, "_toolbar_chooser", None) is not None:
+            self._toolbar_chooser.reject()
         for doc in self._docs:
             if doc.get("_load_token"):
                 doc["_load_token"].cancel()
@@ -2541,7 +2543,6 @@ class MainWindow(
         vc.symmetry_geometry_changed = self._on_editor_symmetry_changed
         self._refresh_selection_tools()
         self._refresh_symmetry_status_bar()
-        vc.canvas.native.setFocus()
         if getattr(self, "_sidebar", None) is not None:
             self._sidebar.set_editor_expanded(True)
         palette = vc.builder_dock()
@@ -2552,6 +2553,8 @@ class MainWindow(
         )
         palette.elementsChanged.connect(self._sync_element_preferences)
         palette.show()
+        # Enter placement without simulating a click or updating recent elements.
+        vc._enter_place_mode("element")
         self._sync_rail_active()
         self._offer_editor_toolbar(vc)
 
@@ -2565,28 +2568,26 @@ class MainWindow(
     def _offer_editor_toolbar(self, vc):
         from display.editor_toolbar import CHOSEN, LAYOUT_KEY, ToolbarChooser
 
-        if settings.get(CHOSEN, False) or getattr(self, "_toolbar_chooser", None) is not None:
+        if settings.get(CHOSEN) is True or getattr(self, "_toolbar_chooser", None) is not None:
             return
-        dlg = self._toolbar_chooser = ToolbarChooser(vc.canvas.native)
+        dlg = self._toolbar_chooser = ToolbarChooser(self)
 
         def finish(result):
             self._toolbar_chooser = None
-            if result:
+            if result == QDialog.Accepted and self._editor_vc is vc:
                 options = dlg.options
                 settings.update({CHOSEN: True, LAYOUT_KEY: options.value(), **options.commit_extras()})
-                if self._editor_vc is vc:
-                    vc.builder_dock().configure()
+                vc.builder_dock().configure()
                 other = getattr(self, "_settings_dlg", None)
                 if other is not None and not other.toolbar_options.dirty:
                     other.toolbar_options.set_value(options.value())
                     other._applied[LAYOUT_KEY] = options.value()
-            else:
-                settings.set(CHOSEN, True)
             dlg.deleteLater()
 
         dlg.finished.connect(finish)
-        dlg.show()
+        dlg.open()
         dlg.raise_()
+        dlg.activateWindow()
 
     def _on_editor_atom_groups_changed(self, doc, groups):
         """编辑模式下原子群/冻结状态变更时实时回写 doc 真源，消除双副本割裂。"""

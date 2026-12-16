@@ -1579,6 +1579,7 @@ class SettingsDialog(QDialog):
         cur_tab = self._tab_keys[max(0, self.nav.currentRow())]
         scroll = [self.stack.widget(i).verticalScrollBar().value() for i in range(self.stack.count())]
         toolbar_dirty = self.toolbar_options.dirty
+        style_selected = self.toolbar_options.style_selected
         homes = set(self.toolbar_options.homes)
         snap = self._collect_payload(draft=True)
         loaded, dirty = self._loaded_preset, self._preset_dirty
@@ -1607,6 +1608,7 @@ class SettingsDialog(QDialog):
             self._render_update_result(self._last_update_result)
         self.toolbar_options.homes = homes
         self.toolbar_options.dirty = toolbar_dirty
+        self.toolbar_options.style_selected = style_selected
         self.toolbar_options._show_side()
         self.open_tab(cur_tab)
         for i, value in enumerate(scroll):

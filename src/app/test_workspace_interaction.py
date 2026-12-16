@@ -48,6 +48,83 @@ class WorkspaceInteractionTest(unittest.TestCase):
                 return
         self.fail(f"识别 {pg} 超时，显示 {panel.lbl_detected.text()} / {panel.lbl_status.text()}")
 
+    def test_blank_editor_retries_until_toolbar_is_confirmed(self):
+        from display.editor_toolbar import CHOSEN, LAYOUT_KEY
+
+        w = self.window
+        QTest.mouseClick(w.drop_area._btn_new, Qt.LeftButton)
+        QTest.qWait(100)
+        first = w._toolbar_chooser
+        self.assertIsNotNone(first)
+        self.assertIs(self.app.activeModalWidget(), first)
+        self.assertTrue(first.windowHandle().isExposed())
+        self.assertIs(first.parentWidget(), w)
+        first.options.cards["vertical"].click()
+        QTest.keyClick(first, Qt.Key_Escape)
+        self.assertFalse(settings.get(CHOSEN))
+        self.assertIsNone(settings.get(LAYOUT_KEY))
+        self.assertEqual(w._editor_vc.builder_dock().kind, "horizontal")
+        self.assertEqual(w._editor_vc.struct.n_atoms, 0)
+
+        w._new_document()
+        self.assertIs(self.app.activeModalWidget(), w._toolbar_chooser)
+        w._exit_edit_mode()
+        self.assertFalse(settings.get(CHOSEN))
+        w._enter_edit_mode()
+        chooser = w._toolbar_chooser
+        self.assertIsNotNone(chooser)
+        w._offer_editor_toolbar(w._editor_vc)
+        self.assertIs(w._toolbar_chooser, chooser)
+        chooser.confirm.click()
+        QTest.qWait(60)
+        self.assertTrue(settings.get(CHOSEN))
+        self.assertIsNone(w._toolbar_chooser)
+        vc = w._editor_vc
+        self.assertEqual((vc._place_mode, vc._active_element, vc._active_fragment, vc._placement_fill),
+                         ("element", "C", "tetrahedral", "hydrogens"))
+        bar = vc.builder_dock().parameters.quick
+        self.assertTrue(bar.isVisible())
+        self.assertTrue(bar.buttons[0].isChecked())
+        self.assertEqual([b.symbol for b in bar.buttons if b.isVisible()], ["C", "H", "O", "N", "S", "Cl"])
+        self.assertIsNone(bar.recent.symbol)
+        self.assertFalse(settings.get("editor_recent_items"))
+        self.assertEqual(vc.struct.n_atoms, 0)
+        self.assertFalse(vc._history)
+        w._new_document()
+        self.assertIsNone(w._toolbar_chooser)
+        self.assertEqual(w._editor_vc._place_mode, "element")
+
+    def test_upgrade_keeps_existing_options_but_requires_explicit_confirmation(self):
+        from display.editor_toolbar import CHOSEN, LAYOUT_KEY, POSITIONS
+
+        # v1.0.8 set the old flag even when the dialog was closed automatically.
+        saved = {"layout": "vertical", "mode": "normal", "sides": {"vertical": "right"},
+                 "quick_elements": [["N", None], ["C", "single_triple"]]}
+        settings.update({"editor_toolbar_chosen": True, LAYOUT_KEY: saved,
+                         POSITIONS: {"vertical": [12, 30]}})
+        w = self.window
+        w._new_document()
+        chooser = getattr(w, "_toolbar_chooser", None)
+        self.assertIsNotNone(chooser)
+        self.assertTrue(chooser.options.cards["vertical"].isChecked())
+        self.assertEqual(chooser.options.side.currentData(), "right")
+        self.assertEqual(chooser.options.mode.currentData(), "normal")
+        w._open_settings("general")
+        self.assertFalse(settings.get(CHOSEN))
+        w._settings_dlg._accept_changes()
+        QTest.qWait(50)
+        w._new_document()
+        self.assertIsNotNone(w._toolbar_chooser)
+        w._toolbar_chooser.confirm.click()
+        self.assertTrue(settings.get(CHOSEN))
+        self.assertEqual(settings.get(POSITIONS)["vertical"], [12, 30])
+        w._new_document()
+        self.assertIsNone(w._toolbar_chooser)
+        vc = w._editor_vc
+        self.assertEqual(vc.builder_dock().kind, "vertical")
+        self.assertEqual((vc._active_element, vc._active_fragment), ("C", "single_triple"))
+        self.assertTrue(vc.builder_dock().parameters.quick.buttons[1].isChecked())
+
     def test_editor_toolbar_first_use_live_settings_and_reentry(self):
         from display.editor_toolbar import CHOSEN, LAYOUT_KEY
 
@@ -67,7 +144,9 @@ class WorkspaceInteractionTest(unittest.TestCase):
         palette = editor.builder_dock()
         self.assertEqual((palette.kind, palette.side), ("horizontal", "bottom"))
         self.assertTrue(palette.wheel.installed)
-        editor._enter_place_mode("element")
+        self.assertEqual(editor._place_mode, "element")
+        self.assertTrue(palette.parameters.quick.isVisible())
+        self.assertFalse(editor._history)
         before = editor.struct.to_xyz()
         pos = palette.parameters.mapTo(editor.canvas.native, QPoint(3, 3))
         QTest.mouseClick(editor.canvas.native, Qt.LeftButton, pos=pos)
@@ -192,15 +271,25 @@ class WorkspaceInteractionTest(unittest.TestCase):
         self.assertEqual(before, vc.struct.to_xyz())
 
     def test_toolbar_preselected_in_settings_skips_first_use(self):
+        from display.editor_toolbar import CHOSEN
+
         w = self.window
         self.open_file("methane.xyz")
         w._open_settings("interaction")
         dlg = w._settings_dlg
+        dlg.toolbar_options.draft["quick_elements"] = [["O", "terminal_oxygen"], ["N", None]]
+        dlg.toolbar_options.dirty = True
+        dlg._apply_changes()
+        self.assertFalse(settings.get(CHOSEN))
         dlg.toolbar_options.cards["double"].click()
         dlg._accept_changes()
         w._sidebar._buttons["editor"].click()
         self.assertIsNone(getattr(w, "_toolbar_chooser", None))
-        self.assertEqual(w._editor_vc.builder_dock().kind, "double")
+        vc = w._editor_vc
+        self.assertEqual(vc.builder_dock().kind, "double")
+        self.assertEqual((vc._place_mode, vc._active_element, vc._active_fragment),
+                         ("element", "O", "terminal_oxygen"))
+        self.assertTrue(vc.builder_dock().parameters.quick.buttons[0].isChecked())
 
     def test_editor_overlay_and_projection_after_geometry_change(self):
         w = self.window
