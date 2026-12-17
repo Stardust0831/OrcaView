@@ -155,6 +155,8 @@ class SettingsDialog(QDialog):
         self._update_checking: bool = False
         self._update_downloading: bool = False
         self._update_cancel_event: threading.Event | None = None
+        self._preparing_update: threading.Event | None = None
+        self.finished.connect(self._cancel_update_work)
         self._update_signals = _UpdateSignals(self)
         self._update_signals.check_finished.connect(self._on_update_check_done)
         self._update_signals.check_failed.connect(self._on_update_check_failed)
@@ -939,18 +941,24 @@ class SettingsDialog(QDialog):
 
     def _sync_update_busy_state(self) -> None:
         busy_chk = bool(getattr(self, "_update_checking", False))
-        busy_dl = bool(getattr(self, "_update_downloading", False))
+        preparing = self._preparing_update is not None
+        busy_dl = self._update_downloading or preparing
         self.btn_check_updates.setEnabled(not busy_chk and not busy_dl)
         self.btn_check_updates.setText(tr("正在检查…") if busy_chk else tr("检查更新"))
         has_asset = self.combo_update_asset.count() > 0 and self.combo_update_asset.currentData() is not None
         self.combo_update_asset.setEnabled(not busy_dl)
         self.btn_download_update.setEnabled((not busy_chk) and (not busy_dl) and has_asset)
-        self.btn_download_update.setText(tr("正在下载…") if busy_dl else tr("一键下载并更新"))
+        if preparing:
+            self.prog_update.setRange(0, 0)
+            self.lbl_update_progress.setText(tr("正在解压并等待更新程序就绪…"))
+        self.btn_download_update.setText(tr("正在准备更新…") if preparing else
+                                         tr("正在下载…") if busy_dl else tr("一键下载并更新"))
+        self.btn_cancel_download.setText(tr("取消更新") if preparing else tr("取消下载"))
         self.btn_cancel_download.setVisible(busy_dl)
         self.update_progress_wrap.setVisible(busy_dl)
 
     def _on_check_updates_clicked(self) -> None:
-        if self._update_checking or self._update_downloading:
+        if self._update_checking or self._update_downloading or self._preparing_update is not None:
             return
         self._update_checking = True
         self.lbl_update_status.setStyleSheet(f"color: {T.TEXT_2};")
@@ -1025,7 +1033,7 @@ class SettingsDialog(QDialog):
         self._sync_update_busy_state()
 
     def _on_download_update_clicked(self) -> None:
-        if self._update_downloading or self._update_checking:
+        if self._update_downloading or self._update_checking or self._preparing_update is not None:
             return
         asset = self.combo_update_asset.currentData()
         if not isinstance(asset, updater.ReleaseAsset):
@@ -1053,10 +1061,15 @@ class SettingsDialog(QDialog):
 
         threading.Thread(target=_worker, daemon=True, name="ov-update-download").start()
 
-    def _on_cancel_download_clicked(self) -> None:
+    def _cancel_update_work(self) -> None:
+        if self._preparing_update is not None:
+            self._preparing_update.set()
         if self._update_cancel_event is not None:
             self._update_cancel_event.set()
-            self.lbl_update_progress.setText(tr("正在取消下载…"))
+
+    def _on_cancel_download_clicked(self) -> None:
+        self._cancel_update_work()
+        self.lbl_update_progress.setText(tr("已取消") if self._preparing_update else tr("正在取消下载…"))
 
     def _on_update_download_progress(self, downloaded: int, total: int) -> None:
         if total > 0:
@@ -1104,17 +1117,55 @@ class SettingsDialog(QDialog):
             self.lbl_update_status.setText(tr("更新包已保存至：{path}", path=file_path))
             return
 
-        host = self.parentWidget()
-        if host is not None:
-            if not host.close():
-                return
+        if p.suffix.lower() == ".zip":
+            self._prepare_portable_update(p)
         else:
-            self.accept()
+            self._close_and_update(p)
+
+    def _prepare_portable_update(self, path: Path) -> None:
+        cancelled = self._preparing_update = threading.Event()
+        self._sync_update_busy_state()
+
+        def ready(pending, error):
+            if not isValid(self) or cancelled.is_set():
+                if pending is not None:
+                    pending.cancel()
+                if isValid(self):
+                    self._preparing_update = None
+                    self._sync_update_busy_state()
+                    self.lbl_update_status.setText(tr("更新包已保存至：{path}", path=path))
+                return
+            self._preparing_update = None
+            self._sync_update_busy_state()
+            if error is not None:
+                self.lbl_update_status.setStyleSheet(f"color: {T.DANGER};")
+                self.lbl_update_status.setText(tr("无法启动更新：{err}", err=error))
+                QMessageBox.warning(self, tr("检查更新"), self.lbl_update_status.text())
+                return
+            self._close_and_update(path, pending)
+
+        run_in_background(updater.begin_portable_update, (path,), on_done=ready)
+
+    def _close_and_update(self, path: Path, pending=None) -> None:
+        host = self.parentWidget()
         try:
-            updater.launch_downloaded_update(p)
+            if host is not None:
+                if not host.close():  # e.g. the user cancelled the unsaved-work prompt
+                    self.lbl_update_status.setText(tr("更新包已保存至：{path}", path=path))
+                    return
+            else:
+                self.accept()
+            if pending is not None:
+                pending.apply()
+                pending = None
+            else:
+                updater.launch_downloaded_update(path)
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(None, tr("检查更新"), str(exc))
+            QMessageBox.warning(None, tr("检查更新"), tr("无法启动更新：{err}", err=exc))
             return
+        finally:
+            if pending is not None:
+                pending.cancel()
         app = QApplication.instance()
         if app is not None:
             app.quit()
@@ -1133,11 +1184,6 @@ class SettingsDialog(QDialog):
         except Exception:  # noqa: BLE001
             safe_url = updater.RELEASES_PAGE_URL
         QDesktopServices.openUrl(QUrl(safe_url))
-
-    def closeEvent(self, event) -> None:
-        if self._update_cancel_event is not None:
-            self._update_cancel_event.set()
-        super().closeEvent(event)
 
     # ------------------------------------------------------------ 公共方法与数据同步
 

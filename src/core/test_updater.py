@@ -218,6 +218,59 @@ class UpdaterTests(unittest.TestCase):
                     updater.download_asset(asset, dest, cancel_event=evt)
             self.assertFalse(list(dest.glob("*.part")))
 
+    @unittest.skipUnless(os.name == "nt", "Windows portable updater")
+    def test_hidden_updater_handshake_long_paths_and_cancel(self):
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, LOCALAPPDATA=td):
+            root = Path(td).resolve()
+            app = root / ("旧版 [test] O'Brien " + "x" * max(0, 107 - len(str(root))))
+            (app / "_internal").mkdir(parents=True)
+            (app / "ORCA-View.exe").write_bytes(b"original")
+            (app / "own.xyz").write_bytes(b"preserve")
+            # The former backup/staged/Copy-Item path was longer than MAX_PATH.
+            deep = "_internal/numpy-2.5.5.dist-info/licenses/numpy/_core/src/npysort/x86-simd-sort/LICENSE.md"
+            self.assertGreater(len(str(app / "_old_update_12345_portable_stage_12345678/staged" / deep)), 259)
+            archive = root / "portable.zip"
+            with zipfile.ZipFile(archive, "w") as z:
+                z.write(Path(os.environ["SystemRoot"]) / "System32/hostname.exe", "app/ORCA-View.exe")
+                z.writestr("app/" + deep, b"license")
+                z.writestr("app/_internal/VERSION", b"new")
+                z.writestr("app/own.xyz", b"ignore")
+
+            pending = updater.begin_portable_update(archive, app_dir=app)
+            self.assertIsNone(pending.process.poll())
+            self.assertEqual((app / "ORCA-View.exe").read_bytes(), b"original")
+            pending.cancel()
+            self.assertEqual(pending.process.wait(timeout=15), 0)
+            self.assertFalse(list(app.glob(".ov-*")))
+            self.assertEqual((app / "ORCA-View.exe").read_bytes(), b"original")
+
+            pending = updater.begin_portable_update(archive, app_dir=app, current_pid=99999999)
+            pending.apply()
+            self.assertEqual(pending.process.wait(timeout=15), 0, pending.log_path.read_bytes())
+            self.assertIn("Update complete.", pending.log_path.read_text(encoding="utf-8"))
+            self.assertEqual((app / deep).read_bytes(), b"license")
+            self.assertEqual((app / "_internal/VERSION").read_bytes(), b"new")
+            self.assertEqual((app / "own.xyz").read_bytes(), b"preserve")
+            self.assertFalse(list(app.glob(".ov-*")))
+
+    @unittest.skipUnless(os.name == "nt", "Windows portable updater")
+    def test_zero_exit_before_readiness_is_an_error(self):
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, LOCALAPPDATA=td):
+            root = Path(td).resolve()
+            archive = root / "portable.zip"
+            (root / "ORCA-View.exe").write_bytes(b"old")
+            archive.write_bytes(_make_zip_bytes({"ORCA-View.exe": b"new", "_internal/VERSION": b"new"}))
+            with patch("core.updater.subprocess.Popen") as launch:
+                launch.return_value.poll.return_value = 0
+                with self.assertRaises(updater.UpdateError) as failure:
+                    updater.begin_portable_update(archive, app_dir=root)
+            self.assertFalse(launch.call_args.kwargs["creationflags"] & subprocess.DETACHED_PROCESS)
+            log = next((root / "OrcaView/updates").glob("*.log"))
+            self.assertIn(log.name, str(failure.exception))
+            self.assertIn(b"Exit code: 0", log.read_bytes())
+            self.assertEqual((root / "ORCA-View.exe").read_bytes(), b"old")
+            self.assertFalse(list(root.glob(".ov-*")))
+
     @unittest.skipUnless(os.name == "nt", "PowerShell rollback")
     def test_partial_upgrade_restores_all_old_files(self):
         with tempfile.TemporaryDirectory() as td:
@@ -267,7 +320,8 @@ class UpdaterTests(unittest.TestCase):
             txt = script.read_text(encoding="utf-8-sig")
             self.assertIn("$targetPid = 999999", txt)
             self.assertIn("ORCA-View.exe", txt)
-            self.assertIn("_old_update_999999", txt)
+            self.assertNotIn("Copy-Item", txt)
+            self.assertTrue(next(app_dir.glob(".ov-*/new/ORCA-View.exe")).is_file())
 
             bad_zip = root / "evil.zip"
             bad_zip.write_bytes(_make_zip_bytes({"../escape.txt": b"boom"}))

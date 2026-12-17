@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -648,104 +649,185 @@ def prepare_portable_update_script(
     staging_dir: Path | str | None = None,
     script_path: Path | str | None = None,
 ) -> Path:
-    """解压便携更新包至暂存区，并生成退出主进程后原子替换与自动回滚的 PowerShell 脚本。"""
-    zp = Path(zip_path).resolve()
-    dest_dir = Path(app_dir).resolve()
-    base_updates = Path(staging_dir).resolve() if staging_dir is not None else default_updates_dir()
-    base_updates.mkdir(parents=True, exist_ok=True)
-    extract_dir = Path(tempfile.mkdtemp(prefix="portable_stage_", dir=base_updates))
-
-    _safe_extract_zip(zp, extract_dir)
-    src_root = _find_extracted_portable_root(extract_dir)
-
-    script_file = (
-        Path(script_path).resolve()
-        if script_path is not None
-        else (base_updates / f"apply_{extract_dir.name}.ps1")
-    )
-    script_file.parent.mkdir(parents=True, exist_ok=True)
-    backup_dir = dest_dir / f"_old_update_{int(current_pid)}_{extract_dir.name}"
-
-    body = "\r\n".join([
-        "$ErrorActionPreference = 'Stop'",
-        f"$targetPid = {int(current_pid)}",
-        f"$srcRoot = {_ps_single_quote(str(src_root))}",
-        f"$extractDir = {_ps_single_quote(str(extract_dir))}",
-        f"$appDir = {_ps_single_quote(str(dest_dir))}",
-        f"$backupDir = {_ps_single_quote(str(backup_dir))}",
-        "$deadline = (Get-Date).AddSeconds(30)",
-        "while ((Get-Date) -lt $deadline) {",
-        "    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }",
-        "    Start-Sleep -Milliseconds 250",
-        "}",
-        "if (Get-Process -Id $targetPid -ErrorAction SilentlyContinue) {",
-        "    throw 'Application is still running. Update cancelled.'",
-        "}",
-        f"$names = @('ORCA-View.exe', '_internal', 'LICENSE', 'THIRD_PARTY_NOTICES.md', {_ps_single_quote(_PORTABLE_README_NAME)})",
-        "$newDir = Join-Path $backupDir 'staged'",
-        "$moved = @()",
-        "$installed = @()",
-        "if (Test-Path -LiteralPath $backupDir) { throw 'Existing backup, update cancelled.' }",
-        "[IO.Directory]::CreateDirectory($newDir) | Out-Null",
-        "try {",
-        "    foreach ($n in $names) {",
-        "        $src = Join-Path $srcRoot $n",
-        "        if (Test-Path -LiteralPath $src) {",
-        "            Copy-Item -LiteralPath $src -Destination (Join-Path $newDir $n) -Recurse -Force",
-        "        }",
-        "    }",
-        "    if (-not (Test-Path -LiteralPath (Join-Path $newDir 'ORCA-View.exe') -PathType Leaf) -or",
-        "        -not (Test-Path -LiteralPath (Join-Path $newDir '_internal') -PathType Container)) {",
-        "        throw 'Portable update payload incomplete.'",
-        "    }",
-        "    foreach ($n in $names) {",
-        "        $next = Join-Path $newDir $n",
-        "        if (-not (Test-Path -LiteralPath $next)) { continue }",
-        "        $cur = Join-Path $appDir $n",
-        "        if (Test-Path -LiteralPath $cur) {",
-        "            Move-Item -LiteralPath $cur -Destination (Join-Path $backupDir $n)",
-        "            $moved += $n",
-        "        }",
-        "        Move-Item -LiteralPath $next -Destination $cur",
-        "        $installed += $n",
-        "    }",
-        "    Start-Process -FilePath (Join-Path $appDir 'ORCA-View.exe') -WorkingDirectory $appDir",
-        "} catch {",
-        "    $cause = $_",
-        "    $failed = @()",
-        "    foreach ($n in $names) {",
-        "        $cur = Join-Path $appDir $n",
-        "        try {",
-        "            if ($installed -contains $n) {",
-        "                Move-Item -LiteralPath $cur -Destination (Join-Path $newDir $n)",
-        "            }",
-        "            if ($moved -contains $n) {",
-        "                Move-Item -LiteralPath (Join-Path $backupDir $n) -Destination $cur",
-        "                if (-not (Test-Path -LiteralPath $cur)) { throw 'Restore failed.' }",
-        "            }",
-        "        } catch { $failed += $n }",
-        "    }",
-        "    if ($failed.Count) { throw \"Restore failed for $failed. Backup retained at $backupDir\" }",
-        "    throw $cause",
-        "}",
-        "Remove-Item -Recurse -Force -LiteralPath $backupDir -ErrorAction SilentlyContinue",
-        "Remove-Item -Recurse -Force -LiteralPath $extractDir -ErrorAction SilentlyContinue",
-        "",
-    ])
-    script_file.write_bytes(body.encode("utf-8-sig"))
-    return script_file
+    """生成可独立执行的便携版替换脚本，自动更新另需就绪确认。"""
+    script, _ = _stage_portable_update(zip_path, app_dir, current_pid, staging_dir, script_path)
+    return script
 
 
-def _dir_writable(target_dir: Path) -> bool:
-    if not target_dir.is_dir():
-        return False
-    probe = target_dir / f".ov_update_probe_{os.getpid()}.tmp"
+def _stage_portable_update(zip_path, app_dir, current_pid, staging_dir=None, script_path=None):
+    dest = Path(app_dir).resolve()
+    cache = Path(staging_dir).resolve() if staging_dir is not None else default_updates_dir()
+    cache.mkdir(parents=True, exist_ok=True)
+    # Windows PowerShell 5.1 cannot recursively copy a deeply nested package
+    # under the old long backup name. Prepare it on the target volume in Python
+    # so only top-level renames remain after the application exits.
     try:
-        probe.write_bytes(b"ok")
-        probe.unlink(missing_ok=True)
-        return True
-    except OSError:
-        return False
+        work = Path(tempfile.mkdtemp(prefix=".ov-", dir=dest))
+    except PermissionError as exc:
+        raise UpdateError(tr("当前目录不可写，请将便携包解压到可写目录：{path}", path=zip_path)) from exc
+    try:
+        with tempfile.TemporaryDirectory(prefix="ov-", dir=cache) as tmp:
+            _safe_extract_zip(Path(zip_path).resolve(), Path(tmp))
+            src = _find_extracted_portable_root(Path(tmp))
+            shutil.move(str(src), str(work / "new"))
+        script = (Path(script_path).resolve() if script_path is not None
+                  else cache / f"apply_{work.name[1:]}.ps1")
+        script.parent.mkdir(parents=True, exist_ok=True)
+        names = ("ORCA-View.exe", "_internal", "LICENSE", "THIRD_PARTY_NOTICES.md", _PORTABLE_README_NAME)
+        header = "\n".join([
+            "param([switch]$Handshake)",
+            "$ErrorActionPreference = 'Stop'",
+            f"$targetPid = {int(current_pid)}",
+            f"$appDir = {_ps_single_quote(str(dest))}",
+            f"$work = {_ps_single_quote(str(work))}",
+            f"$log = {_ps_single_quote(str(script.with_suffix('.log')))}",
+            f"$failure = {_ps_single_quote(tr('便携版更新失败。请查看日志：'))}",
+            "$names = @(" + ", ".join(map(_ps_single_quote, names)) + ")",
+        ])
+        body = header + _PORTABLE_SCRIPT
+        script.write_bytes(body.replace("\n", "\r\n").encode("utf-8-sig"))
+        return script, work
+    except Exception:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+
+
+_PORTABLE_SCRIPT = r"""
+$newDir = Join-Path $work 'new'
+$backupDir = Join-Path $work 'old'
+$moved = @()
+$installed = @()
+$approved = $false
+try {
+    if (-not (Test-Path -LiteralPath (Join-Path $newDir 'ORCA-View.exe') -PathType Leaf) -or
+        -not (Test-Path -LiteralPath (Join-Path $newDir '_internal') -PathType Container)) {
+        throw 'Portable update payload incomplete.'
+    }
+    [IO.Directory]::CreateDirectory($backupDir) | Out-Null
+    if ($Handshake) {
+        [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+        [Console]::WriteLine('READY')
+        [Console]::Out.Flush()
+        if ([Console]::ReadLine() -ne 'APPLY') {
+            Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+            exit 0
+        }
+        $approved = $true
+    }
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while (Get-Process -Id $targetPid -ErrorAction SilentlyContinue) {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'Application is still running. Update cancelled.' }
+        Start-Sleep -Milliseconds 150
+    }
+    foreach ($n in $names) {
+        $next = Join-Path $newDir $n
+        if (-not (Test-Path -LiteralPath $next)) { continue }
+        $cur = Join-Path $appDir $n
+        if (Test-Path -LiteralPath $cur) {
+            Move-Item -LiteralPath $cur -Destination (Join-Path $backupDir $n)
+            $moved += $n
+        }
+        Move-Item -LiteralPath $next -Destination $cur
+        $installed += $n
+    }
+    # Start-Process in Windows PowerShell expands brackets in the working directory.
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = [IO.Path]::Combine($appDir, 'ORCA-View.exe')
+    $start.WorkingDirectory = $appDir
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.EnvironmentVariables['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
+    $app = [Diagnostics.Process]::Start($start)
+    if ($app.WaitForExit(1000) -and $app.ExitCode -ne 0) {
+        throw "Application startup failed ($($app.ExitCode))."
+    }
+} catch {
+    $message = $_.Exception.Message
+    [Console]::Error.WriteLine($_.InvocationInfo.PositionMessage)
+    $failed = @()
+    foreach ($n in $names) {
+        $cur = Join-Path $appDir $n
+        try {
+            if ($installed -contains $n) {
+                Move-Item -LiteralPath $cur -Destination (Join-Path $newDir $n)
+            }
+            if ($moved -contains $n) {
+                Move-Item -LiteralPath (Join-Path $backupDir $n) -Destination $cur
+                if (-not (Test-Path -LiteralPath $cur)) { throw 'Restore failed.' }
+            }
+        } catch { $failed += $n }
+    }
+    if ($failed.Count) {
+        $message += " Restore failed for $failed. Backup retained at $backupDir"
+    } else {
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    [Console]::Error.WriteLine($message)
+    if ($approved) {
+        Add-Type -AssemblyName System.Windows.Forms
+        [System.Windows.Forms.MessageBox]::Show("$failure $log`n`n$message", 'OrcaView') | Out-Null
+    }
+    exit 1
+}
+Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+if ($Handshake) { [Console]::WriteLine('Update complete.') }
+"""
+
+
+@dataclass
+class PortableUpdate:
+    """Only an explicit APPLY can start replacement. Closing the pipe cancels it."""
+
+    process: subprocess.Popen
+    log_path: Path
+
+    def cancel(self):
+        self.process.stdin.close()
+
+    def apply(self):
+        try:
+            with self.process.stdin as pipe:
+                pipe.write(b"APPLY\n")
+        except OSError as exc:
+            raise UpdateError(tr("更新程序未就绪，请查看日志：{path}", path=self.log_path)) from exc
+
+
+def begin_portable_update(file_path, *, app_dir=None, current_pid=None) -> PortableUpdate:
+    """后台解压并等待脚本确认。主窗口仍可取消关闭。"""
+    dest = Path(app_dir).resolve() if app_dir is not None else Path(sys.executable).resolve().parent
+    script, work = _stage_portable_update(file_path, dest, os.getpid() if current_pid is None else current_pid)
+    log = script.with_suffix(".log")
+    # DETACHED_PROCESS can make Windows PowerShell silently exit with code 0
+    # before executing the script. Use a hidden console and validate readiness.
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    proc = None
+    try:
+        with log.open("wb") as output:
+            proc = subprocess.Popen(
+                [str(shell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                 "-WindowStyle", "Hidden", "-File", str(script), "-Handshake"],
+                cwd=str(script.parent), stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT,
+                creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
+                close_fds=True,
+            )
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and proc.poll() is None:
+            if log.read_bytes().splitlines()[:1] == [b"READY"]:
+                return PortableUpdate(proc, log)
+            time.sleep(.08)
+        with log.open("ab") as output:
+            output.write(f"\nUpdater did not signal readiness. Exit code: {proc.poll()}\n".encode())
+        raise UpdateError(tr("更新程序未就绪，请查看日志：{path}", path=log))
+    except Exception:
+        if proc is not None:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                proc.wait(timeout=5)
+        shutil.rmtree(work, ignore_errors=True)
+        raise
 
 
 def open_updates_folder(folder: Path | str) -> None:
@@ -778,7 +860,6 @@ def launch_downloaded_update(
     detached = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
         subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
     )
-    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
     if sys.platform == "win32" and low.endswith(".exe"):
         subprocess.Popen(
@@ -789,20 +870,9 @@ def launch_downloaded_update(
         )
         return "launched_installer"
 
-    if sys.platform == "win32" and low.endswith(".zip") and mode == "portable" and _dir_writable(target_dir):
-        script_path = prepare_portable_update_script(p, target_dir, current_pid=pid)
-        subprocess.Popen(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-ExecutionPolicy", "Bypass",
-                "-WindowStyle", "Hidden",
-                "-File", str(script_path),
-            ],
-            cwd=str(script_path.parent),
-            creationflags=detached | no_win,
-            close_fds=True,
-        )
+    if sys.platform == "win32" and low.endswith(".zip") and mode == "portable":
+        pending = begin_portable_update(p, app_dir=target_dir, current_pid=pid)
+        pending.apply()
         return "launched_portable_updater"
 
     open_updates_folder(p.parent)

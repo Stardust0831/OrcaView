@@ -272,6 +272,72 @@ class SettingsAndI18nTests(unittest.TestCase):
         self.assertEqual(dlg2.combo_orb_preset.currentData(), "semi_red_blue")
         self.assertTrue(dlg2.chk_update_prerelease.isChecked())
 
+    def test_portable_update_waits_for_ready_and_respects_close_veto(self):
+        from unittest.mock import Mock
+        from PySide6.QtWidgets import QMessageBox, QWidget
+        from core import updater
+
+        host = QWidget()
+        self.addCleanup(host.close)
+        dlg = SettingsDialog(host, initial_tab="update")
+        self.addCleanup(dlg.close)
+        path = Path(self._tmp.name) / "portable.zip"
+        path.touch()
+        self.enterContext(patch("display.settings_dialog.sys")).platform = "win32"
+        self.enterContext(patch.object(updater, "detect_install_mode", return_value="portable"))
+        self.enterContext(patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes))
+        warn = self.enterContext(patch.object(QMessageBox, "warning"))
+        worker = self.enterContext(patch("display.settings_dialog.run_in_background"))
+        close = self.enterContext(patch.object(host, "close", return_value=False))
+        qt = self.enterContext(patch("display.settings_dialog.QApplication"))
+
+        def start():
+            dlg._on_update_download_done(str(path))
+            self.assertFalse(dlg.btn_check_updates.isEnabled())
+            self.assertEqual(worker.call_args.args, (updater.begin_portable_update, (path,)))
+            return worker.call_args.kwargs["on_done"]
+
+        fail = start()
+        close.assert_not_called()
+        fail(None, updater.UpdateError("no READY"))
+        close.assert_not_called()
+        warn.assert_called_once()
+        self.assertIn("no READY", dlg.lbl_update_status.text())
+        self.assertTrue(dlg.btn_check_updates.isEnabled())
+
+        pending = Mock()
+        cancel = start()
+        dlg._on_cancel_download_clicked()
+        cancel(pending, None)
+        close.assert_not_called()
+        pending.cancel.assert_called_once()
+        pending.apply.assert_not_called()
+
+        pending = Mock()
+        start()(pending, None)
+        close.assert_called_once()
+        pending.cancel.assert_called_once()
+        pending.apply.assert_not_called()
+        qt.instance.return_value.quit.assert_not_called()
+
+        close.return_value = True
+        pending = Mock()
+        start()(pending, None)
+        pending.apply.assert_called_once()
+        pending.cancel.assert_not_called()
+        qt.instance.return_value.quit.assert_called_once()
+
+    def test_closing_settings_disarms_a_late_updater(self):
+        from unittest.mock import Mock
+        dlg = SettingsDialog(initial_tab="update")
+        with patch("display.settings_dialog.run_in_background") as worker:
+            dlg._prepare_portable_update(Path("portable.zip"))
+            dlg.reject()
+            pending = Mock()
+            worker.call_args.kwargs["on_done"](pending, None)
+            pending.cancel.assert_called_once()
+            pending.apply.assert_not_called()
+
     def test_update_tab_check_and_download_flow(self):
         from PySide6.QtWidgets import QMessageBox
         from core import updater
