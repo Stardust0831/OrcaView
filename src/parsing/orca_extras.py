@@ -28,7 +28,7 @@ def _f(s: str) -> float:
 
 def parse_hirshfeld(text: str) -> list[dict]:
     """解析 HIRSHFELD ANALYSIS 原子电荷与自旋。"""
-    i = text.find("HIRSHFELD ANALYSIS")
+    i = text.rfind("HIRSHFELD ANALYSIS")
     if i < 0:
         return []
     out: list[dict] = []
@@ -56,9 +56,9 @@ def parse_bond_orders_extra(text: str) -> dict[str, list[dict]]:
     res: dict[str, list[dict]] = {"loewdin": [], "wiberg": []}
 
     # Löwdin bond orders（格式类似 B( 0-O , 1-H ) : 0.92）
-    i = text.find("LOEWDIN BOND ORDERS")
+    i = text.rfind("LOEWDIN BOND ORDERS")
     if i < 0:
-        i = text.find("Loewdin bond orders")
+        i = text.rfind("Loewdin bond orders")
     if i >= 0:
         for line in text[i:i + 30_000].splitlines():
             for m in re.finditer(
@@ -71,7 +71,7 @@ def parse_bond_orders_extra(text: str) -> dict[str, list[dict]]:
                 })
 
     # Wiberg bond index matrix in the NAO basis（NBO 输出）
-    w = text.find("Wiberg bond index matrix in the NAO basis")
+    w = text.rfind("Wiberg bond index matrix in the NAO basis")
     if w >= 0:
         seg = text[w:w + 60_000]
         end = seg.find("Wiberg bond index, Totals by atom")
@@ -289,7 +289,7 @@ def parse_vcd(text: str) -> list[dict]:
 def parse_fluorescence(text: str) -> list[dict]:
     """解析 ORCA ESD 荧光发射谱（如存在光谱峰表或 0-0 跃迁摘要）。"""
     out: list[dict] = []
-    i = text.find("FLUORESCENCE SPECTRUM")
+    i = text.rfind("FLUORESCENCE SPECTRUM")
     if i < 0:
         i = text.find("ORCA EXCITED STATE DYNAMICS")
     if i < 0:
@@ -399,7 +399,7 @@ def parse_nmr_2d(text: str) -> list[dict]:
             return out
 
     # 2. 逐对详细块兜底
-    i = text.find("NMR SPIN-SPIN COUPLING CONSTANTS")
+    i = text.rfind("NMR SPIN-SPIN COUPLING CONSTANTS")
     if i < 0:
         return []
     seg = text[i:i + 80_000]

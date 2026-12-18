@@ -744,6 +744,17 @@ EN_MODULES: dict[str, str] = {
     "轴向": "Axial",
     "平伏向": "Equatorial",
     "编辑常用元素": "Edit element shortcuts",
+    "没有可操作的原子": "No atoms available",
+    "已取消万向节部件聚焦": "Transform handle deselected",
+    "已取消精确输入": "Numeric entry cancelled",
+    "请选择万向节作用原子": "Select atoms to transform",
+    "已选 {count} 个原子 · 拖动箭头平移，拖动圆弧旋转，双击输入数值":
+        "{count} atoms selected · Drag an arrow to move, an arc to rotate, or double-click to enter a value",
+    "选择其他元素": "Choose another element",
+    "快捷片段": "Fragment shortcuts",
+    "添加快捷片段": "Add a fragment shortcut",
+    "搜索片段名称或 SMILES": "Search by fragment name or SMILES",
+    "更多片段": "More fragments",
     "选择左侧位置，设置元素和构型。末尾带时钟图标的按钮显示最近用过的其他元素。":
         "Choose a slot on the left and set its element and geometry. The clock shows the last element used outside this list.",
     "添加": "Add",

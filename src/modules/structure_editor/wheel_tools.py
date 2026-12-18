@@ -15,8 +15,9 @@ from PySide6.QtWidgets import (
 from core import settings, ui_tokens as T
 from core.elements import ELEMENTS, category
 from core.i18n import attach_retranslator, tr
+from display.editor_toolbar import preferences
 from display.ui_kit import PrimaryButton, SecondaryButton, draw_line_icon
-from . import chemistry, fragment_attach as fa
+from . import chemistry, fragment_attach as fa, fragment_catalog
 from .fragment_library import FragmentLibrary
 from .editor_labels import element_name, fragment_name, shape_name
 from .icons import make_icon
@@ -328,8 +329,39 @@ class Choice:
     recent: int = 0
 
 
+def shortcut_fragments(symbol, lib, overrides=None):
+    """An empty override hides defaults. Keys retain the exact library entry."""
+    if overrides is None:
+        overrides = preferences()["quick_fragments"]
+    keys = overrides.get(symbol)
+    if not isinstance(keys, list):
+        keys = [e.key for e in fragment_catalog.ELEMENT_GROUPS.get(symbol, ())]
+    for key in dict.fromkeys(k for k in keys if isinstance(k, str)):
+        entry = lib.entry(key)
+        if entry is not None and (not entry.custom or usable_custom(entry, lib)):
+            yield entry
+
+
+def select_shortcut_fragment(vc, key, anchor):
+    lib = FragmentLibrary()
+    entry = lib.entry(key)
+    if entry is None or (entry.custom and not usable_custom(entry, lib)):
+        vc._status(tr("片段已不可用，请重新选择。"))
+        return
+    st = lib.structure(key)
+    site = site_default(entry, st, site_options(st))
+    if site is None:
+        vc._status(tr("连接位点已失效，请在片段库中重新选择。"))
+        return
+    commit(vc, "ring", key, site, anchor)
+
+
 def entry_icon(entry, lib):
+    from .fragment_icons import group_icon
     from .fragment_picker import library_icon
+    if not entry.custom and any(entry.key == e.key for group in fragment_catalog.ELEMENT_GROUPS.values()
+                                for e in group):
+        return group_icon(entry.en)
     return library_icon(entry, lib, QSize(68, 46))
 
 
@@ -390,7 +422,16 @@ def detail_choices(group, key, lib, preferred=None):
         opts = list(chemistry.element_fragments(key))
         if default not in opts:
             opts.append(default)
-        return default, [Choice(f, shape_name(f), fragment_icon(key, f)) for f in opts]
+        result = [Choice(f, shape_name(f), fragment_icon(key, f)) for f in opts]
+        extras = list(shortcut_fragments(key, lib))
+        # Keep the 25-degree sectors distinct. A long custom list opens the
+        # same scrollable picker as a double-click on the element shortcut.
+        count = max(0, 11 - len(result))
+        for entry in extras[:count]:
+            result.append(Choice(("fragment", entry.key), fragment_name(entry), entry_icon(entry, lib)))
+        if len(extras) > count:
+            result.append(Choice(("more", key), tr("更多片段"), draw_line_icon("more", 20)))
+        return default, result
     if group != "ring":
         return None, []
     entry = lib.entry(key)
@@ -434,7 +475,13 @@ def detail_choices(group, key, lib, preferred=None):
 
 def commit(vc, group, key, value, anchor):
     if group == "element":
-        choose_element(vc, key, value)
+        if isinstance(value, tuple) and value[0] == "fragment":
+            select_shortcut_fragment(vc, value[1], anchor)
+        elif isinstance(value, tuple) and value[0] == "more":
+            from .element_bar import open_shape_picker
+            open_shape_picker(vc, key, element_default(key), vc._preview_btn)
+        else:
+            choose_element(vc, key, value)
     elif group == "ring":
         from .fragment_picker import _remember_site, _push_recent
         lib = FragmentLibrary()

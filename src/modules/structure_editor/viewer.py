@@ -1973,9 +1973,12 @@ class ViewerCanvas(
         replaced_h = None
         if ov_idx is not None:
             anchor, direction, order = self.struct.bond_sites[ov_idx]
-            if order not in allowed:
-                raise ValueError(tr("该位点需要{order}，请选择相应的元素片段。", order=_chemistry().bond_order_name(order)))
-            site = allowed.index(order)
+            # A free bond indicates a direction and a preferred order, not a
+            # constraint. Keep compatible orders and use the new template otherwise.
+            if order in allowed:
+                site = allowed.index(order)
+            else:
+                order = allowed[0] if allowed[0] != 15 else 1
             direction = self.np.asarray(direction)
         elif anchor is not None:
             if self.struct.symbol(anchor) == "H" and sym != "H":
@@ -1990,8 +1993,8 @@ class ViewerCanvas(
             if direction is None:
                 direction = self._free_valence_direction(anchor)
 
-        if anchor is not None and self.struct.symbol(anchor) == "H" and order != 1:
-            raise ValueError(tr("氢原子仅支持单键。"))
+        if anchor is not None and (sym == "H" or self.struct.symbol(anchor) == "H"):
+            order = 1
         if anchor is not None:
             anchor_pos = self.np.asarray(self.struct.atoms[anchor].position)
             position = anchor_pos + direction * self._ideal_bond_len(self.struct.symbol(anchor), sym)
@@ -2110,17 +2113,27 @@ class ViewerCanvas(
 
         run_in_background(ring_library.get_structure, (smi,), on_done=done)
 
+    def _open_carbonyl_sites(self, frag):
+        """Expose the unused carbon bonds on the aligned C=O template."""
+        carbon = next(i for i, a in enumerate(frag.atoms) if a.symbol == "C")
+        center = self.np.asarray(frag.atoms[carbon].position)
+        caps = [h for h in frag.neighbors(carbon) if frag.symbol(h) == "H"]
+        for h in sorted(caps, reverse=True):
+            direction = self.np.asarray(frag.atoms[h].position) - center
+            frag.add_open_valences(carbon, [direction])
+            frag.remove_atom(h)
+
     def _apply_ring_placement(self, frag, name, world_pos, anchor_idx, ov_idx):
         """应用生成的片段，连接到锚点或放置于已选位置。"""
         if frag.n_atoms == 0:
             return
         was_empty = (self.struct.n_atoms == 0)
 
+        from .fragment_catalog import CARBONYL
+        carbonyl = getattr(self, "_active_ring_key", None) == CARBONYL.key
         if ov_idx is not None:
-            anchor_idx, guide, order = self.struct.bond_sites[ov_idx]
-            if order != 1:
-                self._status(tr("连接此片段需要单键位点。"))
-                return
+            # A library attachment replaces a cap with a single bond.
+            anchor_idx, guide, _ = self.struct.bond_sites[ov_idx]
         # 若点中已有原子：沿自由价方向接上环（若点中 H 且该 H 有重原子邻居，取代位点替换该 H；
         # 若为 η 环中心位点且点中非金属上的 H，则保留该 H 并沿键方向按 X–H···π 距离放置）
         if anchor_idx is not None and 0 <= anchor_idx < self.struct.n_atoms:
@@ -2173,6 +2186,8 @@ class ViewerCanvas(
                         existing_coords=existing, ignore_existing=ignore,
                     )
                     link = [frag_heavy]
+                    if carbonyl:
+                        self._open_carbonyl_sites(frag)
             except ValueError as exc:
                 self._status(tr("无法接入 {name}：{exc}", name=name, exc=exc))
                 return
@@ -2196,6 +2211,9 @@ class ViewerCanvas(
         if not self.np.all(self.np.isfinite(world_pos)):
             return
 
+        if carbonyl:
+            frag = frag.copy()
+            self._open_carbonyl_sites(frag)
         fc = self.np.array(frag.center(), dtype=self.np.float64)
         shift = world_pos - fc
 

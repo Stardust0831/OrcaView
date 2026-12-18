@@ -199,7 +199,7 @@ class WorkspaceInteractionTest(unittest.TestCase):
             dlg._apply_changes()
             QTest.qWait(60)
             self.assertEqual(i18n.get_language(), code)
-            self.assertIn(label, pal.parameters.pick.text())
+            self.assertIn(label, pal.parameters.pick.toolTip())
             self.assertIn(label, button.toolTip())
             self.assertIn("Click to place" if code == "en_US" else "单击放置", w.lbl_status.text())
             self.assertTrue(button.isChecked())

@@ -596,9 +596,12 @@ class SettingsDialog(QDialog):
     def _configure_toolbar_items(self, key, factory):
         if factory:
             options = self.toolbar_options
-            dlg = factory(options.value()[key], self)
+            extra = {"fragments": options.draft["quick_fragments"]} if key == "quick_elements" else {}
+            dlg = factory(options.value()[key], self, **extra)
             if dlg.exec():
                 options.draft[key] = dlg.value()
+                if key == "quick_elements":
+                    options.draft["quick_fragments"] = dlg.quick_fragments
                 options.dirty = True
             dlg.deleteLater()
 

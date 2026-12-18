@@ -117,6 +117,105 @@ class EditorToolbarTests(unittest.TestCase):
         self.assertEqual((self.vc._active_element, self.vc._active_fragment), ("O", "terminal_oxygen"))
         self.assertEqual(self.vc.struct.to_xyz(), before)
 
+    def test_unselected_element_double_click_and_group_cards(self):
+        from .fragment_catalog import ELEMENT_GROUPS
+        from PySide6.QtWidgets import QComboBox
+
+        self.vc._enter_place_mode("element")
+        params = self.pal.parameters
+        self.assertFalse(params.pick.text())
+        self.assertFalse(params.pick.icon().isNull())
+        self.assertFalse(params.findChildren(QComboBox))
+        for symbol, index in [("O", 2), ("N", 3)]:
+            self.assertNotEqual(self.vc._active_element, symbol)
+            b = params.quick.buttons[index]
+            QTest.mouseClick(b, Qt.LeftButton)
+            QTest.mouseClick(b, Qt.LeftButton)
+            self.app.processEvents()
+            pop = QApplication.activePopupWidget()
+            self.assertEqual([c.key for c in pop.fragments], [e.key for e in ELEMENT_GROUPS[symbol]])
+            self.assertTrue(all(not c.icon().isNull() and c.accessibleName() for c in pop.fragments))
+            with patch.object(self.vc, "_select_fragment_template") as select:
+                QTest.mouseClick(pop.fragments[-1], Qt.LeftButton)
+                self.assertEqual(select.call_count, 1)
+                self.assertEqual(select.call_args.args[1], ELEMENT_GROUPS[symbol][-1].smiles)
+            self.assertFalse(self.vc._history)
+
+    def test_custom_shortcut_keys_and_explicit_empty_lists(self):
+        from .fragment_catalog import ELEMENT_GROUPS
+        from .element_bar import _FragmentChooser
+
+        lib = FragmentLibrary()
+        custom = lib.add_custom("自定义乙基", _ethane(), [1, 6])
+        dlg = ElementPreferences(None)
+        self.addCleanup(dlg.close)
+        dlg.slots.setCurrentRow(3)
+        self.assertEqual(dlg.fragments.count(), 3)
+        dlg.frag_down.click()
+        self.assertEqual(dlg.quick_fragments["N"][0], ELEMENT_GROUPS["N"][1].key)
+        for _ in range(3):
+            dlg.frag_remove.click()
+        self.assertEqual(dlg.quick_fragments["N"], [])
+        chooser = _FragmentChooser(lib, [], dlg)
+        chooser.search.setText("自定义乙基")
+        chooser.accept()
+        self.assertEqual(chooser.key, custom)
+        dlg.slots.setCurrentRow(0)
+        def choose_custom(w):
+            w.search.setText("自定义乙基")
+            w.accept()
+            return w.result()
+
+        with patch.object(_FragmentChooser, "exec", choose_custom):
+            dlg.frag_add.click()
+        self.assertEqual(dlg.quick_fragments["C"], [custom])
+        self.assertFalse(settings.get(LAYOUT_KEY).get("quick_fragments"))
+        settings.set(LAYOUT_KEY, {"quick_fragments": dlg.quick_fragments})
+        _, items = tools.detail_choices("element", "C", lib)
+        self.assertEqual(items[-1].key, ("fragment", custom))
+        with patch.object(self.vc, "_select_fragment_template") as select:
+            tools.commit(self.vc, "element", "C", items[-1].key, None)
+            select.assert_called_once_with("自定义乙基", custom, None, [1, 6])
+        self.assertFalse(list(tools.shortcut_fragments("N", lib)))
+        self.assertEqual(len(list(tools.shortcut_fragments("O", lib))), 2)
+
+    def test_aromatic_guides_accept_elements_and_groups_with_undo(self):
+        from .fragment_catalog import ELEMENT_GROUPS
+
+        vc = self.vc
+        for symbol, template, order in (("C", "tetrahedral", 1), ("N", "aromatic_pair", 15),
+                                        ("O", "terminal_oxygen", 2), ("H", "terminal", 1)):
+            vc.struct = Structure([])
+            tools.choose_element(vc, "C", "single_aromatic")
+            vc._place_element_at()
+            before = vc.struct.copy()
+            self.assertEqual([s[2] for s in before.bond_sites], [15, 15])
+            tools.choose_element(vc, symbol, template)
+            self.assertEqual(vc._placement_target(None, None, 0)[-1], order)
+            vc._place_element_at(ov_idx=0)
+            self.assertEqual(vc.struct.bond_order(0, before.n_atoms), order)
+            self.assertEqual(vc.struct.bond_sites[0], before.bond_sites[1])
+            vc._undo()
+            self.assertEqual(vc.struct.bond_sites, before.bond_sites)
+            self.assertEqual(vc.struct.to_xyz(), before.to_xyz())
+        for sym, counts in [("O", [2, 4]), ("N", [3, 3, 2])]:
+            for entry, added in zip(ELEMENT_GROUPS[sym], counts):
+                before = vc.struct.copy()
+                tools.select_shortcut_fragment(vc, entry.key, None)
+                self.assertEqual(vc._place_mode, "ring")
+                vc._place_ring_at(ov_idx=0)
+                self.assertEqual(vc.struct.n_atoms, before.n_atoms + added, entry.key)
+                self.assertEqual(vc.struct.bond_order(0, before.n_atoms), 1)
+                if entry.en == "Carbonyl":
+                    self.assertEqual(vc.struct.bond_order(before.n_atoms, before.n_atoms + 1), 2)
+                    self.assertEqual(vc.struct.bond_sites[-1][0], before.n_atoms)
+                if entry.en == "Cyano":
+                    self.assertEqual(vc.struct.symbol(before.n_atoms), "C")
+                    self.assertEqual(vc.struct.bond_order(before.n_atoms, before.n_atoms + 1), 3)
+                vc._undo()
+                self.assertEqual(vc.struct.to_xyz(), before.to_xyz())
+                self.assertEqual(vc.struct.bond_sites, before.bond_sites)
+
     def test_only_confirmed_shapes_replace_letters_and_keep_their_ink(self):
         from .fragment_icons import element_ink, fragment_icon
 
@@ -170,7 +269,7 @@ class EditorToolbarTests(unittest.TestCase):
             i18n.set_language(language, persist=False)
             self.assertEqual((tools.recent_items("element"), self.vc.struct.to_xyz(), elements.value()), initial)
             self.assertEqual(fragment_name(custom), "我的片段")
-            self.assertIn(shape_name("pyramidal_n"), self.pal.parameters.pick.text())
+            self.assertIn(shape_name("pyramidal_n"), self.pal.parameters.pick.toolTip())
             self.assertEqual(elements.shape.currentText(), shape_name("pyramidal_n"))
             if language == "en_US":
                 self.assertEqual(prefs.slots[0].text(), "C")
@@ -185,7 +284,7 @@ class EditorToolbarTests(unittest.TestCase):
                 self.assertEqual(choices[0].title, "Pyramidal")
                 self.assertTrue(all("·" not in c.title for c in choices))
                 self.assertEqual(self.pal.parameters.quick.buttons[3].shape, "pyramidal_n")
-        self.assertIn("三角锥", self.pal.parameters.pick.text())
+        self.assertIn("三角锥", self.pal.parameters.pick.toolTip())
 
     def test_shortcuts_stay_put_when_first_click_changes_geometry_label(self):
         self.vc._enter_place_mode("element")

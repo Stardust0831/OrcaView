@@ -41,6 +41,7 @@ def preferences(raw=None):
                   for k in LAYOUTS},
         "favorites": deepcopy(favorites) if isinstance(favorites, dict) else {},
         "quick_elements": deepcopy(raw.get("quick_elements")) if isinstance(raw.get("quick_elements"), list) else [],
+        "quick_fragments": deepcopy(raw["quick_fragments"]) if isinstance(raw.get("quick_fragments"), dict) else {},
     }
 
 

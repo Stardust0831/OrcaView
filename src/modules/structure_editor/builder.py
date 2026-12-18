@@ -7,7 +7,7 @@ from functools import lru_cache
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QToolButton,
+    QAbstractButton, QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QToolButton,
     QPushButton, QWidget,
 )
 
@@ -296,14 +296,11 @@ class _Parameters(QFrame):
         row.setSpacing(5)
         self.grid.addWidget(self.controls, 0, 1)
         self._wrap = False
-        self.pick = QPushButton(self)
+        from .fragment_icons import periodic_table_icon
+        self.pick = IconButton(periodic_table_icon(), tr("选择其他元素"), self, size=34)
+        self.pick.setIconSize(QSize(25, 21))
         self.pick.clicked.connect(self._pick)
         row.addWidget(self.pick)
-        self.fill = QComboBox(self)
-        for key, label in (("hydrogens", tr("补氢")), ("guides", tr("空键")), ("bare", tr("留空"))):
-            self.fill.addItem(label, key)
-        self.fill.activated.connect(self._fill)
-        row.addWidget(self.fill)
         close = IconButton(draw_line_icon("close", 13), tr("退出放置"), self, size=22)
         close.clicked.connect(owner._cancel_place_mode)
         row.addWidget(close)
@@ -314,17 +311,15 @@ class _Parameters(QFrame):
         else:
             self.owner._builder_choose_element_and_place()
 
-    def _fill(self):
-        self.owner._placement_fill = self.fill.currentData()
-        self.owner._refresh_builder()
-
     def refresh(self, palette):
+        from .fragment_icons import periodic_table_icon
         vc = self.owner
         element = vc._place_mode == "element"
         if element:
-            label = f"{vc._active_element} · {shape_name(vc._active_fragment)}"
-            self.fill.setCurrentIndex(self.fill.findData(vc._placement_fill))
+            self.pick.setIcon(periodic_table_icon())
+            label = tr("选择其他元素") + "\n" + f"{vc._active_element} · {shape_name(vc._active_fragment)}"
         else:
+            self.pick.setIcon(vc._ring_btn.icon())
             label = active_fragment_name(vc) + vc._ring_site_caption()
         host_width = self.parentWidget().width()
         if palette.kind != "horizontal":
@@ -333,20 +328,8 @@ class _Parameters(QFrame):
         self.quick.setVisible(element)
         if element:
             self.quick.refresh(palette.config.get("quick_elements"), available)
-        self.fill.setVisible(element)
-        if element:
-            self.fill.setMinimumWidth(max(self.fill.fontMetrics().horizontalAdvance(self.fill.itemText(i))
-                                          for i in range(self.fill.count())) + 66)
         self.pick.setToolTip(label)
-        fm = self.pick.fontMetrics()
-        # A first click can change this label. Keep the shortcuts under the
-        # pointer until the second click, even when the next label is shorter.
-        limit = max(36, min(175, available - 165))
-        suffix = " ▾"
-        text = fm.elidedText(label, Qt.ElideRight, limit) + suffix
-        self.pick.setText(text)
-        width = limit + fm.horizontalAdvance(suffix) if element else fm.horizontalAdvance(text)
-        self.pick.setFixedWidth(width + 28)
+        self.pick.setAccessibleName(label)
         self.controls.layout().activate()
         wrap = element and self.quick.sizeHint().width() + self.controls.sizeHint().width() + 6 > available
         if wrap != self._wrap:
@@ -361,7 +344,7 @@ class BuilderPalette(QFrame):
     """One set of live buttons, rearranged without rebuilding the editor or its tools."""
     visibilityChanged = Signal(bool)
     moved = Signal()
-    elementsChanged = Signal(list)
+    elementsChanged = Signal(dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -431,12 +414,11 @@ class BuilderPalette(QFrame):
     def edit_elements(self):
         from .element_bar import ElementPreferences
 
-        dlg = ElementPreferences(self.config.get("quick_elements"), self)
+        dlg = ElementPreferences(self.config.get("quick_elements"), self, fragments=self.config["quick_fragments"])
         if dlg.exec():
-            config = preferences()
-            config["quick_elements"] = dlg.value()
-            settings.set(LAYOUT_KEY, config)
-            self.elementsChanged.emit(dlg.value())
+            changes = {"quick_elements": dlg.value(), "quick_fragments": dlg.quick_fragments}
+            settings.set(LAYOUT_KEY, {**preferences(), **changes})
+            self.elementsChanged.emit(changes)
             self.configure()
         dlg.deleteLater()
 

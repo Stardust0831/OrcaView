@@ -2562,8 +2562,8 @@ class MainWindow(
         # A modeless settings window must not undo a later inline customization.
         dlg = getattr(self, "_settings_dlg", None)
         if dlg is not None:
-            dlg.toolbar_options.draft["quick_elements"] = items
-            dlg._applied["editor_toolbar"]["quick_elements"] = items
+            dlg.toolbar_options.draft.update(items)
+            dlg._applied["editor_toolbar"].update(items)
 
     def _offer_editor_toolbar(self, vc):
         from display.editor_toolbar import CHOSEN, LAYOUT_KEY, ToolbarChooser

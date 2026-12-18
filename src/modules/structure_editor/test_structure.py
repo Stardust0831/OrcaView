@@ -365,10 +365,12 @@ class ToolFirstRegressionTests(unittest.TestCase):
         self.assertEqual([site[2] for site in editor.struct.bond_sites], [2])
         editor._add_hydrogens()
         self.assertEqual(editor.struct.n_atoms, 3)
+        original = editor.struct.copy()
         editor._active_element, editor._active_fragment = "H", "terminal"
         editor._place_element_at(ov_idx=0)
-        self.assertTrue(messages)
-        self.assertEqual(editor.struct.n_atoms, 3)
+        self.assertEqual(editor.struct.bond_order(0, 3), 1)
+        self.assertEqual(editor.struct.bond_sites, [])
+        editor.struct = original
         editor._active_element, editor._active_fragment = "O", "terminal_oxygen"
         editor._place_element_at(ov_idx=0)
         self.assertEqual(editor.struct.bond_order(0, 3), 2)

@@ -68,13 +68,14 @@ def parse_thermochemistry(text: str) -> list[dict]:
     return results
 
 
-def parse_thermochemistry_mmap(mm, encoding: str) -> list[dict]:
+def parse_thermochemistry_mmap(mm, encoding: str, start=0, stop=None) -> list[dict]:
+    stop = len(mm) if stop is None else stop
     marker = "THERMOCHEMISTRY".encode(encoding)
     results: list[dict] = []
-    offset = mm.find(marker)
+    offset = mm.find(marker, start, stop)
     while offset >= 0:
-        next_offset = mm.find(marker, offset + len(marker))
-        end = offset + (64_000 if encoding.startswith("utf-16") else 32_000)
+        next_offset = mm.find(marker, offset + len(marker), stop)
+        end = min(stop, offset + (64_000 if encoding.startswith("utf-16") else 32_000))
         if next_offset >= 0:
             end = min(end, next_offset)
         results.extend(parse_thermochemistry(mm[offset:end].decode(encoding, errors="replace")))

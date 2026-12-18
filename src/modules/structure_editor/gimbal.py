@@ -15,6 +15,7 @@ from time import monotonic
 
 import numpy as np
 
+from core.i18n import tr
 from .gimbal_math import (
     align_basis_to_bond,
     build_local_arc_points,
@@ -195,7 +196,7 @@ class GimbalMixin:
 
     def _activate_gimbal(self):
         if not self._gimbal_indices():
-            self._status("没有可操作的原子")
+            self._status(tr("没有可操作的原子"))
             return
         self._cancel_triad_popover()
         self._finish_gimbal_drag()
@@ -231,9 +232,7 @@ class GimbalMixin:
         self._update_gimbal()
         self._refresh_builder()
         count = len(self._gimbal_indices())
-        self._status(
-            f"三维万向节已激活（{count} 原子）：拖动平移/旋转，单击部件聚焦并用 ↑/↓、Alt+滚轮或直接键入数值微调，双击原位输入。"
-        )
+        self._status(tr("已选 {count} 个原子 · 拖动箭头平移，拖动圆弧旋转，双击输入数值", count=count))
 
     def _deactivate_gimbal(self, *, restore_mode=False):
         self._cancel_triad_popover()
@@ -640,7 +639,7 @@ class GimbalMixin:
         self._gimbal_proxy_mode = None
         if redraw and self.gimbal_active() and getattr(self, "_gimbal_geometry", None) is not None:
             self._draw_gimbal(self._gimbal_geometry[0])
-            self._status("已取消万向节部件聚焦")
+            self._status(tr("已取消万向节部件聚焦"))
         return True
 
     def _eval_local_rot_proxy(
@@ -1915,7 +1914,7 @@ class GimbalMixin:
                     self._gimbal_proxy_axis = None
                     self._gimbal_proxy_mode = None
                     toggled_off = True
-                    self._status("已取消万向节部件聚焦")
+                    self._status(tr("已取消万向节部件聚焦"))
                 else:
                     self._gimbal_selected_part = part_key
                     if kind != "rotate" or getattr(self, "_gimbal_proxy_axis", None) != axis:
@@ -2163,7 +2162,7 @@ class GimbalMixin:
                 self._gimbal_clear_preview(commit=False)
             if self.gimbal_active():
                 self._update_gimbal()
-            self._status("已取消精确输入")
+            self._status(tr("已取消精确输入"))
             _finish_popover_focus()
 
         pop.preview_changed.connect(_on_preview)
@@ -2186,7 +2185,7 @@ class GimbalMixin:
 
     def _gimbal_dialog(self):
         if not (self._gimbal_indices() if self.gimbal_active() else self._selected):
-            self._status("请选择万向节作用原子")
+            self._status(tr("请选择万向节作用原子"))
             return
         from .viewer import _qt
         QtW, _, _ = _qt()

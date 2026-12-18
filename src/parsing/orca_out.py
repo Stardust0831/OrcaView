@@ -203,7 +203,7 @@ def scan_point_frames(path: str | Path, energies: list[float]) -> list[dict]:
 
 
 def _nmr_from_text(text: str) -> list[dict]:
-    i = text.find("CHEMICAL SHIELDING SUMMARY")
+    i = text.rfind("CHEMICAL SHIELDING SUMMARY")
     if i >= 0:
         out: list[dict] = []
         for line in text[i:i + 8000].splitlines():
@@ -219,7 +219,7 @@ def _nmr_from_text(text: str) -> list[dict]:
         if out:
             return out
     # ORCA 3.x 兼容：CHEMICAL SHIFTS -> Nucleus 0C : ... Total s1 s2 s3 iso= val（无量纲 × 1e6 = ppm）
-    j = text.find("CHEMICAL SHIFTS")
+    j = text.rfind("CHEMICAL SHIFTS")
     if j < 0:
         return []
     out3: list[dict] = []
@@ -259,7 +259,7 @@ def _raman_from_text(text: str) -> list[dict]:
     if i < 0:
         return []
     out: list[dict] = []
-    end = min(len(text), i + 30_000)
+    end = len(text)
     for marker in ("The first frequency considered", "THERMOCHEMISTRY"):
         k = text.find(marker, i)
         if k != -1:
@@ -267,6 +267,8 @@ def _raman_from_text(text: str) -> list[dict]:
     for line in text[i:end].splitlines():
         m = re.match(r"^\s*(\d+):\s+([-+\d.]+)\s+([-+\d.]+)\s+([-+\d.]+)", line)
         if not m:
+            if out:
+                break
             continue
         try:
             out.append({"mode": int(m.group(1)),
@@ -466,67 +468,141 @@ def _ecd_from_text(text: str) -> list[dict]:
     return out
 
 
-def _frequencies_from_text(text: str) -> list[dict]:
-    ir_int: dict[int, float] = {}
-    ir_pos = text.find("IR SPECTRUM")
-    if ir_pos >= 0:
-        ir_end = min(len(text), ir_pos + 60_000)
-        for marker in ("The first frequency considered", "THERMOCHEMISTRY", "RAMAN SPECTRUM"):
-            k = text.find(marker, ir_pos)
-            if k != -1:
-                ir_end = min(ir_end, k)
-        for line in text[ir_pos:ir_end].splitlines():
-            m = re.match(r"^\s*(\d+):\s+([-+\d.]+)\s+([-+\d.]+)\s+([-+\d.]+)", line)
-            if m:
-                try:
-                    ir_int[int(m.group(1))] = float(m.group(4).replace("D", "E"))
-                except ValueError:
-                    pass
+_FREQ_ROW = re.compile(
+    r"^\s*(\d+)\s*:\s*([-+]?\d+(?:\.\d*)?(?:[EeDd][-+]?\d+)?)\s*cm(?:\*\*|\^)?-1\b"
+)
+_IR_ROW = re.compile(r"^\s*(\d+)\s*:\s*(.*)")
 
-    vf_pos = text.find("VIBRATIONAL FREQUENCIES")
-    if vf_pos >= 0:
-        vf_end = min(len(text), vf_pos + 60_000)
-        for marker in ("NORMAL MODES", "IR SPECTRUM"):
-            k = text.find(marker, vf_pos)
-            if k != -1:
-                vf_end = min(vf_end, k)
-        raw: list[tuple[int, float]] = []
-        for line in text[vf_pos:vf_end].splitlines():
-            m = re.match(r"^\s*(\d+):\s+([-+\d.]+)\s+cm\*\*-1", line)
-            if m:
-                try:
-                    raw.append((int(m.group(1)), float(m.group(2).replace("D", "E"))))
-                except ValueError:
-                    pass
-        if raw:
-            zeros = [idx for idx, f in raw if abs(f) < 1e-3]
-            out: list[dict] = []
-            for idx, freq in raw:
-                if abs(freq) < 1e-3:
-                    pos_in_z = zeros.index(idx)
-                    kind = "translation" if pos_in_z < 3 else "rotation"
-                else:
-                    kind = "vibration"
-                out.append({
-                    "mode": idx,
-                    "freq": freq,
-                    "intensity": ir_int.get(idx),
-                    "imaginary": freq < -1e-3,
-                    "kind": kind,
-                })
-            return out
 
-    # 兜底：仅有 IR SPECTRUM
-    out = []
-    if ir_pos >= 0:
-        for line in text[ir_pos:ir_pos + 60_000].splitlines():
-            m = re.match(r"^\s*(\d+):\s+([-+\d.]+)\s+([-+\d.]+)\s+([-+\d.]+)", line)
-            if m:
-                f = float(m.group(2).replace("D", "E"))
-                out.append({"mode": int(m.group(1)), "freq": f,
-                            "intensity": float(m.group(4).replace("D", "E")),
-                            "imaginary": f < -1e-3, "kind": "vibration"})
-    return out
+def _frequency_rows(block: str) -> list[tuple[int, float]]:
+    rows = []
+    for line in block.splitlines():
+        m = _FREQ_ROW.match(line)
+        if m:
+            rows.append((int(m[1]), float(m[2].upper().replace("D", "E"))))
+        elif rows and line.strip():
+            break
+    return rows
+
+
+def _ir_rows(block: str) -> dict[int, tuple[float, float]]:
+    rows = {}
+    column = 3
+    for line in block.splitlines():
+        header = line.lower().split()
+        if header and header[0] == "mode":
+            # ORCA 5/6: freq eps Int T**2. Older outputs may omit eps.
+            if "int" in header:
+                column = header.index("int")
+            elif "t**2" in header:
+                column = header.index("t**2")
+            continue
+        m = _IR_ROW.match(line)
+        if not m:
+            if rows:
+                break
+            continue
+        fields = m[2].upper().replace("D", "E").split()
+        try:
+            rows[int(m[1])] = (float(fields[0]), float(fields[column - 1]))
+        except (IndexError, ValueError):
+            continue
+    return rows
+
+
+def _vibration_result(source, n_atoms: int, encoding: str | None = None):
+    """Select one frequency report for both plain text and mapped ORCA output.
+
+    An optimization may recompute its Hessian several times. All mode numbers
+    restart in each report. Never fill a missing spectrum from an earlier one.
+    Offsets stay in source units so a mapped normal-mode matrix is decoded once.
+    """
+    width = char_width(encoding) if encoding else 1
+
+    def token(name):
+        return name.encode(encoding) if encoding else name
+
+    def read(a, b):
+        if a < 0:
+            return ""
+        part = source[a:b]
+        return part.decode(encoding, errors="replace") if encoding else part
+
+    def heading(name, start, stop):
+        needle = token(name)
+        pos = source.rfind(needle, start, stop)
+        while pos >= start:
+            # Skip quoted input, titles in diagnostics and longer section names.
+            prefix = read(max(start, pos - 96 * width), pos).rsplit("\n", 1)[-1]
+            suffix = read(pos + len(needle), min(stop, pos + 96 * width)).split("\n", 1)[0]
+            if not prefix.strip("\ufeff \t\r") and not suffix.strip():
+                break
+            pos = source.rfind(needle, start, pos)
+        return pos
+
+    stop = len(source)
+    start = heading("VIBRATIONAL FREQUENCIES", 0, stop)
+    rows = []
+    while start >= 0:
+        checkpoint()
+        rows = _frequency_rows(read(start, min(stop, start + width * max(60_000, n_atoms * 240))))
+        # A live output may end halfway through a zero-based 3N table.
+        short = rows and rows[0][0] == 0 and len(rows) < n_atoms * 3
+        if rows and (not short or any(source.find(token(m), start, stop) >= 0
+                                     for m in ("NORMAL MODES", "IR SPECTRUM", "THERMOCHEMISTRY"))):
+            break
+        previous = heading("VIBRATIONAL FREQUENCIES", 0, start)
+        if previous < 0:
+            break
+        start, stop = previous, start
+
+    if start < 0:
+        # An abbreviated report can consist solely of the last IR spectrum.
+        # Only use it as a boundary if a preceding IR report exists too.
+        ir_start = heading("IR SPECTRUM", 0, stop)
+        if ir_start > 0 and heading("IR SPECTRUM", 0, ir_start) >= 0:
+            start = ir_start
+    start = max(0, start)
+    if rows:
+        for marker in ("ORCA TERMINATED", "$$$$ JOB NUMBER"):
+            boundary = source.find(token(marker), start, stop)
+            if boundary >= 0:
+                stop = boundary
+
+    def section(name, limit, *ends):
+        pos = heading(name, start, stop)
+        if pos < 0:
+            return ""
+        end = min(stop, pos + width * limit)
+        for marker in ends:
+            p = source.find(token(marker), pos, end)
+            if p >= 0:
+                end = p
+        return read(pos, end)
+
+    ir = _ir_rows(section("IR SPECTRUM", max(80_000, n_atoms * 480),
+                          "RAMAN SPECTRUM", "THERMOCHEMISTRY", "VCD SPECTRUM"))
+    if not rows:
+        rows = [(mode, value[0]) for mode, value in ir.items()]
+    freqs = []
+    zeros = 0
+    for mode, freq in rows:
+        kind = "vibration"
+        if abs(freq) < 1e-3:
+            kind = "translation" if zeros < 3 else "rotation"
+            zeros += 1
+        freqs.append({"mode": mode, "freq": freq, "intensity": ir.get(mode, (None, None))[1],
+                      "imaginary": freq < -1e-3, "kind": kind})
+
+    normal = section("NORMAL MODES", 50_000_000, "IR SPECTRUM", "RAMAN SPECTRUM",
+                     "VCD SPECTRUM", "THERMOCHEMISTRY") if n_atoms else ""
+    vectors = _normal_modes_from_text(normal, n_atoms)
+    raman = _raman_from_text(section("RAMAN SPECTRUM", max(40_000, n_atoms * 240),
+                                    "VCD SPECTRUM", "THERMOCHEMISTRY"))
+    vcd = parse_vcd(section("VCD SPECTRUM CALCULATION", 40_000) or section("VCD SPECTRUM", 40_000))
+    thermo = (parse_thermochemistry_mmap(source, encoding, start, stop) if encoding
+              else parse_thermochemistry(source[start:stop]))
+    return freqs, _assemble_normal_modes(freqs, vectors, n_atoms), raman, vcd, thermo
 
 
 def _normal_modes_from_text(text: str, n_atoms: int) -> dict[int, list[list[float]]]:
@@ -540,6 +616,7 @@ def _normal_modes_from_text(text: str, n_atoms: int) -> dict[int, list[list[floa
         end = min(len(text), i + 50_000_000)
     n_dof = 3 * n_atoms
     cols_map: dict[int, list[float]] = {}
+    filled: dict[int, int] = {}
     cur_cols: list[int] = []
     for line in text[i:end].splitlines():
         parts = line.split()
@@ -548,7 +625,9 @@ def _normal_modes_from_text(text: str, n_atoms: int) -> dict[int, list[list[floa
         if all(p.isdigit() for p in parts):
             cur_cols = [int(p) for p in parts]
             for c in cur_cols:
-                cols_map.setdefault(c, [0.0] * n_dof)
+                if c < n_dof:
+                    cols_map.setdefault(c, [0.0] * n_dof)
+                    filled.setdefault(c, 0)
             continue
         if cur_cols and parts[0].isdigit() and len(parts) == len(cur_cols) + 1:
             row_idx = int(parts[0])
@@ -558,9 +637,13 @@ def _normal_modes_from_text(text: str, n_atoms: int) -> dict[int, list[list[floa
                 except ValueError:
                     continue
                 for c, v in zip(cur_cols, vals):
-                    cols_map[c][row_idx] = v
+                    if c in cols_map and filled[c] == row_idx:
+                        cols_map[c][row_idx] = v
+                        filled[c] += 1
     out: dict[int, list[list[float]]] = {}
     for mode_idx, vec in cols_map.items():
+        if filled[mode_idx] != n_dof:
+            continue
         out[mode_idx] = [[vec[3 * a], vec[3 * a + 1], vec[3 * a + 2]] for a in range(n_atoms)]
     return out
 
@@ -670,9 +753,9 @@ def _tensor_rows(text: str, marker_pos: int) -> list[list[float]] | None:
 
 
 def _polarizability_from_text(text: str) -> dict | None:
-    i = text.find("STATIC POLARIZABILITY TENSOR")
+    i = text.rfind("STATIC POLARIZABILITY TENSOR")
     if i < 0:
-        i = text.find("THE POLARIZABILITY TENSOR")
+        i = text.rfind("THE POLARIZABILITY TENSOR")
     if i < 0:
         return None
     j = text.find("The raw cartesian tensor", i)
@@ -689,7 +772,7 @@ def _polarizability_from_text(text: str) -> dict | None:
 
 
 def _magnetizability_from_text(text: str) -> dict | None:
-    i = text.find("MAGNETIZABILITY")
+    i = text.rfind("MAGNETIZABILITY")
     if i < 0:
         return None
     m = re.search(r"[Mm]agnetizability tensor", text[i:i + 2000])
@@ -706,7 +789,7 @@ def _magnetizability_from_text(text: str) -> dict | None:
 
 
 def _hfc_from_text(text: str) -> list[dict]:
-    i = text.find("ELECTRIC AND MAGNETIC HYPERFINE STRUCTURE")
+    i = text.rfind("ELECTRIC AND MAGNETIC HYPERFINE STRUCTURE")
     if i < 0:
         return []
     end = text.find("ORCA EULER ANGLE PROGRAM", i)
@@ -736,7 +819,7 @@ def _hfc_from_text(text: str) -> list[dict]:
 def _epr_from_text(text: str) -> dict | None:
     g_tensor = None
     g_iso = None
-    i = text.find("ELECTRONIC G-MATRIX")
+    i = text.rfind("ELECTRONIC G-MATRIX")
     if i >= 0:
         j = text.find("The g-matrix:", i)
         if j >= 0:
@@ -752,7 +835,7 @@ def _epr_from_text(text: str) -> dict | None:
 
 def _nbo_from_text(text: str) -> dict:
     out: dict = {"charges": [], "e2": []}
-    i = text.find("Summary of Natural Population Analysis")
+    i = text.rfind("Summary of Natural Population Analysis")
     if i >= 0:
         for line in text[i:i + 200_000].splitlines():
             m = re.match(r"^\s*([A-Za-z]{1,2})\s+(\d+)\s+([-+]?\d+\.\d+)", line)
@@ -762,7 +845,7 @@ def _nbo_from_text(text: str) -> dict:
                                        "charge": float(m.group(3).replace("D", "E"))})
             if line.strip().startswith("* Total *"):
                 break
-    j = text.find("SECOND ORDER PERTURBATION THEORY ANALYSIS OF FOCK MATRIX IN NBO BASIS")
+    j = text.rfind("SECOND ORDER PERTURBATION THEORY ANALYSIS OF FOCK MATRIX IN NBO BASIS")
     if j >= 0:
         seg_end = len(text)
         for marker in ("NATURAL BOND ORBITALS (Summary)", "Summary of Natural Bond"):
@@ -897,8 +980,7 @@ def _parse_text(text: str, encoding: str, path: Path,
         # NEB-TS 等无标准 CARTESIAN COORDINATES 块时优先取 SADDLE POINT，否则末帧
         saddle = [f for f in frames if f.get("label") == "SADDLE POINT"]
         atoms = (saddle[-1] if saddle else frames[-1])["atoms"]
-    freqs = _frequencies_from_text(text)
-    modes = _normal_modes_from_text(text, len(atoms))
+    freqs, modes, raman, vcd, thermo = _vibration_result(text, len(atoms))
     charges = _charges_from_text(text)
     nbo = _nbo_from_text(text)
     if nbo["charges"] and not charges.get("nbo"):
@@ -997,11 +1079,11 @@ def _parse_text(text: str, encoding: str, path: Path,
         "nmr": nmr,
         "nmr_2d": parse_nmr_2d(text),
         "frequencies": freqs,
-        "normal_modes": _assemble_normal_modes(freqs, modes, len(atoms)),
-        "raman": _raman_from_text(text),
+        "normal_modes": modes,
+        "raman": raman,
         "uvvis": uvvis,
         "ecd": _ecd_from_text(text),
-        "vcd": parse_vcd(text),
+        "vcd": vcd,
         "fluorescence": parse_fluorescence(text),
         "xas": xas,
         "xps": xps,
@@ -1015,7 +1097,7 @@ def _parse_text(text: str, encoding: str, path: Path,
         "polarizability": _polarizability_from_text(text),
         "magnetizability": _magnetizability_from_text(text),
         "epr": epr,
-        "thermochemistry": parse_thermochemistry(text),
+        "thermochemistry": thermo,
         "memory_mb": memory["memory_mb"],
         "memory_modules": memory["memory_modules"],
         "nprocs": res["nprocs"],
@@ -1124,23 +1206,7 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
         if hir != -1:
             charges["hirshfeld"] = parse_hirshfeld(mm[hir:hir + cw * max(40_000, chg_win)].decode(search_enc, errors="replace"))
 
-        freqs: list[dict] = []
-        vf = mm.rfind(eb("VIBRATIONAL FREQUENCIES"))
-        ir = mm.rfind(eb("IR SPECTRUM"))
-        starts = [x for x in (vf, ir) if x != -1]
-        if starts:
-            s0 = min(starts)
-            e0 = min(len(mm), max(vf, ir) + cw * max(80_000, n_at * 400))
-            freqs = _frequencies_from_text(mm[s0:e0].decode(search_enc, errors="replace"))
-
-        normal_modes = []
-        nm = mm.rfind(eb("NORMAL MODES"))
-        if nm != -1:
-            e0 = mm.find(eb("IR SPECTRUM"), nm)
-            if e0 == -1 or e0 > nm + 50_000_000:
-                e0 = min(len(mm), nm + W(50_000_000))
-            m_dict = _normal_modes_from_text(mm[nm:e0].decode(search_enc, errors="replace"), n_at)
-            normal_modes = _assemble_normal_modes(freqs, m_dict, n_at)
+        freqs, normal_modes, raman, vcd, thermo = _vibration_result(mm, n_at, search_enc)
 
         nmr = []
         p = mm.rfind(eb("CHEMICAL SHIELDING SUMMARY"))
@@ -1156,10 +1222,6 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
             p = mm.rfind(eb("NMR SPIN-SPIN COUPLING CONSTANTS"))
         if p != -1:
             nmr_2d = parse_nmr_2d(mm[p:p + W(80_000)].decode(search_enc, errors="replace"))
-        raman = []
-        p = mm.rfind(eb("RAMAN SPECTRUM"))
-        if p != -1:
-            raman = _raman_from_text(mm[p:p + W(40_000)].decode(search_enc, errors="replace"))
         uvvis = []
         p_abs = _rfind_plain_mm(mm, eb("ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS"), eb("CORRECTED"), search_enc)
         if p_abs != -1:
@@ -1170,10 +1232,6 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
         if cd != -1:
             s0 = p_abs if (p_abs != -1 and p_abs < cd and cd - p_abs < 500_000) else cd
             ecd = _ecd_from_text(mm[s0:min(len(mm), cd + W(120_000))].decode(search_enc, errors="replace"))
-        vcd = []
-        p = mm.rfind(eb("VCD SPECTRUM"))
-        if p != -1:
-            vcd = parse_vcd(mm[p:p + W(40_000)].decode(search_enc, errors="replace"))
         fluor = []
         p = mm.rfind(eb("FLUORESCENCE SPECTRUM"))
         if p != -1:
@@ -1278,7 +1336,6 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
         if progress:
             progress(80, "解析内存与热化学")
         memory = _memory_from_mmap(mm, search_enc)
-        thermo = parse_thermochemistry_mmap(mm, search_enc)
         # Merge the byte windows before decoding. A timing line must be counted
         # exactly once, including when the output is complete or the windows overlap.
         ranges = [(0, W(200_000)), (max(0, len(mm) - W(64_000)), len(mm))]

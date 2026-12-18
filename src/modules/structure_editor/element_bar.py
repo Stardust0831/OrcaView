@@ -3,11 +3,11 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QSize, Signal
+from PySide6.QtCore import QElapsedTimer, QPoint, QRectF, Qt, QSize, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QListWidget,
-    QListWidgetItem, QAbstractButton, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QListWidget,
+    QListWidgetItem, QAbstractButton, QFrame, QLineEdit, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from core import settings, ui_tokens as T
@@ -16,9 +16,11 @@ from core.i18n import attach_retranslator, tr
 from display.ui_kit import IconButton, Popover, PrimaryButton, SecondaryButton, draw_line_icon, make_font
 from .chemistry import ELEMENT_FRAGMENTS, default_fragment, element_fragments
 from .element_picker import FragmentCard
-from .editor_labels import element_name, shape_name
+from .editor_labels import element_name, fragment_name, shape_name
 from .fragment_icons import element_ink, fragment_icon
-from .wheel_tools import ELEMENT_MEMORY, choose_element, element_choices, element_default, recent_elements
+from .fragment_library import FragmentLibrary
+from .wheel_tools import (ELEMENT_MEMORY, choose_element, element_choices, element_default,
+                          entry_icon, recent_elements, select_shortcut_fragment, shortcut_fragments, usable_custom)
 
 
 MAX_ELEMENTS = 10
@@ -55,12 +57,88 @@ def shortcut_values(raw):
     return [(sym, key) for sym, key, _ in _shortcut_states(raw)]
 
 
+class _FragmentChooser(QDialog):
+    """Search all library keys. Adding a shortcut never places the fragment."""
+
+    def __init__(self, library, taken, parent):
+        super().__init__(parent)
+        self.setWindowTitle(tr("添加快捷片段"))
+        self.resize(430, 478)
+        box = QVBoxLayout(self)
+        self.search = QLineEdit(self)
+        self.search.setPlaceholderText(tr("搜索片段名称或 SMILES"))
+        self.list = QListWidget(self)
+        self.list.setIconSize(QSize(52, 33))
+        box.addWidget(self.search)
+        box.addWidget(self.list, 1)
+        self.entries = []
+        for entry in sorted(library.all_entries(), key=lambda e: not e.custom):
+            if entry.key in taken or (entry.custom and not usable_custom(entry, library)):
+                continue
+            title = fragment_name(entry)
+            hint = tr("自定义片段") if entry.custom else entry.smiles
+            item = QListWidgetItem(f"{title}    {hint}")
+            item.setData(Qt.UserRole, entry.key)
+            item.setToolTip(title)
+            self.list.addItem(item)
+            self.entries.append((entry, (entry.name + " " + entry.en + " " + entry.smiles).casefold()))
+        self.library = library
+        row = QHBoxLayout()
+        row.addStretch()
+        cancel = SecondaryButton(tr("取消"), self)
+        self.add = PrimaryButton(tr("添加"), self)
+        row.addWidget(cancel)
+        row.addWidget(self.add)
+        box.addLayout(row)
+        cancel.clicked.connect(self.reject)
+        self.add.clicked.connect(self.accept)
+        self.list.itemDoubleClicked.connect(lambda _: self.accept())
+        self.search.returnPressed.connect(self.accept)
+        self.search.textChanged.connect(self._filter)
+        self.list.verticalScrollBar().valueChanged.connect(self._icons)
+        self._filter("")
+        self.search.setFocus()
+
+    def _filter(self, text):
+        first = -1
+        query = text.strip().casefold()
+        for i, (_, searchable) in enumerate(self.entries):
+            hidden = query not in searchable
+            self.list.item(i).setHidden(hidden)
+            if not hidden and first < 0:
+                first = i
+        self.list.setCurrentRow(first)
+        self.add.setEnabled(first >= 0)
+        self._icons()
+
+    def _icons(self, *_):
+        # Avoid generating expensive 3D previews for every library on open.
+        start = max(0, self.list.indexAt(QPoint(2, 2)).row())
+        visible = 0
+        for i in range(start, len(self.entries)):
+            item = self.list.item(i)
+            if item.isHidden():
+                continue
+            if item.icon().isNull():
+                item.setIcon(entry_icon(self.entries[i][0], self.library))
+            visible += 1
+            if visible >= 20:
+                break
+
+    def accept(self):
+        if self.list.currentItem() is not None and not self.list.currentItem().isHidden():
+            self.key = self.list.currentItem().data(Qt.UserRole)
+            super().accept()
+
+
 class ElementPreferences(QDialog):
     """Edit a local draft. A null shape follows the last confirmed configuration."""
-    def __init__(self, raw, parent=None):
+    def __init__(self, raw, parent=None, *, fragments=None):
         super().__init__(parent)
         self.setWindowTitle(tr("编辑常用元素"))
-        self.resize(646, 416)
+        self.resize(680, 558)
+        self.library = FragmentLibrary()
+        self.quick_fragments = deepcopy(fragments) if isinstance(fragments, dict) else {}
         self.items = normalized_elements(raw)
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 16, 18, 16)
@@ -89,6 +167,7 @@ class ElementPreferences(QDialog):
             form.addWidget(box)
         self.preview = QLabel(self)
         self.preview.setAlignment(Qt.AlignCenter)
+        self.preview.setMinimumHeight(67)
         form.addWidget(self.preview, 1)
         row = QHBoxLayout()
         self.add = SecondaryButton(tr("添加"), self)
@@ -98,6 +177,23 @@ class ElementPreferences(QDialog):
         for btn in (self.add, self.remove, self.up, self.down):
             row.addWidget(btn)
         form.addLayout(row)
+        title = QHBoxLayout()
+        title.addWidget(QLabel(tr("快捷片段"), self))
+        title.addStretch()
+        for key, icon, tip, action in (
+            ("add", "plus", tr("添加快捷片段"), "add"), ("remove", "close", tr("移除"), "remove"),
+            ("up", "chevron_up", tr("上移"), -1), ("down", "chevron_down", tr("下移"), 1),
+        ):
+            button = IconButton(draw_line_icon(icon, 15), tip, self, size=28)
+            button.clicked.connect(lambda checked=False, op=action: self._edit_fragments(op))
+            setattr(self, "frag_" + key, button)
+            title.addWidget(button)
+        form.addLayout(title)
+        self.fragments = QListWidget(self)
+        self.fragments.setIconSize(QSize(46, 29))
+        self.fragments.setMinimumHeight(112)
+        self.fragments.currentRowChanged.connect(self._fragment_buttons)
+        form.addWidget(self.fragments, 2)
         body.addLayout(form, 6)
         root.addLayout(body, 1)
         bar = QHBoxLayout()
@@ -163,6 +259,51 @@ class ElementPreferences(QDialog):
         self.remove.setEnabled(len(self.items) > 1)
         self.up.setEnabled(index > 0)
         self.down.setEnabled(index + 1 < len(self.items))
+        self._load_fragments(sym)
+
+    def _fragment_keys(self):
+        return [self.fragments.item(i).data(Qt.UserRole) for i in range(self.fragments.count())]
+
+    def _load_fragments(self, symbol):
+        self.fragments.clear()
+        for entry in shortcut_fragments(symbol, self.library, self.quick_fragments):
+            item = QListWidgetItem(entry_icon(entry, self.library), fragment_name(entry))
+            item.setData(Qt.UserRole, entry.key)
+            self.fragments.addItem(item)
+        self.fragments.setCurrentRow(0)
+        self._fragment_buttons()
+
+    def _fragment_buttons(self, *_):
+        i = self.fragments.currentRow()
+        self.frag_remove.setEnabled(i >= 0)
+        self.frag_up.setEnabled(i > 0)
+        self.frag_down.setEnabled(0 <= i < self.fragments.count()-1)
+
+    def _edit_fragments(self, action):
+        sym = self.symbol.currentData()
+        keys = self._fragment_keys()
+        i = self.fragments.currentRow()
+        if action == "add":
+            dlg = _FragmentChooser(self.library, keys, self)
+            try:
+                if not dlg.exec():
+                    return
+                keys.append(dlg.key)
+                i = len(keys) - 1
+            finally:
+                dlg.deleteLater()
+        elif i < 0:
+            return
+        elif action == "remove":
+            keys.pop(i)
+            i = min(i, len(keys)-1)
+        else:
+            other = i + action
+            keys[i], keys[other] = keys[other], keys[i]
+            i = other
+        self.quick_fragments[sym] = keys
+        self._load_fragments(sym)
+        self.fragments.setCurrentRow(i)
 
     def _symbol_changed(self, index):
         row = self.slots.currentRow()
@@ -196,6 +337,7 @@ class ElementPreferences(QDialog):
 
     def _reset(self):
         self.items = normalized_elements(None)
+        self.quick_fragments.clear()
         self._reload(0)
 
 
@@ -206,27 +348,63 @@ def shortcut_shapes(symbol):
                  if len(ELEMENT_FRAGMENTS[key].orders) <= 4 or key == default)
 
 
+def open_shape_picker(owner, symbol, selected, anchor):
+    palette = owner.builder_dock()
+    palette.cancel_gesture()
+    picker = _ShapePicker(owner, symbol, selected, anchor)
+    picker.open()
+
+
 class _ShapePicker(Popover):
-    """One row of the same bond diagrams as the full element picker."""
-    def __init__(self, button):
+    """Compact geometry and library cards for the chosen element."""
+
+    def __init__(self, owner, symbol, selected, button):
         super().__init__(button)
-        self.owner = button.owner
-        self.symbol = button.symbol
+        self.owner = owner
+        self.symbol = symbol
         self.setAttribute(Qt.WA_NoMouseReplay)
         self.closed.connect(self.deleteLater)
         self.body.setContentsMargins(6, 6, 6, 6)
-        row = QHBoxLayout()
-        row.setSpacing(4)
-        self.body.addLayout(row)
         self.cards = []
-        for key in shortcut_shapes(self.symbol):
-            card = FragmentCard(self.symbol, key, self)
+        self.fragments = []
+        for key in shortcut_shapes(symbol):
+            card = FragmentCard(symbol, key, self)
+            card.setChecked(key == selected)
+            card.clicked.connect(lambda checked=False, k=key: self._pick(k))
+            self.cards.append(card)
+        lib = FragmentLibrary()
+        for entry in shortcut_fragments(symbol, lib):
+            card = FragmentCard(symbol, entry.key, self, icon=entry_icon(entry, lib), title=fragment_name(entry))
+            card.clicked.connect(lambda checked=False, k=entry.key: self._fragment(k))
+            self.fragments.append(card)
+        all_cards = self.cards + self.fragments
+        grid = QGridLayout()
+        grid.setSpacing(4)
+        grid.setContentsMargins(0, 0, 0, 0)
+        screen = button.screen().availableGeometry()
+        cols = min(8, max(1, (min(button.window().width(), screen.width()) - 42) // 74))
+        if len(all_cards) > cols and len(self.cards) <= cols and len(self.fragments) <= cols:
+            cols = max(len(self.cards), len(self.fragments))
+        for i, card in enumerate(all_cards):
             card.setFixedSize(70, 52)
             card.setFocusPolicy(Qt.StrongFocus)
-            card.setChecked(key == button.shape)
-            card.clicked.connect(lambda checked=False, k=key: self._pick(k))
-            row.addWidget(card)
-            self.cards.append(card)
+            grid.addWidget(card, i // cols, i % cols)
+        rows = (len(all_cards) + cols - 1) // cols
+        if rows <= 3:
+            self.body.addLayout(grid)
+        else:
+            content = QWidget(self)
+            content.setLayout(grid)
+            area = QScrollArea(self)
+            area.setFrameShape(QFrame.NoFrame)
+            area.setWidget(content)
+            area.setFixedSize(cols * 74 + 16, min(224, screen.height() // 2))
+            self.body.addWidget(area)
+
+    def _fragment(self, key):
+        anchor = self.owner._fragment_anchor()
+        self.close()
+        select_shortcut_fragment(self.owner, key, anchor)
 
     def open(self):
         button = self.parentWidget()
@@ -243,7 +421,7 @@ class _ShapePicker(Popover):
         key = event.key()
         if key in (Qt.Key_Left, Qt.Key_Right):
             self.focusNextPrevChild(key == Qt.Key_Right)
-        elif key in (Qt.Key_Return, Qt.Key_Enter) and self.focusWidget() in self.cards:
+        elif key in (Qt.Key_Return, Qt.Key_Enter) and self.focusWidget() in self.cards + self.fragments:
             self.focusWidget().click()
         else:
             super().keyPressEvent(event)
@@ -264,6 +442,7 @@ class _Shortcut(QAbstractButton):
         self.setFixedSize(64 if recent else 44, 36)
         self.symbol = self.shape = None
         self.chosen = False
+        self._last_click = QElapsedTimer()
         self.setProperty("literalText", True)
         self.setFont(make_font(10.5, 600))
         self.setFocusPolicy(Qt.NoFocus)
@@ -317,7 +496,27 @@ class _Shortcut(QAbstractButton):
     def _show_shapes(self):
         if not self.symbol:
             return
-        _ShapePicker(self).open()
+        self._last_click.invalidate()
+        open_shape_picker(self.owner, self.symbol, self.shape, self)
+
+    def mousePressEvent(self, event):
+        # A first click may refocus the canvas. Some Qt backends then deliver
+        # the second click as a new press instead of MouseButtonDblClick.
+        if (event.button() == Qt.LeftButton and self.symbol and self._last_click.isValid()
+                and self._last_click.elapsed() < QApplication.doubleClickInterval()
+                and (event.globalPosition().toPoint() - self._last_point).manhattanLength()
+                <= QApplication.startDragDistance()):
+            self.setDown(False)
+            self._show_shapes()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.isDown() and self.rect().contains(event.position().toPoint()):
+            self._last_point = event.globalPosition().toPoint()
+            self._last_click.start()
+        super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.LeftButton and self.symbol:

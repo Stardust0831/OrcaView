@@ -664,13 +664,14 @@ def _parse_opt_cycles(text: str) -> list[dict]:
 def _parse_freq(text: str) -> dict:
     """VIBRATIONAL FREQUENCIES 表 → 已收敛模式数 / 虚频数 / 频率列表 + NumFreq 进度。"""
     freqs: list[float] = []
-    for m in _FREQ_RE.finditer(text):
+    report = text.rsplit("VIBRATIONAL FREQUENCIES", 1)[-1]
+    for m in _FREQ_RE.finditer(report):
         f = _num(m.group(2))
         if f is not None and abs(f) >= 1.0:
             freqs.append(f)
     imaginary = sum(1 for f in freqs if f < -0.5)
     expected = None
-    em = re.search(r"The total number of vibrations considered is\s+(\d+)", text)
+    em = re.search(r"The total number of vibrations considered is\s+(\d+)", report)
     if em:
         expected = int(em.group(1))
 
@@ -1680,17 +1681,20 @@ class _IncrementalCoreParser:
                 if d_tot:
                     self._numfreq_total = int(d_tot)
                 return
-        if "VIBRATIONAL FREQUENCIES" in u and "THEORY" not in u:
+        if u.strip() == "VIBRATIONAL FREQUENCIES":
             self._in_vib_freq = True
             self._freq_vals = []
+            self._freq_expected = None
+            self._in_ir_spec = False
+            self._ir_peaks = []
+            return
+        if "THE TOTAL NUMBER OF VIBRATIONS CONSIDERED IS" in u:
+            em = re.search(r"considered is\s+(\d+)", line, re.I)
+            if em:
+                self._freq_expected = int(em.group(1))
+            self._in_vib_freq = self._in_ir_spec = False
             return
         if self._in_vib_freq:
-            if "THE TOTAL NUMBER OF VIBRATIONS CONSIDERED IS" in u:
-                em = re.search(r"considered is\s+(\d+)", line, re.I)
-                if em:
-                    self._freq_expected = int(em.group(1))
-                self._in_vib_freq = False
-                return
             if "NORMAL MODES" in u or "IR SPECTRUM" in u or "THERMOCHEMISTRY" in u:
                 self._in_vib_freq = False
             else:

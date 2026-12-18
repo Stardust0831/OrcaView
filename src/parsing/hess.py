@@ -34,8 +34,14 @@ def _sections(text: str) -> dict[str, list[str]]:
         line = raw.strip()
         if line.startswith("$"):
             cur = line[1:].split()[0].lower() if len(line) > 1 else None
+            if cur == "orca_hessian_file":
+                out.clear()
+            if cur == "vibrational_frequencies" and cur in out:
+                # Do not pair a repeated frequency report with the old vectors.
+                out.pop("normal_modes", None)
+                out.pop("ir_spectrum", None)
             if cur:
-                out.setdefault(cur, [])
+                out[cur] = []
             continue
         if cur is not None:
             out[cur].append(raw)

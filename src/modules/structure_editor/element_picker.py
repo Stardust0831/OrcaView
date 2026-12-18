@@ -110,17 +110,17 @@ class ElementTile(QAbstractButton):
 class FragmentCard(QAbstractButton):
     """构型卡片（62×44）：键线式示意图 + 悬停/激活描边。"""
 
-    def __init__(self, symbol: str, key: str, parent: QWidget | None = None):
+    def __init__(self, symbol: str, key: str, parent: QWidget | None = None, *, icon=None, title=None):
         super().__init__(parent)
         self.key = key
         self._hovered = False
         self.setCheckable(True)
         self.setFixedSize(62, 44)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setIcon(fragment_icon(symbol, key))
-        lbl = shape_name(key)
-        self.setToolTip(f"{symbol} · {lbl}")
-        self.setAccessibleName(f"{symbol} · {lbl}")
+        self.setIcon(icon if icon is not None else fragment_icon(symbol, key))
+        label = title or f"{symbol} · {shape_name(key)}"
+        self.setToolTip(label)
+        self.setAccessibleName(label)
 
     def enterEvent(self, event) -> None:
         self._hovered = True

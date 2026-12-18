@@ -102,7 +102,7 @@ def rich_kbd(text: str) -> str:
 def draw_line_icon(name: str, size: int = T.ICON_SIZE, color: str = T.TEXT_2) -> QIcon:
     """生成 2x 高 DPI 线性矢量图标（24×24 逻辑坐标系，描边 1.6px 圆角线帽）。"""
     known = {
-        "close", "chevron_down", "chevron_left", "chevron_right", "more", "plus", "search",
+        "close", "chevron_up", "chevron_down", "chevron_left", "chevron_right", "more", "plus", "search",
         "info", "check", "eye", "eye_off", "undo", "redo", "reset_view",
         "cursor", "box_select", "lasso", "trash", "save", "sparkle",
         "settings", "help", "dock_in", "pop_out", "globe", "sliders",
@@ -131,7 +131,10 @@ def draw_line_icon(name: str, size: int = T.ICON_SIZE, color: str = T.TEXT_2) ->
         p.drawLine(QPointF(6.5, 6.5), QPointF(17.5, 17.5))
         p.drawLine(QPointF(17.5, 6.5), QPointF(6.5, 17.5))
 
-    elif name == "chevron_down":
+    elif name in ("chevron_up", "chevron_down"):
+        if name == "chevron_up":
+            p.translate(0, 24)
+            p.scale(1, -1)
         path = QPainterPath(QPointF(6.5, 9.5))
         path.lineTo(12.0, 15.0)
         path.lineTo(17.5, 9.5)

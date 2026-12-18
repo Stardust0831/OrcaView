@@ -49,6 +49,7 @@ _PHENYL = _e("苯基", "Phenyl", "c1ccccc1")
 _HYDROXY = _e("羟基", "Hydroxy", "O")
 _METHOXY = _e("甲氧基", "Methoxy", "OC")
 _AMINO = _e("氨基", "Amino", "N")
+CARBONYL = _e("羰基", "Carbonyl", "C=O")
 _CARBOXY = _e("羧基", "Carboxy", "C(=O)O")
 _NITRO = _e("硝基", "Nitro", "[NH+](=O)[O-]", 0, "[N+](=O)[O-]")
 _CYANO = _e("氰基", "Cyano", "C#N")
@@ -160,6 +161,7 @@ CATEGORIES: tuple[FragmentCategory, ...] = (
         _AMINO,
         _e("甲氨基", "Methylamino", "NC"),
         _e("二甲氨基", "Dimethylamino", "CNC", 1),
+        CARBONYL,
         _e("甲酰基", "Formyl", "C=O"),
         _e("乙酰基", "Acetyl", "CC=O", 1),
         _CARBOXY,
@@ -220,6 +222,9 @@ CATEGORIES: tuple[FragmentCategory, ...] = (
         _e("卟吩", "Porphine", "c1cc2cc3ccc(cc4ccc(cc5ccc(cc1n2)[nH]5)n4)[nH]3"),
     )),
 )
+
+
+ELEMENT_GROUPS = {"O": (CARBONYL, _CARBOXY), "N": (_NITRO, _AMINO, _CYANO)}
 
 
 def categories() -> tuple[FragmentCategory, ...]:

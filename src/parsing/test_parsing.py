@@ -132,6 +132,70 @@ class ParsingTests(unittest.TestCase):
             self.assertAlmostEqual(comp["composite_enthalpy_eh"], -76.41 + 0.025, places=6)
             self.assertLess(comp["geometry_rmsd_ang"], 0.02)
 
+    def test_repeated_frequency_reports_are_atomic_for_text_and_mmap(self):
+        from parsing.orca_out import _parse_large, _read_text, parse_orca_out
+
+        sample = Path(__file__).resolve().parents[2] / "tests/data/water_raman.out"
+        text, _ = _read_text(sample)
+        text = text.replace("\r", "")
+        start = text.index("VIBRATIONAL FREQUENCIES")
+        first = text[:text.index("ORCA TERMINATED")]
+        final = (text[start:].replace("2041.39", "-1888.12").replace("11.48 ", "22.21 ")
+                 .replace("8.161662", "9.221234").replace("-0.070103", "-0.085120"))
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "multi.out"
+            for enc in ("utf-8", "utf-16"):
+                for parse in (parse_orca_out, _parse_large):
+                    with self.subTest(encoding=enc, parser=parse.__name__):
+                        path.write_bytes((first + "\n" + final).encode(enc))
+                        data = parse(path)
+                        self.assertEqual(len(data["frequencies"]), 9)
+                        row = data["frequencies"][6]
+                        self.assertEqual((row["freq"], row["intensity"], row["imaginary"]),
+                                         (-1888.12, 22.21, True))
+                        mode = data["normal_modes"][6]
+                        self.assertEqual(mode["freq"], row["freq"])
+                        self.assertAlmostEqual(mode["vectors"][0][2], -.085120)
+                        self.assertEqual(data["raman"][0]["activity"], 9.221234)
+                        self.assertEqual(len(data["thermochemistry"]), 1)
+
+                        path.write_bytes((first + "\n" + final.split("NORMAL MODES")[0]).encode(enc))
+                        data = parse(path)
+                        self.assertEqual(data["frequencies"][6]["freq"], -1888.12)
+                        self.assertIsNone(data["frequencies"][6]["intensity"])
+                        for key in ("normal_modes", "raman", "thermochemistry"):
+                            self.assertEqual(data[key], [], key)
+
+                        path.write_bytes((first + "\nVIBRATIONAL FREQUENCIES\n0: 0.00 cm**-1\n").encode(enc))
+                        data = parse(path)
+                        self.assertEqual(data["frequencies"][6]["freq"], 2041.39)
+                        self.assertEqual(len(data["normal_modes"]), 9)
+
+    def test_hess_repeated_frequency_section_does_not_reuse_old_ir(self):
+        from parsing.hess import parse_hess
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "repeated.hess"
+            p.write_text("$orca_hessian_file\n$atoms\n1\nH 1.0 0 0 0\n"
+                         "$vibrational_frequencies\n1\n0 1234.00\n"
+                         "$ir_spectrum\n1\n1234 0.01 35.2 0.01 0 0 0\n"
+                         "$vibrational_frequencies\n1\n0 -321.00\n$end\n", encoding="utf8")
+            data = parse_hess(p)
+            self.assertEqual(len(data["frequencies"]), 1)
+            self.assertEqual(data["frequencies"][0]["freq"], -321.)
+            self.assertIsNone(data["frequencies"][0]["intensity"])
+
+    def test_ir_only_columns_and_repeated_property_tables(self):
+        from parsing.orca_out import _vibration_result
+        from parsing.orca_extras import parse_hirshfeld
+        text = ("IR SPECTRUM\n 6: 101.0 0.001 11.2\n\n"
+                "IR SPECTRUM\n Mode freq Int T**2\n 6: 304.0 21.3 0.002\n"
+                "RAMAN SPECTRUM\n 6: 304.0 123.4 0.11\n")
+        freq, _, raman, _, _ = _vibration_result(text, 3)
+        self.assertEqual([(r["mode"], r["freq"], r["intensity"]) for r in freq], [(6, 304., 21.3)])
+        self.assertEqual(len(raman), 1)
+        atoms = parse_hirshfeld("HIRSHFELD ANALYSIS\n0 O -0.1 0.0\n\nHIRSHFELD ANALYSIS\n0 O -0.4 0.0\n")
+        self.assertEqual([a["charge"] for a in atoms], [-.4])
+
     def test_thermochemistry_point_group_and_symmetry_number(self):
         from parsing.thermochemistry import parse_thermochemistry
         sample = Path(__file__).resolve().parents[2] / "tests" / "data" / "water_raman.out"

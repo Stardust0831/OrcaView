@@ -105,6 +105,22 @@ class TaskDetectionTests(unittest.TestCase):
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_new_hessian_resets_previous_ir_and_expected_count(self):
+        from .parser import _IncrementalCoreParser
+
+        earlier = FREQ_TEXT + "IR SPECTRUM\n 6: 200.0 0.1 40.0\n"
+        latest = "VIBRATIONAL FREQUENCIES\n 6: 1400.00 cm**-1\nNORMAL MODES\n"
+        parser = _IncrementalCoreParser()
+        parser.feed(earlier)
+        parser.feed(latest)
+        f = parser.snapshot(flush_tail=True)["freq"]
+        self.assertEqual(f["frequencies"], [1400.0])
+        self.assertIsNone(f["expected"])
+        self.assertEqual(f["ir_peaks"], [])
+        complete = latest + "IR SPECTRUM\n 6: 1400.0 0.1 21.5\nThe total number of vibrations considered is 1\n"
+        f = parse_snapshot(earlier + complete)["freq"]
+        self.assertEqual((f["expected"], f["imaginary"], f["ir_peaks"][0]["int_km"]), (1, 0, 21.5))
+
     def test_task_and_route(self):
         s = parse_snapshot(OPT_OUT)
         self.assertEqual(s["task"], "opt")

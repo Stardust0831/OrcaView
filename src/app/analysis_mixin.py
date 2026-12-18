@@ -375,7 +375,7 @@ class AnalysisMixin:
         # 多作业输出中几何与频率可能来自不同作业：3N 个模式与原子数不符时不提供重算
         if len(freqs) != 3 * len(geometry):
             return None
-        thermo = (data.get("thermochemistry") or [None])[0] or {}
+        thermo = (data.get("thermochemistry") or [None])[-1] or {}
         e_el = thermo.get("electronic_energy_eh")
         if e_el is None:
             e_el = data.get("final_energy") if isinstance(data.get("final_energy"), (int, float)) else None

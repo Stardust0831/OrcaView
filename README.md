@@ -7,7 +7,7 @@
 **所算即所见**<br>
 <sub>面向量子化学程序 ORCA 2.0 – 7.0 的可视化 · 建模 · 作业工作台</sub>
 
-<a href="https://github.com/supereigen/OrcaView/releases/download/v1.0.10/ORCA-View-v1.0.10-win64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows-2563EB?style=for-the-badge&logo=windows&logoColor=white"></a>
+<a href="https://github.com/supereigen/OrcaView/releases/download/v1.10.0/ORCA-View-v1.10.0-win64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows-2563EB?style=for-the-badge&logo=windows&logoColor=white"></a>
 &nbsp;
 <a href="https://github.com/supereigen/OrcaView/releases/download/v1.0.8/ORCA-View-v1.0.8-linux64-setup.tar.gz"><img alt="Download for Linux" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Linux-334155?style=for-the-badge&logo=linux&logoColor=white"></a>
 <br>
@@ -50,7 +50,7 @@
 </table>
 
 > [!NOTE]
-> OrcaView 目前是**公开测试版（v1.0.10）**，功能还在持续迭代。欢迎在 [Issues](https://github.com/supereigen/OrcaView/issues) 反馈问题或建议。
+> OrcaView 目前是**公开测试版（v1.10.0）**，功能还在持续迭代。欢迎在 [Issues](https://github.com/supereigen/OrcaView/issues) 反馈问题或建议。
 
 ## 功能
 
@@ -90,6 +90,9 @@
 </tr>
 </table>
 
+<img src="assets/screenshots/element-wheel.png" width="100%" alt="酪氨酸、底部常用元素栏与氮元素轮盘，外圈显示硝基、氨基和氰基">
+<p align="center"><sub><b>元素轮盘</b> · 指向 N，滑向构型或官能团。双击常用元素也能直接选用，可在设置中加入自己的片段</sub></p>
+
 <img src="assets/screenshots/fragment-wheel.png" width="100%" alt="底部横向编辑栏与环己烷轮盘，外圈可选轴向或平伏向">
 <p align="center"><sub><b>片段轮盘</b> · 主圈选片段，外圈选位点。椅式环己烷可直接选择轴向或平伏向</sub></p>
 
@@ -111,8 +114,8 @@
 
 | 平台 | 安装包 | 大小 | |
 | :-- | :-- | :-: | :-- |
-| Windows | [`win64-setup.exe`](https://github.com/supereigen/OrcaView/releases/download/v1.0.10/ORCA-View-v1.0.10-win64-setup.exe) | 52 MB | 安装向导，**推荐** |
-| Windows | [`win64-portable.zip`](https://github.com/supereigen/OrcaView/releases/download/v1.0.10/ORCA-View-v1.0.10-win64-portable.zip) | 49 MB | 免安装，解压即用 |
+| Windows | [`win64-setup.exe`](https://github.com/supereigen/OrcaView/releases/download/v1.10.0/ORCA-View-v1.10.0-win64-setup.exe) | 52 MB | 安装向导，**推荐** |
+| Windows | [`win64-portable.zip`](https://github.com/supereigen/OrcaView/releases/download/v1.10.0/ORCA-View-v1.10.0-win64-portable.zip) | 49 MB | 免安装，解压即用 |
 | Linux | [`linux64-setup.tar.gz`](https://github.com/supereigen/OrcaView/releases/download/v1.0.8/ORCA-View-v1.0.8-linux64-setup.tar.gz) | 69 MB | x86_64 |
 
 ```bash
