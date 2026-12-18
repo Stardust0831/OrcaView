@@ -168,6 +168,13 @@ _CHARGE_RE = re.compile(r"Total Charge\s+Charge\s*\.+\s*([-+]?\d+)", re.I)
 _MULT_RE = re.compile(r"Multiplicity\s+Mult\s*\.+\s*(\d+)", re.I)
 
 # 多任务进度：NumFreq / Scan / NEB / IRC
+_CP_STEP_RE = re.compile(
+    r"^\s*ITERATION\s+(\d+)\s*:\s*\|\|err\|\|_max\s*=\s*([\d.+EeDd-]+)"
+    r"\s*\(\s*([\d.+EeDd-]+)\s*sec\s+(\d+)\s*/\s*(\d+)\s+done\s*\)",
+    re.I,
+)
+_CP_SOLVED_RE = re.compile(r"CP-SCF equations solved in\s+([\d.]+)\s*sec", re.I)
+_FREQ_TASK_RE = re.compile(r"\b(?:NUMFREQ|ANFREQ|FREQ)\b", re.I)
 _NUMFREQ_DISP_RE = re.compile(
     r"(?:Calculating\s+gradient\s+on\s+displaced\s+geometry\s+(\d+)\s*\(\s*of\s*(\d+)\s*\)"
     r"|Displacing\s+(?:atom|coordinate)\s+(\d+)(?:\s*(?:/|of)\s*(\d+))?"
@@ -882,7 +889,7 @@ def _build_stages(
 ) -> tuple[list[dict], str]:
     """根据任务类型与已观测里程碑推导阶段流水线与当前阶段标签。"""
     route_u = (route or "").upper()
-    has_freq = task == "freq" or bool(re.search(r"\b(?:NUMFREQ|ANFREQ|FREQ)\b", route_u))
+    has_freq = task == "freq" or bool(freq.get("phase") or _FREQ_TASK_RE.search(route_u))
     has_tddft = task == "tddft" or bool(re.search(r"TD-?DFT|\bCIS\b", route_u))
     has_opt = task == "opt" or bool(opt_cycles)
     has_scan = task == "scan" or bool(scan)
@@ -914,7 +921,7 @@ def _build_stages(
         freq.get("found", 0) > 0
         or freq.get("numfreq_done", 0) > 0
         or ("VIBRATIONAL FREQUENCIES" in text)
-        or ("ORCA NUMERICAL FREQUENCIES" in text)
+        or bool(freq.get("phase"))
     )
 
     done_map = {
@@ -924,7 +931,7 @@ def _build_stages(
         "scan": ("THE RELAXED SURFACE SCAN HAS CONVERGED" in text) or terminated,
         "neb": ("NEB CONVERGED" in text.upper()) or terminated,
         "tddft": (bool(tddft) and ("ABSORPTION SPECTRUM" in text or terminated)),
-        "freq": (freq.get("found", 0) > 0) or terminated,
+        "freq": freq.get("phase") == "written" or terminated,
         "finish": terminated,
     }
     started_map = {
@@ -1212,14 +1219,7 @@ class _IncrementalCoreParser:
         self._neb_converged = False
 
         # Freq / NumFreq / IR 状态机
-        self._freq_vals: list[float] = []
-        self._in_vib_freq = False
-        self._freq_expected: int | None = None
-        self._numfreq_seen: set[int] = set()
-        self._numfreq_total: int | None = None
-        self._in_ir_spec = False
-        self._ir_int_col = 3  # default: mode(0), freq(1), eps(2), Int(3)
-        self._ir_peaks: list[dict] = []
+        self._reset_frequency()
 
         # TD-DFT 状态机
         self._tddft_states: dict[int, dict] = {}
@@ -1274,7 +1274,75 @@ class _IncrementalCoreParser:
         self._opt_cycles.append(c)
         return c
 
+    def _reset_frequency(self, phase: str = "") -> None:
+        self._freq_phase = phase
+        self._cp_rows: list[dict] = []
+        self._cp_seconds = None
+        self._cp_pending = ""
+        self._numfreq_current = None
+        self._freq_vals: list[float] = []
+        self._in_vib_freq = False
+        self._freq_expected: int | None = None
+        self._numfreq_seen: set[int] = set()
+        self._numfreq_total: int | None = None
+        self._in_ir_spec = False
+        self._ir_int_col = 3  # default: mode(0), freq(1), eps(2), Int(3)
+        self._ir_peaks: list[dict] = []
+
+    def _frequency_progress(self, line: str, u: str) -> bool:
+        # The same CP-SCF driver also runs for NMR and electric properties.
+        # Keep its rows until the route, a geometry banner or a task hint identifies a Hessian.
+        if u.startswith("GEOMETRIC PERTURBATIONS") or u == "ORCA NUMERICAL FREQUENCIES":
+            self._reset_frequency("geometry" if u.startswith("GEOMETRIC") else "numerical")
+            return True
+        if u == "SCF HESSIAN" or u.startswith("CALCULATING NORMAL MODES"):
+            self._freq_phase = "hessian" if u == "SCF HESSIAN" else "diagonalize"
+            return True
+        if "CP-SCF DRIVER" in u:
+            if self._freq_phase in ("response", "solved", "geometry"):
+                self._cp_rows.clear()
+                self._cp_seconds = None
+                self._freq_phase = "response"
+            self._cp_pending = ""
+            return True
+        if self._cp_pending:
+            if not u.startswith("ITERATION"):
+                line = self._cp_pending + " " + line.strip()
+            self._cp_pending = ""
+            u = line.upper().strip()
+        if u.startswith("ITERATION") and "||ERR||_MAX" in u:
+            if "(" in u and ")" not in u:
+                self._cp_pending = line[:256]
+                return True
+            m = _CP_STEP_RE.match(line)
+            if not m:
+                return False
+            iteration, error, seconds, done, total = m.groups()
+            i, d, n = int(iteration), int(done), int(total)
+            err, secs = _num(error), _num(seconds)
+            if err is None or secs is None or not 0 <= d <= n or not n or not (0 <= err < 1e100 and 0 <= secs < 1e100):
+                return True
+            if self._freq_phase in ("hessian", "diagonalize", "output", "written", "numerical"):
+                return True
+            if self._cp_rows and (i < self._cp_rows[-1]["iteration"] or n != self._cp_rows[-1]["total"]):
+                self._cp_rows.clear()
+                self._cp_seconds = None
+            if self._cp_rows and self._cp_rows[-1]["iteration"] == i:
+                self._cp_rows.pop()
+            self._cp_rows.append(dict(iteration=i, error=err, seconds=secs, done=d, total=n))
+            if self._freq_phase:
+                self._freq_phase = "response"
+            return True
+        if "CP-SCF EQUATIONS SOLVED" in u:
+            match = _CP_SOLVED_RE.search(line)
+            self._cp_seconds = _num(match.group(1)) if match else None
+            if self._freq_phase == "response":
+                self._freq_phase = "solved"
+            return True
+        return False
+
     def _reset_for_next_job(self, version: str) -> None:
+        self._reset_frequency()
         self._terminated = False
         self._converged = False
         self._error_terminated = False
@@ -1672,16 +1740,26 @@ class _IncrementalCoreParser:
                     return
 
         # 7. Freq / NumFreq / IR Spectrum
+        if (self._cp_pending or "||ERR||" in u or "CP-SCF" in u or "HESSIAN" in u or
+                "NORMAL MODES" in u or "GEOMETRIC PERTURBATIONS" in u or "ORCA NUMERICAL FREQUENCIES" in u
+        ) and self._frequency_progress(line, u.strip()):
+            return
         if "DISPLAC" in u and ("GRADIENT ON DISPLACED" in u or "DISPLACING" in u or "DISPLACEMENT " in u):
             dm = _NUMFREQ_DISP_RE.search(line)
             if dm:
                 d_cur = int(dm.group(1) or dm.group(3) or dm.group(5))
                 d_tot = dm.group(2) or dm.group(4) or dm.group(6)
+                if self._freq_phase != "numerical":
+                    self._reset_frequency("numerical")
+                self._numfreq_current = d_cur
                 self._numfreq_seen.add(d_cur)
                 if d_tot:
                     self._numfreq_total = int(d_tot)
                 return
         if u.strip() == "VIBRATIONAL FREQUENCIES":
+            if self._freq_phase in ("output", "written"):
+                self._reset_frequency()
+            self._freq_phase = "output"
             self._in_vib_freq = True
             self._freq_vals = []
             self._freq_expected = None
@@ -1692,10 +1770,12 @@ class _IncrementalCoreParser:
             em = re.search(r"considered is\s+(\d+)", line, re.I)
             if em:
                 self._freq_expected = int(em.group(1))
+            self._freq_phase = "written"
             self._in_vib_freq = self._in_ir_spec = False
             return
         if self._in_vib_freq:
             if "NORMAL MODES" in u or "IR SPECTRUM" in u or "THERMOCHEMISTRY" in u:
+                self._freq_phase = "written"
                 self._in_vib_freq = False
             else:
                 fm_v = _FREQ_RE.match(line)
@@ -2115,8 +2195,9 @@ class _IncrementalCoreParser:
         has_freq = (
             route_task == "freq"
             or hint_task == "freq"
-            or bool(self._freq_vals or self._ir_peaks or self._numfreq_seen)
-            or bool(route and re.search(r"\b(?:NUMFREQ|ANFREQ|FREQ)\b", route.upper()))
+            or bool(self._freq_phase or self._freq_vals or self._ir_peaks or self._numfreq_seen)
+            or bool(_FREQ_TASK_RE.search(route or "") or _FREQ_TASK_RE.search(task_hint or ""))
+            or bool(self._cp_rows and not route and not task_hint)
         )
         raw_cycles = self._opt_cycles
         if has_irc:
@@ -2322,7 +2403,14 @@ class _IncrementalCoreParser:
         }
 
         freq_vals = list(self._freq_vals)
+        phase = self._freq_phase
+        if not phase and has_freq and self._cp_rows:
+            phase = "solved" if self._cp_seconds is not None else "response"
         freq_dict = {
+            "phase": phase,
+            "iterations": [row.copy() for row in self._cp_rows] if has_freq else [],
+            "response_seconds": self._cp_seconds if has_freq else None,
+            "numfreq_current": self._numfreq_current,
             "found": len(freq_vals),
             "imaginary": sum(1 for f in freq_vals if f < -0.5),
             "frequencies": freq_vals,

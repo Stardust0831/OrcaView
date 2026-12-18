@@ -276,7 +276,7 @@ class ChargeAnalysisWidget(QWidget):
         cv.setContentsMargins(9, 8, 9, 8)
         cv.setSpacing(6)
 
-        # 2a. 3D 开关行：Show Numbers + Color Atoms + 叠加保留
+        # 2a. 3D 开关行：Show Numbers + Color Atoms + 叠加显示
         chk_row = QHBoxLayout()
         chk_row.setContentsMargins(0, 0, 0, 0)
         chk_row.setSpacing(6)
@@ -292,7 +292,7 @@ class ChargeAnalysisWidget(QWidget):
         self.chk_color_atoms.toggled.connect(self._on_color_atoms_toggled)
         chk_row.addWidget(self.chk_color_atoms)
 
-        self.chk_pin = QCheckBox(tr("叠加保留"))
+        self.chk_pin = QCheckBox(tr("叠加显示"))
         self.chk_pin.setChecked(False)
         self.chk_pin.setToolTip(tr("切换分析页时保留电荷着色与数值标签"))
         self.chk_pin.setStyleSheet(f"font-size: 8.5pt; color: {T.TEXT_MUTED};")
@@ -492,7 +492,7 @@ class ChargeAnalysisWidget(QWidget):
         self.chk_show_numbers.setToolTip(tr("在三维视图中于每个原子旁显示对应的电荷或自旋密度数值"))
         self.chk_color_atoms.setText(tr("按值着色"))
         self.chk_color_atoms.setToolTip(tr("按下方色标范围将电荷/自旋数值实时映射到 3D 原子与相连化学键颜色"))
-        self.chk_pin.setText(tr("叠加保留"))
+        self.chk_pin.setText(tr("叠加显示"))
         self.chk_pin.setToolTip(tr("切换分析页时保留电荷着色与数值标签"))
         self._lbl_range.setText(tr("范围"))
         self._lbl_to.setText(tr("至"))
@@ -1022,7 +1022,7 @@ class ChargeAnalysisWidget(QWidget):
         return bool(self.chk_pin.isChecked())
 
     def clear_3d_overlays(self) -> None:
-        """切离电荷标签页时自动清理未勾选「叠加保留」的三维着色、数值标注与偶极矩箭头。"""
+        """切离电荷标签页时自动清理未勾选「叠加显示」的三维着色、数值标注与偶极矩箭头。"""
         if self.chk_show_numbers.isChecked():
             self.chk_show_numbers.blockSignals(True)
             self.chk_show_numbers.setChecked(False)

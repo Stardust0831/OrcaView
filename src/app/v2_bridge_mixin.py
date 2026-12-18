@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from pathlib import Path
 
@@ -24,6 +25,25 @@ from display.progress_overlay import LoadingProgressOverlay
 from display.workspace_docks import (
     FloatingToolCard, RightFlushSubSidebar, activate_dock, install_panel_header,
 )
+
+
+def _preferred_result(data: dict, ids: set[str]) -> str | None:
+    """Choose among completed result tabs. A later stage can supersede its geometry."""
+    task = str(data.get("task") or "").lower()
+    route = str(data.get("route") or "").upper()
+    for tab, tasks, pattern in (
+        ("md", ("md",), r"\bMD\b"),
+        ("nmr", ("nmr",), r"\bNMR\b"),
+        ("em", ("epr",), r"\bEPR(?:NMR)?\b"),
+        ("uvvis", ("tddft", "cis"), r"\b(?:TD-?DFT|CIS|TDA)\b"),
+        ("vib", ("freq", "numfreq", "anfreq"), r"\b(?:NUM|AN)?FREQ\b"),
+        ("opt", ("opt", "ts", "irc", "neb", "scan"), r"\b(?:\w*OPT(?:TS)?|IRC|NEB|SCAN)\b"),
+        ("charges", ("charges",), r"\b(?:HIRSHFELD|MBIS|CHELPG|NPA|NBO)\b"),
+    ):
+        if tab in ids and (task in tasks or re.search(pattern, route)):
+            return tab
+    return next((t for t in ("md", "opt", "vib", "nmr", "uvvis", "em", "raman",
+                             "thermo", "overview", "orbitals", "charges", "compute") if t in ids), None)
 
 
 class _ProgressSignalBridge(QObject):
@@ -271,7 +291,7 @@ class V2BridgeMixin:
             | QDockWidget.DockWidgetClosable
         )
         dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
-        dock.setMinimumWidth(260)
+        dock.setMinimumWidth(T.DRAWER_MIN_W)
         # 检查器自带统一 48px 胶囊标签页眉，隐藏原生 Qt dock 标题栏避免双层标题
         empty_title = QWidget(dock)
         empty_title.setFixedHeight(0)
@@ -420,7 +440,7 @@ class V2BridgeMixin:
         sb.set_item_active("mol_info", inspector_open)
 
     def _cleanup_left_result_tab(self, doc: dict | None, prev_tab: str) -> None:
-        """切换分析功能页时，默认清理未勾选「叠加保留」的上一个三维视觉图层，防止叠加混乱。"""
+        """切换分析功能页时，默认清理未勾选「叠加显示」的上一个三维视觉图层，防止叠加混乱。"""
         panel = getattr(self, "_v2_priority_panel", None)
         if prev_tab == "orbitals" and doc is not None:
             orb_panel = doc.get("orbital_panel")
@@ -584,20 +604,25 @@ class V2BridgeMixin:
         else:
             self._load_orbital_into_current_doc(doc, p)
 
-    def _ensure_right_dock_width(self, target_width: int = 335) -> None:
+    def _ensure_right_dock_width(self, target_width: int | None = None) -> None:
         dock = getattr(self, "_v2_priority_dock", None)
         ws = getattr(self, "_workspace", None)
         if dock is None or ws is None or dock.isHidden() or dock.isFloating():
             return
-        if dock.width() < 320:
-            from PySide6.QtCore import QTimer
-            QTimer.singleShot(
-                0,
-                lambda d=dock, w=ws, tw=target_width: (
-                    w.resizeDocks([d], [tw], Qt.Horizontal)
-                    if w is not None and d is not None and not d.isHidden() and not d.isFloating() else None
-                ),
-            )
+        if dock.property("widthInitialized") or dock.property("widthPending"):
+            return
+        dock.setProperty("widthPending", True)
+
+        def apply_width():
+            from shiboken6 import isValid
+            if not isValid(dock) or not isValid(ws):
+                return
+            dock.setProperty("widthPending", False)
+            if not dock.isHidden() and not dock.isFloating() and ws.width() > 0:
+                ws.resizeDocks([dock], [min(target_width or 402, max(T.DRAWER_MIN_W, ws.width() - 320))], Qt.Horizontal)
+                dock.setProperty("widthInitialized", True)
+
+        QTimer.singleShot(0, apply_width)
 
     def _show_result_tab(self, tab_id: str) -> bool:
         """在右侧统一标签栏中切换到指定功能页并确保右栏可见。"""
@@ -740,19 +765,8 @@ class V2BridgeMixin:
             w_inp.setProperty("_ephemeral_tab", True)
             tabs.append(("input", "输入文件还原", w_inp))
 
-        route = (d.get("route") or "").upper()
         ids = {tab[0] for tab in tabs}
-        primary = None
-        if "overview" in ids:
-            primary = "overview"
-        elif opt_w is not None:
-            primary = "opt"
-        elif "uvvis" in ids and (d.get("task") == "tddft" or "TDDFT" in route):
-            primary = "uvvis"
-        elif "nmr" in ids:
-            primary = "nmr"
-        elif "vib" in ids and d.get("task") == "freq" and not d.get("is_irc"):
-            primary = "vib"
+        primary = _preferred_result(d, ids)
         loading_res = bool(doc is not None and doc.get("loading_results") and not self._editing)
         reload_tab = doc.get("_reload_preferred_tab") if doc is not None else None
         user_tab = doc.get("active_result_tab") if (doc and doc.get("_user_picked_right_tab")) else None
@@ -766,7 +780,7 @@ class V2BridgeMixin:
         else:
             if doc is not None and reload_tab and not loading_res:
                 doc.pop("_reload_preferred_tab", None)
-            preferred = user_tab or primary or (doc.get("active_result_tab") if doc else None)
+            preferred = user_tab if user_tab in ids else primary
         owner_key = id(doc) if doc is not None else "default"
         self._refreshing_result_panel = True
         try:
@@ -1450,7 +1464,7 @@ class V2BridgeMixin:
             for symbol, (x, y, z) in zip(symbols, coords)
         ]
         src_path = (target_doc.get("path") if target_doc else None) or getattr(self, "_current_path", None)
-        out["source_name"] = Path(src_path).name if src_path else None
+        out["source_name"] = str(Path(src_path).absolute()) if src_path else None
         return out
 
     def _geometry_document(self, symbols, coords):
@@ -1494,6 +1508,7 @@ class V2BridgeMixin:
             doc_payload.get("final_energy"),
             doc_payload.get("orca_version"),
             doc_payload.get("route"),
+            doc_payload.get("input_echo"),
             len(doc_payload.get("jobs") or ()),
             bool(doc_payload.get("casscf")),
             bool(doc_payload.get("nevpt2")),
@@ -1513,14 +1528,14 @@ class V2BridgeMixin:
             )
             if geom_changed or getattr(widget, "_meta_sig", None) != meta_sig:
                 saved_pg = None
-                if not geom_changed and "几何点群" in getattr(widget, "values", {}):
-                    saved_pg = widget.values["几何点群"].text()
+                if not geom_changed and "点群" in getattr(widget, "values", {}):
+                    saved_pg = widget.values["点群"].text()
                 widget.set_document(doc_payload)
                 widget._meta_sig = meta_sig
                 if geom_changed or not saved_pg or saved_pg == tr("正在识别…"):
                     self._identify_overview(widget, symbols, coords)
-                elif "几何点群" in widget.values:
-                    widget.values["几何点群"].setText(saved_pg)
+                elif "点群" in widget.values:
+                    widget.values["点群"].setText(saved_pg)
         if doc is not None:
             doc["_overview_widget"] = widget
         active_doc = self._doc_by_path(None) if hasattr(self, "_doc_by_path") else None
@@ -1576,7 +1591,8 @@ class V2BridgeMixin:
         if widget is None:
             return
         panel.upsert_tab("overview", "基本信息", widget, priority=-10, select=True)
-        activate_dock(self._workspace, dock, Qt.RightDockWidgetArea, width=T.INSPECTOR_W)
+        activate_dock(self._workspace, dock, Qt.RightDockWidgetArea)
+        self._ensure_right_dock_width()
         self._sync_rail_active()
 
     def _identify_overview(self, widget, symbols, coords):
@@ -1587,14 +1603,14 @@ class V2BridgeMixin:
 
         def done(result, error):
             if isValid(widget) and widget.snapshot[1] is coords:
-                value = widget.values["几何点群"]
+                value = widget.values["点群"]
                 value.setText("识别失败" if error else f"{result.point_group}（0.05 Å）")
                 if error:
                     value.setToolTip(str(error))
         if symbols:
             run_in_background(lambda: detect_point_group(symbols, coords), on_done=done)
         else:
-            widget.values["几何点群"].setText("无原子")
+            widget.values["点群"].setText("无原子")
 
     def _refresh_overview(self):
         from shiboken6 import isValid

@@ -105,6 +105,33 @@ class TaskDetectionTests(unittest.TestCase):
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_frequency_progress_chunks_restarts_and_non_geometry_response(self):
+        from .parser import _IncrementalCoreParser
+        parser = _IncrementalCoreParser()
+        parser.feed("| 1> ! B3LYP Opt Freq\nGEOMETRIC PERTURBATIONS (21 nuclei)\nSHARK CP-SCF DRIVER\n")
+        parser.feed("  ITERATION   7:   ||err||_max =   6.6717e-04 (  16.2 sec   1/\n63 done)\n")
+        parser.feed("  ITERATION   8:   ||err||_max =   3.3323D-04 (  15.0 sec  30/")
+        self.assertEqual(len(parser.snapshot()["freq"]["iterations"]), 1)
+        parser.feed(" 63 done)\n")
+        before = parser.snapshot()["freq"]
+        self.assertEqual(before["phase"], "response")
+        self.assertEqual(before["iterations"][-1], dict(iteration=8, error=3.3323e-4, seconds=15., done=30, total=63))
+        parser.feed("ITERATION 10: ||err||_max = 4.2055e-05 (0.9 sec 63/63 done)\n")
+        parser.feed("CP-SCF equations solved in 160.3 sec\nSCF HESSIAN\n")
+        self.assertEqual(parser.snapshot()["freq"]["phase"], "hessian")
+        parser.feed("VIBRATIONAL FREQUENCIES\n 6: 123.00 cm**-1\nNORMAL MODES\n")
+        fq = parser.snapshot()["freq"]
+        self.assertEqual(fq["phase"], "written")
+        self.assertEqual(fq["response_seconds"], 160.3)
+        self.assertEqual(fq["iterations"][-1]["done"], 63)
+        self.assertEqual(len(before["iterations"]), 2)
+        parser.feed("GEOMETRIC PERTURBATIONS (2 nuclei)\n")
+        self.assertEqual(parser.snapshot()["freq"]["iterations"], [])
+        self.assertEqual(parser.snapshot()["freq"]["found"], 0)
+        nmr = parse_snapshot("| 1> ! NMR\nITERATION 0: ||err||_max = 1e-5 (1.0 sec 2/2 done)\n")
+        self.assertFalse(nmr["has_freq"])
+        self.assertEqual(nmr["freq"]["iterations"], [])
+
     def test_new_hessian_resets_previous_ir_and_expected_count(self):
         from .parser import _IncrementalCoreParser
 
@@ -290,6 +317,50 @@ class WindowTests(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(content)
         return path
+
+    def test_common_monitor_pan_zoom_and_box(self):
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtCore import Qt, QPoint, QPointF
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtTest import QTest
+        from .charts import ProfileLinePlot
+        app = QApplication.instance() or QApplication([])
+        plot = ProfileLinePlot(selectable=True)
+        self.addCleanup(plot.close)
+        plot.resize(520, 300)
+        plot.set_profile([dict(x=i, y=i * i, step=i) for i in range(10)])
+        plot.show()
+        app.processEvents()
+        picked = []
+        plot.pointSelected.connect(picked.append)
+        original = plot._auto_bounds
+        self.assertEqual(plot._xmin, 0.)
+        center = plot._plot_rect().center().toPoint()
+        def drag(btn, a, b):
+            QTest.mousePress(plot, btn, pos=a)
+            QTest.mouseMove(plot, b)
+            QTest.mouseRelease(plot, btn, pos=b)
+        left, right = Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton
+        drag(right, center + QPoint(100, 50), center - QPoint(100, 50))
+        self.assertLess(plot._xmax - plot._xmin, original[1] * .6)
+        self.assertLess(plot._ymax - plot._ymin, (original[3] - original[2]) * .6)
+        prior = plot._xmax - plot._xmin
+        drag(left, center, center + QPoint(500, 0))
+        self.assertEqual(plot._xmin, 0.)
+        self.assertAlmostEqual(prior, plot._xmax - plot._xmin)
+        self.assertEqual(picked, [])
+        for delta in (120, -120, -120):
+            event = QWheelEvent(QPointF(center), QPointF(center), QPoint(), QPoint(0, delta),
+                                Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                                Qt.ScrollPhase.ScrollUpdate, False)
+            app.sendEvent(plot, event)
+            self.assertGreaterEqual(plot._xmin, 0.)
+            if delta == 120:
+                self.assertLess(plot._xmax - plot._xmin, prior)
+        QTest.mouseDClick(plot, left, pos=center)
+        self.assertEqual((plot._xmin, plot._xmax, plot._ymin, plot._ymax), original)
+        QTest.mouseClick(plot, left, pos=center)
+        self.assertEqual(len(picked), 1)
 
     def test_language_change_does_not_resample_or_restart_monitoring(self):
         from unittest.mock import patch
@@ -1067,8 +1138,23 @@ Maximum memory used throughout the entire GRAD-calculation: 215.8 MB
         self.assertEqual(w_neb._neb_table.rowCount(), 3)
         w_neb._switch_view("freq")
         app.processEvents()
-        self.assertEqual(w_neb._freq_table.rowCount(), 2)
-        self.assertEqual(len(w_neb._freq_ir_plot._bars), 2)
+        self.assertFalse(hasattr(w_neb, "_freq_table"))
+        self.assertFalse(hasattr(w_neb, "_freq_ir_plot"))
+        self.assertTrue(w_neb._freq_charts.isHidden())
+        response = parse_snapshot("! Freq\nITERATION 8: ||err||_max = 3.3323e-04 (15.0 sec 30/63 done)\n")
+        w_neb._update_freq(response)
+        self.assertEqual(w_neb._freq_progress.maximum(), 63)
+        self.assertEqual(w_neb._freq_progress.value(), 30)
+        self.assertEqual(w_neb._cp_error._xs, [8.])
+        self.assertEqual(w_neb._cp_time._series[0].ys, [15.])
+        self.assertFalse(w_neb._freq_charts.isHidden())
+        numerical = "! NumFreq\nORCA NUMERICAL FREQUENCIES\n<< Calculating gradient on displaced geometry 12 (of 12) >>\n"
+        w_neb._update_freq(parse_snapshot(numerical))
+        self.assertTrue(w_neb._freq_charts.isHidden())
+        self.assertEqual(w_neb._freq_progress.value(), 11)
+        self.assertEqual(w_neb._cp_time._series, [])
+        w_neb._update_freq(parse_snapshot(numerical + "VIBRATIONAL FREQUENCIES\n"))
+        self.assertEqual(w_neb._freq_progress.value(), 12)
         w_neb.close()
 
         # 5) Pure TD-DFT

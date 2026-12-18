@@ -16,7 +16,7 @@ import numpy as np
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QScrollArea, QHBoxLayout, QHeaderView, QLabel, QPushButton,
-    QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QTabWidget, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from core.elements import atomic_mass, hill_formula, lookup
@@ -288,6 +288,33 @@ def electronic_structure_sections(doc: dict) -> list[tuple[str, list[tuple[str, 
     return out
 
 
+class _WrappedValue(QTextEdit):
+    """Wrap uninterrupted paths without inserting characters into copied text."""
+
+    def __init__(self, value, parent):
+        from PySide6.QtGui import QTextOption
+        from core import ui_tokens as T
+        from display.ui_kit import make_font
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setProperty("literalText", True)
+        self.setFont(make_font(T.FONT_BODY))
+        self.setStyleSheet(f"color: {T.TEXT}; background: transparent; border: none; padding: 0;")
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAnywhere)
+        self.document().setDocumentMargin(0)
+        self.document().documentLayout().documentSizeChanged.connect(self._fit)
+        self.setPlainText(value)
+        self._fit(self.document().size())
+
+    def _fit(self, size):
+        self.setFixedHeight(max(26, math.ceil(size.height()) + 2))
+
+    def text(self):
+        return self.toPlainText()
+
+
 class StructureOverview(QScrollArea):
     """右侧检查器「概览」页：无嵌套描边分区 + PropertyGrid 可复制键值表。"""
 
@@ -302,9 +329,9 @@ class StructureOverview(QScrollArea):
         attach_retranslator(self)
 
     def set_document(self, doc):
+        import html
         import re
         from PySide6.QtGui import QFontMetrics
-        from PySide6.QtWidgets import QFrame
         from core import ui_tokens as T
         from display.ui_kit import PropertyGrid, Section, make_font
 
@@ -317,73 +344,64 @@ class StructureOverview(QScrollArea):
 
         self.values = {}
         symbols = [a["symbol"] for a in doc["geometry"]]
-        counts = Counter(symbols)
         info = molecule_summary(doc)
         charge = info["charge"]
         numbers = [lookup(s)["z"] for s in symbols]
         electrons = sum(numbers) - charge if charge is not None and all(numbers) else None
 
-        # 顶部化学式摘要卡（仅展示醒目分子式，原子数/分子量/总能量统一归入下方规范键值表）
-        if info["formula"]:
-            hero = QFrame(body)
-            hero.setObjectName("overviewHero")
-            hero.setStyleSheet(
-                f"QFrame#overviewHero {{ background: {T.SURFACE_SUNKEN};"
-                f" border: 1px solid {T.LINE}; border-radius: {T.RADIUS_TILE}px; }}"
-            )
-            hv = QVBoxLayout(hero)
-            hv.setContentsMargins(14, 10, 14, 10)
-            hv.setSpacing(0)
-            formula_html = re.sub(r"(\d+)", r"<sub>\1</sub>", info["formula"])
-            lbl_f = QLabel(formula_html, hero)
-            lbl_f.setProperty("literalText", True)
-            lbl_f.setTextFormat(Qt.TextFormat.RichText)
-            lbl_f.setWordWrap(True)
-            lbl_f.setFont(make_font(15.0, 700))
-            lbl_f.setStyleSheet(f"color: {T.TEXT}; background: transparent; border: none;")
-            hv.addWidget(lbl_f)
-            layout.addWidget(hero)
+        formula = re.sub(r"(\d+)", r"<sub>\1</sub>", html.escape(info["formula"]))
+        if charge:
+            magnitude = str(abs(charge)) if abs(charge) != 1 else ""
+            formula += f"<sup>{magnitude}{'+' if charge > 0 else '−'}</sup>"
 
         metrics = QFontMetrics(make_font(T.FONT_BODY))
         label_width = max(T.FORM_LABEL_W, metrics.horizontalAdvance("Multiplicity") + 4)
 
-        def add_section(title, fields, *, literal_values=False):
+        def add_section(title, fields, *, literal_values=False, wrap=False):
             sec = Section(title, parent=body)
             grid = PropertyGrid(sec, label_width=label_width)
             for label, value in fields:
+                if wrap:
+                    w = grid.add_row(tr(label), _WrappedValue(str(value), grid))
+                    self.values[label] = w
+                    continue
                 w = grid.add_row(tr(label), str(value) if value is not None else tr("未指定"))
                 if literal_values and value is not None:
                     w.setProperty("literalText", True)
+                    w.setTextFormat(Qt.TextFormat.RichText if label == "分子式" else Qt.TextFormat.PlainText)
                 self.values[label] = w
             sec.addWidget(grid)
             layout.addWidget(sec)
 
         add_section(tr("分子组成"), [
-            ("分子式", info["formula"]),
+            ("分子式", formula),
             ("原子总数", len(symbols)),
-            ("元素计数", "  ".join(f"{s} × {n}" for s, n in sorted(counts.items()))),
-            ("摩尔质量", f"{info['molecular_weight']:.3f} g/mol"),
+            ("分子量", f"{info['molecular_weight']:.3f}"),
         ], literal_values=True)
         elec_fields = [
             ("总电荷", charge),
             ("自旋多重度", info["multiplicity"]),
             ("电子总数", electrons),
-            ("几何点群", tr("正在识别…")),
+            ("点群", tr("正在识别…")),
         ]
         if info["final_energy"] is not None:
-            elec_fields.append(("总能量", f"{info['final_energy']:.6f} Eh"))
+            elec_fields.append(("能量", f"{info['final_energy']:.6f} Eh"))
         add_section(tr("电子态与对称性"), elec_fields)
         for title, fields in electronic_structure_sections(doc):
             add_section(title, fields)
+        # Keep the input's keyword spelling and order, without comments or coordinate blocks.
+        lines = (doc.get("input_echo") or "").splitlines()
+        keywords = [line.lstrip()[1:].partition("#")[0].strip() for line in lines if line.lstrip().startswith("!")]
+        route = " ".join(filter(None, keywords)) or (doc.get("route") or "").lstrip("! ").strip()
         source = [
             (k, v) for k, v in (
                 ("文件", doc.get("source_name")),
                 ("ORCA 版本", doc.get("orca_version")),
-                ("计算设置", doc.get("route")),
+                ("关键词", route),
             ) if v
         ]
         if source:
-            add_section(tr("计算来源"), source, literal_values=True)
+            add_section(tr("计算来源"), source, wrap=True)
         layout.addStretch(1)
         self.setWidget(body)
 

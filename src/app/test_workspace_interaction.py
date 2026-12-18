@@ -48,6 +48,47 @@ class WorkspaceInteractionTest(unittest.TestCase):
                 return
         self.fail(f"识别 {pg} 超时，显示 {panel.lbl_detected.text()} / {panel.lbl_status.text()}")
 
+    def test_result_tab_priority_and_resize(self):
+        from app.v2_bridge_mixin import _preferred_result
+        for task, expected in [("opt", "opt"), ("irc", "opt"), ("scan", "opt"), ("neb", "opt"),
+                               ("freq", "vib"), ("md", "md"), ("nmr", "nmr"), ("tddft", "uvvis"),
+                               ("epr", "em"), ("sp", "overview")]:
+            self.assertEqual(_preferred_result({"task": task}, {"overview", "orbitals", expected}), expected)
+        combo = {"task": "opt", "route": "PBE0 Opt Freq"}
+        self.assertEqual(_preferred_result(combo, {"overview", "opt"}), "opt")
+        self.assertEqual(_preferred_result(combo, {"overview", "opt", "vib"}), "vib")
+        doc = self.open_file("orca6/h2o_opt_freq_b3lyp.out")
+        w = self.window
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and ("vib" not in w._v2_priority_panel.available_tab_ids()
+                                              or doc.get("loading_results")):
+            QTest.qWait(30)
+        QTest.qWait(160)
+        panel, dock, ws = w._v2_priority_panel, w._v2_priority_dock, w._workspace
+        self.assertEqual(panel.current_tab_id(), "vib")
+        self.assertEqual(w._overview_widget.values["文件"].text(), str(Path(doc["path"]).absolute()))
+        w._show_result_tab("overview")
+        QTest.qWait(80)
+        width = dock.width()
+        start = dock.mapTo(ws, QPoint(-3, 110))
+        end = start - QPoint(65, 0)
+        QTest.mousePress(ws, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(ws, end, delay=40)
+        QTest.qWait(120)
+        QTest.mouseRelease(ws, Qt.MouseButton.LeftButton, pos=end)
+        QTest.qWait(160)
+        self.assertGreater(dock.width(), width + 30)
+        self.assertFalse(dock.isFloating())
+        width = dock.width()
+        w._show_result_tab("vib")
+        w._v2_open_mol_info()
+        QTest.qWait(80)
+        self.assertEqual(dock.width(), width)
+        w._refresh_v2_priority_panel(doc["meta"], doc=doc)
+        QTest.qWait(100)
+        self.assertEqual(dock.width(), width)
+        self.assertEqual(panel.current_tab_id(), "overview")
+
     def test_blank_editor_retries_until_toolbar_is_confirmed(self):
         from display.editor_toolbar import CHOSEN, LAYOUT_KEY
 
@@ -456,8 +497,11 @@ class WorkspaceInteractionTest(unittest.TestCase):
         self.assertTrue(symmetry.isHidden())
         self.assertFalse(w._v2_priority_dock.isHidden())
         self.assertEqual(w._v2_priority_panel.available_tab_ids()[0], "overview")
-        self.assertEqual(w._v2_priority_panel.current_tab_id(), "overview")
+        self.assertEqual(w._v2_priority_panel.current_tab_id(), "vib")
         overview = w._overview_widget
+        buttons["mol_info"].click()
+        self.assertEqual(w._v2_priority_panel.current_tab_id(), "overview")
+        self.assertFalse(w._v2_priority_dock.isHidden())
         buttons["mol_info"].click()
         self.assertTrue(w._v2_priority_dock.isHidden())
         buttons["mol_info"].click()
@@ -654,7 +698,7 @@ class WorkspaceInteractionTest(unittest.TestCase):
         self.assertGreaterEqual(len(tab_ids), 2)
         self.assertEqual(tab_ids[0], "overview")
         self.assertEqual(tab_ids[1], "opt")
-        self.assertEqual(w._v2_priority_panel.current_tab_id(), "overview")
+        self.assertEqual(w._v2_priority_panel.current_tab_id(), "vib" if "vib" in tab_ids else "opt")
 
         # 未进入建模模式时，三维画布右键菜单必须正常构建且无 NameError
         self.assertFalse(w._editing)

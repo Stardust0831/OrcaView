@@ -1969,7 +1969,7 @@ class OrbitalPanel(
         self.cb_atoms.toggled.connect(self.atomsVisibilityChanged.emit)
         toggle_row.addWidget(self.cb_atoms)
 
-        self.cb_pin = QCheckBox(tr("叠加保留"))
+        self.cb_pin = QCheckBox(tr("叠加显示"))
         self.cb_pin.setChecked(False)
         self.cb_pin.setToolTip(tr("切换分析页时保留轨道三维图层，便于叠加对比"))
         self.cb_pin.setStyleSheet(f"font-size: 11px; color: {DIM};")

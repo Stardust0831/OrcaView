@@ -312,10 +312,10 @@ class FrameDotStrip(QWidget):
                 self._select(0)
 
     def _advance(self):
-        if self.track.current < self.track.n_frames - 1:
-            self._select(self.track.current + 1)
-        if self.track.current == self.track.n_frames - 1:
+        if self.track.n_frames < 2:
             self.pause()
+        elif self.is_playing():
+            self._select((self.track.current + 1) % self.track.n_frames)
 
     def _refresh_label(self):
         n = self.track.n_frames

@@ -285,7 +285,7 @@ class VibrationPanel(QWidget):
         self.chk_vectors.toggled.connect(self._on_vectors_toggled)
         disp_row.addWidget(self.chk_vectors)
 
-        self.chk_pin = QCheckBox(tr("叠加保留"))
+        self.chk_pin = QCheckBox(tr("叠加显示"))
         self.chk_pin.setFont(body_font)
         self.chk_pin.setChecked(False)
         self.chk_pin.setToolTip(tr("切换分析页时保留振动位移与箭头"))
@@ -326,7 +326,8 @@ class VibrationPanel(QWidget):
         self.spin_scale = QDoubleSpinBox()
         self.spin_scale.setFont(body_font)
         self.spin_scale.setRange(0.5000, 1.5000)
-        self.spin_scale.setSingleStep(0.001)
+        self.spin_scale.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+        self.spin_scale.setKeyboardTracking(False)
         self.spin_scale.setDecimals(4)
         self.spin_scale.setValue(1.0000)
         self.spin_scale.setFixedWidth(94)

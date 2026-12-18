@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QDockWidget, QHBoxLayout, QLabel, QMainWindow, QStackedWidget, QVBoxLayout, QWidget
-from core.logs import swallowed
 from core.i18n import tr
 from app import theme
 from app.window_constants import BG, BORDER, VIEW_BG
@@ -16,7 +15,12 @@ class WorkspaceMixin:
             return
         ws = QMainWindow()
         ws.setWindowFlags(Qt.Widget)
-        ws.setStyleSheet(f"QMainWindow {{ background: {BG}; }}")
+        ws.setObjectName("analysisWorkspace")
+        ws.setStyleSheet(
+            f"QMainWindow#analysisWorkspace {{ background: {BG}; }}"
+            "QMainWindow#analysisWorkspace::separator { width: 7px; background: transparent; }"
+            f"QMainWindow#analysisWorkspace::separator:hover {{ background: {BORDER}; }}"
+        )
         from display.workspace_docks import configure_workspace
         configure_workspace(ws)
         self._workspace = ws
@@ -192,19 +196,10 @@ class WorkspaceMixin:
                 self._v2_priority_dock.hide()
 
     def _apply_default_dock_widths(self):
-        """给右侧统一结果 dock 设最适默认宽度（约 380px）。"""
-        ws = getattr(self, "_workspace", None)
-        if ws is None:
-            return
-        try:
-            dock = getattr(self, "_v2_priority_dock", None)
-            if dock is not None and not dock.isHidden():
-                ws.resizeDocks([dock], [335], Qt.Horizontal)
-        except Exception:  # noqa: BLE001
-            swallowed("app.main._apply_default_dock_widths")
+        self._ensure_right_dock_width()
 
     def _size_opt_dock(self, width=None):
-        self._ensure_right_dock_width(width or 335)
+        self._ensure_right_dock_width(width)
 
     @staticmethod
     def _pane_hint(layout, text: str):

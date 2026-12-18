@@ -468,7 +468,7 @@ class AnalysisMixin:
         nmr_chk_3d = QCheckBox("3D 标 δ")
         nmr_chk_3d.setToolTip("在三维视图中于对应核上直接标注化学位移 δ (ppm)")
         nmr_bar2.addWidget(nmr_chk_3d)
-        nmr_chk_pin = QCheckBox("叠加保留")
+        nmr_chk_pin = QCheckBox(tr("叠加显示"))
         nmr_chk_pin.setChecked(False)
         nmr_chk_pin.setToolTip("切换分析页时保留 NMR 化学位移三维标注")
         nmr_chk_pin.setStyleSheet("font-size: 10.5px; color: #64748B;")

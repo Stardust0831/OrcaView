@@ -391,7 +391,7 @@ class _ZoomablePlot(QWidget):
         return QSize(120, max(136, super().minimumSizeHint().height()))
 
     def _y_label_margin(self) -> float:
-        return 38.0 if self.width() < 280 else 44.0
+        return 33.0 if self.width() < 280 else 36.0
 
     def _plot_rect(self) -> QRectF:
         left = self._y_label_margin()
@@ -820,8 +820,8 @@ class EnergyPlot(_ZoomablePlot):
             if vals:
                 fm = QFontMetricsF(_ui_font(7.2, mono=True))
                 sample = f"{min(vals):.4f}"
-                return max(46.0, min(88.0, fm.horizontalAdvance(sample) + 14.0))
-        return 44.0
+                return max(40.0, min(86.0, fm.horizontalAdvance(sample) + 10.0))
+        return 36.0
 
     def set_unit(self, unit: str) -> None:
         if unit in ("kcal", "eh") and unit != self._unit:
@@ -1530,10 +1530,11 @@ class OptViewerWidget(QWidget):
             if self.is_path:
                 self._card_energy.set_unit("kcal/mol" if u == "kcal" else "Eh")
             else:
-                self._card_energy.set_unit("|E-E(last)| log" if u == "kcal" else "Eh")
+                self._card_energy.set_unit("|ΔE| · kcal/mol" if u == "kcal" else "Eh")
             self._refresh_card_readouts()
 
-        e_opts = [("kcal", "ΔE kcal" if self.is_path else "|ΔE| log"), ("eh", "Eh")]
+        e_opts = ([("kcal", "ΔE kcal"), ("eh", "Eh")] if self.is_path else
+                  [("kcal", "Log"), ("eh", "Linear")])
         self._energy_switcher, _ = _make_pill_switcher(e_opts, _on_energy_unit, container)
         e_raw_title = {
             "irc": "IRC 路径",
@@ -1543,7 +1544,7 @@ class OptViewerWidget(QWidget):
         self._card_energy = _OptPlotCard(
             e_raw_title,
             self.plot,
-            unit="kcal/mol" if self.is_path else "|E-E(last)| log",
+            unit="kcal/mol" if self.is_path else "|ΔE| · kcal/mol",
             right_widget=self._energy_switcher,
             parent=container,
         )

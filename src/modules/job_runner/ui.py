@@ -24,7 +24,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
+    QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
     QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
 )
@@ -40,7 +40,7 @@ from .charts import (
     COL_AMBER, COL_BLUE, COL_EMERALD, COL_GRAPHITE, COL_INDIGO, COL_ROSE,
     COL_SKY, COL_SLATE, COL_TEAL, COL_VIOLET, EnergyPlot, MemoryModulePlot,
     OptMetricPlot, ProfileLinePlot, ResourceLinePlot, ScfSinglePlot,
-    StickSpectrumPlot, ThresholdMetricPlot, make_nav_icon,
+    DisplacementMap, StickSpectrumPlot, ThresholdMetricPlot, make_nav_icon,
 )
 from .parser import OutMonitor, detect_input_hints, extract_route
 
@@ -83,7 +83,7 @@ QPushButton#jmNavBtn {{
     border: 1px solid transparent;
     border-radius: 6px;
     padding: 4px 13px;
-    font-size: 8.5pt;
+    font-size: 9.5pt;
     font-weight: 500;
 }}
 QPushButton#jmNavBtn[compact="true"] {{
@@ -748,11 +748,11 @@ class JobRunnerWindow(
         self._log_rendered_mode = ""
         self._log_rendered_query = ""
         self._log_appended_chars = 0
-        self._footer_raw_text = tr("点击优化点锁定该步并同步 SCF · ←/→ 切步 · 滚轮缩放 · 双击复位")
+        self._footer_raw_text = tr("左键平移 · 滚轮缩放 · 右键框选放大 · 双击复位")
 
         self._title_suffix = f"SSH · {remote.name}" if remote else p.name
         self.setWindowTitle(tr("ORCA 作业监控") + " — " + self._title_suffix)
-        self.resize(1060, 660)
+        self.resize(1166, 660)
         self.setMinimumSize(880, 570)
 
         self._build_ui()
@@ -1047,9 +1047,9 @@ class JobRunnerWindow(
         """三级顶栏自适应排版：1) 宽裕单行 → 2) 紧凑压缩单行 → 3) 状态与步骤胶囊折入文件名下方双行并加高顶栏。"""
         if not hasattr(self, "_hdr_frame"):
             return
-        avail_w = int(self.width() or self._hdr_frame.width() or 1060)
+        avail_w = int(self.width() or self._hdr_frame.width() or 1166)
         if avail_w <= 100:
-            avail_w = max(880, int(self._hdr_frame.width() or 1060))
+            avail_w = max(880, int(self._hdr_frame.width() or 1166))
 
         fm_name = self._lbl_job_name.fontMetrics()
         full_name_w = int(fm_name.horizontalAdvance(self._full_job_name)) + 4
@@ -1138,11 +1138,11 @@ class JobRunnerWindow(
 
         def _on_energy_unit(u: str) -> None:
             self.energy_plot.set_unit(u)
-            self._card_energy.set_unit("|E-E(last)| log" if u == "kcal" else "Eh")
+            self._card_energy.set_unit("|ΔE| · kcal/mol" if u == "kcal" else "Eh")
 
-        e_sw, _ = _make_pill_switcher([("kcal", "|ΔE| log"), ("eh", "Eh")], _on_energy_unit, page)
+        e_sw, _ = _make_pill_switcher([("kcal", "Log"), ("eh", "Linear")], _on_energy_unit, page)
         self._card_energy = _PlotCard(
-            tr("电子能量"), self.energy_plot, unit="|E-E(last)| log", right_widget=e_sw, parent=page
+            tr("电子能量"), self.energy_plot, unit="|ΔE| · kcal/mol", right_widget=e_sw, parent=page
         )
         grid.addWidget(self._card_energy, 0, 0)
 
@@ -1338,25 +1338,42 @@ class JobRunnerWindow(
 
     def _build_freq_page(self) -> QWidget:
         page = QWidget(self)
-        grid = QGridLayout(page)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        self._freq_progress = QProgressBar(page)
+        self._freq_progress.setTextVisible(False)
+        self._freq_progress.setFixedHeight(9)
+        self._freq_progress.setStyleSheet(
+            f"QProgressBar {{ background: {T.SURFACE_SUNKEN}; border: none; border-radius: 4px; }}"
+            f"QProgressBar::chunk {{ background: {T.ACCENT}; border-radius: 4px; }}"
+        )
+        self._freq_status = _PlotCard(tr("频率计算进度"), self._freq_progress, parent=page)
+        layout.addWidget(self._freq_status)
+        self._freq_charts = QWidget(page)
+        grid = QGridLayout(self._freq_charts)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(10)
-
-        self._freq_ir_plot = StickSpectrumPlot(empty_msg=tr("等待振动频率输出…"), parent=page)
-        self._card_freq_ir = _PlotCard(tr("红外吸收棒谱"), self._freq_ir_plot, unit="cm⁻¹", parent=page)
-        grid.addWidget(self._card_freq_ir, 0, 0)
-
-        self._freq_table = self._make_table(
-            [tr("编号"), tr("波数 (cm⁻¹)"), tr("IR 强度 (km/mol)"), tr("状态")],
-            selectable=False,
-        )
-        self._card_freq_tbl = _PlotCard(tr("简正振动模式"), self._freq_table, unit="", parent=page)
-        grid.addWidget(self._card_freq_tbl, 1, 0)
-
-        self._wire_sync_group([self._freq_ir_plot])
-        grid.setColumnStretch(0, 1)
-        grid.setRowStretch(0, 3)
-        grid.setRowStretch(1, 2)
+        self._cp_error = ThresholdMetricPlot(parent=page)
+        self._cp_done = ProfileLinePlot(parent=page)
+        self._cp_time = ProfileLinePlot(parent=page)
+        self._cp_error_card = _PlotCard(tr("最大残差"), self._cp_error, unit="‖err‖ₘₐₓ · log", parent=page)
+        self._cp_done_card = _PlotCard(tr("已收敛方程"), self._cp_done, unit="CP-SCF", parent=page)
+        self._cp_time_card = _PlotCard(tr("单次迭代耗时"), self._cp_time, unit="s", parent=page)
+        grid.addWidget(self._cp_error_card, 0, 0, 2, 1)
+        grid.addWidget(self._cp_done_card, 0, 1)
+        grid.addWidget(self._cp_time_card, 1, 1)
+        grid.setColumnStretch(0, 5)
+        grid.setColumnStretch(1, 4)
+        layout.addWidget(self._freq_charts, 1)
+        self._wire_sync_group([self._cp_error, self._cp_done, self._cp_time])
+        self._displacements = DisplacementMap(page)
+        self._displacement_card = _PlotCard(tr("数值位移"), self._displacements, parent=page)
+        layout.addWidget(self._displacement_card, 1)
+        self._freq_idle = QLabel(page)
+        self._freq_idle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._freq_idle.setStyleSheet(f"color: {T.TEXT_2}; font-size: 11pt;")
+        layout.addWidget(self._freq_idle, 1)
         return page
 
     def _build_tddft_page(self) -> QWidget:
@@ -1819,22 +1836,16 @@ class JobRunnerWindow(
         self._lbl_hover.setText(elided)
 
     def _default_footer_for_tab(self) -> str:
-        tab = self._active_tab
-        if tab == "irc":
-            return tr("点击IRC路径点同步结构 · 左键拖框放大 · 右键复位")
-        if tab == "scan":
-            return tr("点击扫描步查看步内优化并同步结构 · 左键拖框放大 · 右键复位")
-        if tab == "neb":
-            return tr("点击NEB像点或表格行同步三维结构 · 滚轮缩放 · 双击复位")
-        if tab == "freq":
-            return tr("红外棒谱：红色虚频 / 蓝色实频 · 滚轮缩放 · 右键复位")
-        if tab == "tddft":
-            return tr("激发态吸收谱：纵轴为振子强度 f · 滚轮缩放 · 右键复位")
-        if tab == "md":
-            return tr("分子动力学轨迹实时监控 · 滚轮缩放 · 右键复位")
-        if tab == "scf" and "opt" not in self._visible_nav_keys:
-            return tr("单点计算 SCF 实时收敛监控 · 滚轮缩放 · 双击复位")
-        return tr("点击优化点锁定该步并同步 SCF · ←/→ 切步 · 滚轮缩放 · 双击复位")
+        if self._active_tab == "log":
+            return tr("实时日志")
+        if self._active_tab == "freq" and not (self._last_snap or {}).get("freq", {}).get("iterations"):
+            return tr("运行状态以输出文件为准")
+        gesture = tr("左键平移 · 滚轮缩放 · 右键框选放大 · 双击复位")
+        if self._active_tab == "opt":
+            return tr("单击选步 · ←/→ 切步") + " · " + gesture
+        if self._active_tab in ("irc", "scan", "neb"):
+            return tr("单击同步结构") + " · " + gesture
+        return gesture
 
     def _update_selected_footer(self, snap: dict) -> None:
         if self._active_tab == "opt":
@@ -2172,6 +2183,8 @@ class JobRunnerWindow(
         else:
             primary = "scf"
 
+        if primary == "opt" and "freq" in tabs and freq_info.get("phase") and snap.get("converged"):
+            primary = "freq"
         tabs.extend(("scf", "resources", "log"))
         return tuple(dict.fromkeys(tabs)), primary
 
@@ -2384,7 +2397,7 @@ class JobRunnerWindow(
             done_ok = True
             done_lbl = tr("✓ 已完成") + elapsed_tag
             dot, txt, fg, bg, bd = (T.SUCCESS, done_lbl, T.SUCCESS_HOVER, T.SUCCESS_SOFT, T.SUCCESS_BORDER)
-        elif converged:
+        elif converged and not snap.get("has_freq"):
             done_ok = True
             dot, txt, fg, bg, bd = (T.SUCCESS, tr("✓ 已收敛"), T.SUCCESS_HOVER, T.SUCCESS_SOFT, T.SUCCESS_BORDER)
         elif self.is_inp and not os.path.isfile(self.output_path):
@@ -2618,7 +2631,9 @@ class JobRunnerWindow(
         mode = sd.get("mode") or "relaxed"
         coord_lbl = sd.get("coord_label") or tr("坐标值")
 
-        use_int = all(s.get("coord_val") is None for s in steps)
+        # Signed scan coordinates remain in the tooltip and table. Plot by step
+        # when a dihedral would otherwise fall outside the nonnegative axis.
+        use_int = any(s.get("coord_val") is None or s["coord_val"] < 0 for s in steps)
         valid_e = [float(s["energy"]) for s in steps if s.get("energy") is not None]
         ref_e = min(valid_e) if valid_e else 0.0
         pts: list[dict] = []
@@ -2907,81 +2922,70 @@ class JobRunnerWindow(
 
     def _update_freq(self, snap: dict) -> None:
         fq = snap.get("freq") or {}
-        vals = fq.get("frequencies") or []
-        peaks = fq.get("ir_peaks") or []
-        nf_done = int(fq.get("numfreq_done") or 0)
-        nf_tot = int(fq.get("numfreq_total") or 0)
-
-        sticks: list[dict] = []
-        if peaks:
-            for pk in peaks:
-                fv = float(pk.get("freq") or 0.0)
-                inten = float(pk.get("int_km") or 0.0)
-                is_imag = fv < -0.5
-                sticks.append({
-                    "x": fv,
-                    "y": inten,
-                    "color": COL_ROSE if is_imag else COL_BLUE,
-                    "hover": f"Mode {pk.get('mode', '?')} · {fv:.1f} cm⁻¹ · IR {inten:.2f} km/mol",
-                })
-        elif vals:
-            for idx_v, fv in enumerate(vals, 1):
-                is_imag = float(fv) < -0.5
-                sticks.append({
-                    "x": float(fv),
-                    "y": 1.0,
-                    "color": COL_ROSE if is_imag else COL_BLUE,
-                    "hover": f"Mode {idx_v} · {float(fv):.1f} cm⁻¹",
-                })
-        self._freq_ir_plot.set_sticks(sticks)
-
-        rows_src = peaks if peaks else [{"mode": i, "freq": f, "int_km": None} for i, f in enumerate(vals, 1)]
-        self._freq_table.setUpdatesEnabled(False)
-        try:
-            self._freq_table.setRowCount(len(rows_src))
-            mono = _ui_font(8.3, mono=True)
-            for r_i, item in enumerate(rows_src):
-                fv = float(item.get("freq") or 0.0)
-                ikm = item.get("int_km")
-                if fv < -0.5:
-                    st_lbl, st_col = tr("虚频"), COL_ROSE
-                elif abs(fv) < 1.0:
-                    st_lbl, st_col = tr("平转"), COL_SLATE
-                else:
-                    st_lbl, st_col = tr("实频"), COL_EMERALD
-                cells = [
-                    str(item.get("mode", r_i + 1)),
-                    f"{fv:.2f}",
-                    f"{float(ikm):.2f}" if ikm is not None else "—",
-                    st_lbl,
-                ]
-                for c_i, text in enumerate(cells):
-                    it = QTableWidgetItem(text)
-                    if c_i in (0, 1, 2):
-                        it.setFont(mono)
-                    if c_i == 3 or fv < -0.5:
-                        it.setForeground(QColor(st_col))
-                    self._freq_table.setItem(r_i, c_i, it)
-        finally:
-            self._freq_table.setUpdatesEnabled(True)
-
-        imag_cnt = int(fq.get("imaginary") or 0)
-        if rows_src:
-            max_pk = max(peaks, key=lambda p: float(p.get("int_km") or 0.0)) if peaks else None
-            self._card_freq_ir.set_readout(
-                tr("{n} 个模态").format(n=len(rows_src)),
-                "warn" if imag_cnt > 0 else "ok",
-                badge=tr("{m} 个虚频").format(m=imag_cnt) if imag_cnt > 0 else tr("无虚频"),
-                sub=tr("最高峰 {f:.1f} cm⁻¹").format(f=float(max_pk["freq"])) if max_pk else "",
-            )
-            self._card_freq_tbl.set_readout(tr("{n} 个模态").format(n=len(rows_src)), "neutral")
-        elif nf_tot > 0:
-            msg = tr("数值频率进度 {d}/{t}").format(d=nf_done, t=nf_tot)
-            self._card_freq_ir.set_readout(msg, "blue", badge=tr("进行中"))
-            self._card_freq_tbl.set_readout(msg, "blue")
+        rows = fq.get("iterations") or []
+        phase = fq.get("phase")
+        current = fq.get("numfreq_current")
+        numerical = current is not None or phase == "numerical"
+        stage = {
+            "geometry": tr("准备几何扰动"), "response": tr("求解响应方程"),
+            "solved": tr("响应方程求解完成"), "numerical": tr("数值梯度计算"),
+            "hessian": tr("组装 Hessian 矩阵"), "diagonalize": tr("求解简正模式"),
+            "output": tr("写入频率"), "written": tr("频率已输出"),
+        }.get(phase, tr("等待频率计算"))
+        if snap.get("error_terminated"):
+            stage = tr("计算异常结束")
+        elif snap.get("terminated") and (phase == "written" or fq.get("found")):
+            stage = tr("已完成")
+        last = rows[-1] if rows else {}
+        total = last.get("total") if rows else fq.get("numfreq_total")
+        count = last.get("done") if rows else current
+        summary = ""
+        if count is not None:
+            title = tr("当前位移") if numerical else tr("已收敛方程")
+            summary = f"{title}  {count}" + (f" / {total}" if total else "")
+        # 'Calculating gradient ... n (of N)' announces a start, not completion.
+        completed = (max(0, count - 1) if numerical and count is not None and
+                     phase == "numerical" else count)
+        if not total or completed is None:
+            self._freq_progress.hide()
         else:
-            self._card_freq_ir.set_readout("—")
-            self._card_freq_tbl.set_readout("—")
+            self._freq_progress.show()
+            self._freq_progress.setRange(0, total)
+            self._freq_progress.setValue(min(total, completed))
+        tone = "err" if snap.get("error_terminated") else "ok" if snap.get("terminated") else "blue"
+        self._freq_status.set_readout(stage, tone, sub=summary)
+        self._freq_charts.setVisible(bool(rows))
+        show_grid = bool(numerical and total and current is not None)
+        self._displacement_card.setVisible(show_grid)
+        self._freq_idle.setVisible(not rows and not show_grid)
+        if show_grid:
+            self._displacements.set_progress(current, total, phase != "numerical")
+            self._displacement_card.set_readout(tr("已完成 {n} 个位移", n=completed),
+                                                sub=tr("方格编号为起始位移序号"))
+        if not rows:
+            self._freq_idle.setText(summary or stage)
+            if self._cp_error._series:
+                self._cp_error.set_metrics([])
+                self._cp_time.set_profile([])
+                self._cp_done.set_profile([])
+            return
+        xs = [r["iteration"] for r in rows]
+        self._cp_done._y_fixed = (0.0, total * 1.05)
+        self._cp_time._y_fixed = (0.0, max(0.1, max(r["seconds"] for r in rows) * 1.1))
+        self._cp_error.set_metrics([dict(name="‖err‖ max", xs=xs,
+                                         raw_vals=[r["error"] for r in rows], color=COL_GRAPHITE)])
+        self._cp_error_card.set_readout(f'{last["error"]:.4e}', sub=tr("迭代 {i}", i=xs[-1]))
+        self._cp_done_card.set_readout(f"{count} / {total}", "ok" if count == total else "blue",
+                                      sub=f"{100 * count / total:.1f}%")
+        elapsed = fq.get("response_seconds")
+        if elapsed is None:
+            elapsed = sum(r["seconds"] for r in rows)
+        self._cp_time_card.set_readout(f'{last["seconds"]:.1f} s', sub=tr("累计 {t:.1f} s", t=elapsed))
+        for plot, key in ((self._cp_done, "done"), (self._cp_time, "seconds")):
+            points = [dict(x=r["iteration"], step=r["iteration"], y=r[key],
+                           hover=(f'#{r["iteration"]} · {r["done"]}/{r["total"]} · '
+                                  f'‖err‖ max {r["error"]:.4e} · {r["seconds"]:.1f} s')) for r in rows]
+            plot.set_profile(points, val_label=key)
 
     def _update_tddft(self, snap: dict) -> None:
         states = snap.get("tddft") or []

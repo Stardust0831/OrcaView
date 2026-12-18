@@ -100,7 +100,7 @@ class ChargeAnalysisTests(unittest.TestCase):
         w.combo_dipole_origin.setCurrentIndex(1)
         self.assertEqual(dips[-1][2], "mass")
 
-        # 7) 点击行发射 0-based atom_selected 信号 & 「叠加保留」开关与自动清理
+        # 7) 点击行发射 0-based atom_selected 信号 & 「叠加显示」开关与自动清理
         picked = []
         w.atom_selected.connect(picked.append)
         w._on_row_clicked(0, 0)

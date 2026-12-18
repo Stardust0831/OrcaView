@@ -75,7 +75,13 @@ class DisplayTests(unittest.TestCase):
         strip.btn_play.click()
         strip._advance()
         self.assertEqual(picked[-1], 239)
+        self.assertTrue(strip.is_playing())
+        strip._advance()
+        self.assertEqual(picked[-2:], [239, 0])
+        strip._on_pick(5)
         self.assertFalse(strip.is_playing())
+        strip._advance()
+        self.assertEqual(picked[-1], 5)
 
     def test_left_sidebar_and_right_priority_panel(self):
         _ensure_app()

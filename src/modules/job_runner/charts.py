@@ -272,6 +272,46 @@ class _BarItem:
     label: str = ""
 
 
+class DisplacementMap(QWidget):
+    """Compact numbered gradient steps. Large jobs are grouped by pixel budget."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._started, self._total, self._finished = 0, 0, False
+
+    def set_progress(self, started: int, total: int, finished: bool):
+        self._started, self._total, self._finished = started, total, finished
+        self.update()
+
+    def paintEvent(self, _ev):
+        if not self._total:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        area = QRectF(self.rect()).adjusted(12, 10, -12, -10)
+        cols = min(self._total, max(1, int(area.width() / 52)))
+        capacity = cols * max(1, int(area.height() / 38))
+        stride = max(1, math.ceil(self._total / capacity))
+        cells = math.ceil(self._total / stride)
+        rows = math.ceil(cells / cols)
+        w, h = min(76., area.width() / cols), min(56., area.height() / rows)
+        top = area.center().y() - rows * h / 2
+        left = area.center().x() - cols * w / 2
+        p.setFont(_font(8.5, mono=True))
+        for i in range(cells):
+            start = i * stride + 1
+            end = min(start + stride - 1, self._total)
+            done = end < self._started or (self._finished and end <= self._started)
+            active = not done and start <= self._started <= end
+            rect = QRectF(left + i % cols * w, top + i // cols * h, w, h).adjusted(3, 3, -3, -3)
+            p.setPen(QPen(QColor(T.ACCENT if active else T.LINE), 1))
+            p.setBrush(QColor(T.ACCENT if active else T.SUCCESS_SOFT if done else T.SURFACE_SUNKEN))
+            p.drawRoundedRect(rect, 5, 5)
+            p.setPen(QColor(T.SURFACE if active else T.SUCCESS_HOVER if done else T.TEXT_MUTED))
+            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, str(start))
+        p.end()
+
+
 class _CanvasChart(QWidget):
     """精密科研交互画布（多层发光曲线、悬停同步光晕、黑曜石选步浮标）。"""
 
@@ -311,6 +351,9 @@ class _CanvasChart(QWidget):
         self._y2min, self._y2max = 0.0, 1.0
         self._auto_bounds = (0.0, 1.0, 0.0, 1.0)
         self._zoomed = False
+        self._auto_y2 = (0.0, 1.0)
+        self._box_start: QPointF | None = None
+        self._box_end: QPointF | None = None
         self._press_pos: QPointF | None = None
         self._drag_last: QPointF | None = None
         self._dragged: bool = False
@@ -338,7 +381,7 @@ class _CanvasChart(QWidget):
             y0_i = math.floor(self._ymin)
             y1_i = math.ceil(self._ymax)
             span_i = max(1, y1_i - y0_i)
-            stride = 1 if span_i <= 5 else 2
+            stride = max(1, math.ceil(span_i / 5))
             y_ticks = [
                 float(k) for k in range(y0_i, y1_i + 1, stride)
                 if self._ymin - 0.01 <= k <= self._ymax + 0.01
@@ -434,9 +477,8 @@ class _CanvasChart(QWidget):
 
         if not xs or (not ys and not ys2):
             self._auto_bounds = (0.0, 1.0, 0.0, 1.0)
-            self._y2min, self._y2max = 0.0, 1.0
-            if not self._zoomed:
-                self._xmin, self._xmax, self._ymin, self._ymax = self._auto_bounds
+            self._auto_y2 = (0.0, 1.0)
+            self.reset_view()
             return
         if not ys:
             ys = [0.0, 1.0]
@@ -471,6 +513,7 @@ class _CanvasChart(QWidget):
                     y0 -= pad_y
                     y1 += pad_y
 
+        old_y2 = self._y2min, self._y2max
         if self._y2_fixed is not None:
             self._y2min, self._y2max = self._y2_fixed
         elif ys2:
@@ -483,12 +526,18 @@ class _CanvasChart(QWidget):
         else:
             self._y2min, self._y2max = 0.0, 1.0
 
-        self._auto_bounds = (x0, x1, y0, y1)
-        if not self._zoomed:
+        self._auto_y2 = self._y2min, self._y2max
+        self._auto_bounds = (max(0., x0), max(1e-9, x1), y0, y1)
+        if self._zoomed:
+            self._y2min, self._y2max = old_y2
+        else:
             self._xmin, self._xmax, self._ymin, self._ymax = self._auto_bounds
 
     def reset_view(self) -> None:
         self._zoomed = False
+        self._box_start = self._box_end = None
+        self._press_pos = self._drag_last = None
+        self._y2min, self._y2max = self._auto_y2
         self._xmin, self._xmax, self._ymin, self._ymax = self._auto_bounds
         self.update()
 
@@ -897,52 +946,79 @@ class _CanvasChart(QWidget):
                         s.name,
                     )
 
+        if self._box_start is not None and self._box_end is not None:
+            box = QRectF(self._box_start, self._box_end).normalized().intersected(r)
+            tint = QColor(T.ACCENT)
+            tint.setAlpha(34)
+            p.setPen(QPen(QColor(T.ACCENT), 1.2, Qt.PenStyle.DashLine))
+            p.setBrush(tint)
+            p.drawRect(box)
         p.end()
 
     # ------------------------------------------------------------ 交互
 
-    def wheelEvent(self, ev) -> None:
-        if not self._has_data():
+    def _set_view(self, x0, x1, y0, y1) -> None:
+        # Zoom and pan share the same limits, including both resource chart ordinates.
+        if x1 <= x0 or y1 <= y0 or not all(map(math.isfinite, (x0, x1, y0, y1))):
             return
-        r = self._plot_rect()
-        pos = ev.position()
-        if not r.contains(pos):
+        ax, bx, ay, by = self._auto_bounds
+        if self._y_mode == "log_sci" and (y0 < -300 or y1 > 300):
             return
-        cx, cy = self._to_data(pos, r)
-        factor = 0.82 if ev.angleDelta().y() > 0 else 1.22
-        self._xmin = cx + (self._xmin - cx) * factor
-        self._xmax = cx + (self._xmax - cx) * factor
-        self._ymin = cy + (self._ymin - cy) * factor
-        self._ymax = cy + (self._ymax - cy) * factor
+        if not (1e-7 <= (x1 - x0) / max(1e-30, bx - ax) <= 1e4 and
+                1e-7 <= (y1 - y0) / max(1e-30, by - ay) <= 1e4):
+            return
+        if self._has_y2():
+            slope = (self._y2max - self._y2min) / (self._ymax - self._ymin)
+            self._y2max = self._y2min + (y1 - self._ymin) * slope
+            self._y2min += (y0 - self._ymin) * slope
+        self._xmin, self._xmax = max(0., x0), x1 - min(0., x0)
+        self._ymin, self._ymax = y0, y1
         self._zoomed = True
         self.update()
 
+    def wheelEvent(self, ev) -> None:
+        r = self._plot_rect()
+        delta = ev.angleDelta().y() or ev.pixelDelta().y()
+        if not self._has_data() or not r.contains(ev.position()) or not delta:
+            ev.ignore()
+            return
+        cx, cy = self._to_data(ev.position(), r)
+        factor = 0.82 ** max(-4., min(4., delta / 120.))
+        self._set_view(cx + (self._xmin - cx) * factor, cx + (self._xmax - cx) * factor,
+                       cy + (self._ymin - cy) * factor, cy + (self._ymax - cy) * factor)
+        ev.accept()
+
     def mousePressEvent(self, ev) -> None:
-        if ev.button() == Qt.MouseButton.LeftButton and self._has_data():
-            self._press_pos = ev.position()
-            self._drag_last = ev.position()
-            self._dragged = False
+        if self._has_data() and self._plot_rect().contains(ev.position()):
+            if ev.button() == Qt.MouseButton.RightButton:
+                self._box_start = self._box_end = ev.position()
+                self.setCursor(Qt.CursorShape.CrossCursor)
+                ev.accept()
+                return
+            if ev.button() == Qt.MouseButton.LeftButton:
+                self._press_pos = self._drag_last = ev.position()
+                self._dragged = False
+                ev.accept()
+                return
         super().mousePressEvent(ev)
 
     def mouseMoveEvent(self, ev) -> None:
         pos = ev.position()
         r = self._plot_rect()
+        if self._box_start is not None:
+            self._box_end = pos
+            self.update()
+            ev.accept()
+            return
         if self._drag_last is not None and self._press_pos is not None:
-            dist = (pos - self._press_pos).manhattanLength()
-            if dist >= 5.0:
+            if self._dragged or (pos - self._press_pos).manhattanLength() >= 4.:
                 self._dragged = True
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
-                dx_px = pos.x() - self._drag_last.x()
-                dy_px = pos.y() - self._drag_last.y()
+                dx = (self._drag_last.x() - pos.x()) / r.width() * (self._xmax - self._xmin)
+                dy = (pos.y() - self._drag_last.y()) / r.height() * (self._ymax - self._ymin)
                 self._drag_last = pos
-                dx = -(dx_px / max(1.0, r.width())) * (self._xmax - self._xmin)
-                dy = (dy_px / max(1.0, r.height())) * (self._ymax - self._ymin)
-                self._xmin += dx
-                self._xmax += dx
-                self._ymin += dy
-                self._ymax += dy
-                self._zoomed = True
-                self.update()
+                self._set_view(self._xmin + dx, self._xmax + dx, self._ymin + dy, self._ymax + dy)
+                ev.accept()
                 return
         if self._has_data() and r.contains(pos):
             if self._selectable and self._drag_last is None:
@@ -961,6 +1037,18 @@ class _CanvasChart(QWidget):
         super().mouseMoveEvent(ev)
 
     def mouseReleaseEvent(self, ev) -> None:
+        if ev.button() == Qt.MouseButton.RightButton and self._box_start is not None:
+            r = self._plot_rect()
+            box = QRectF(self._box_start, ev.position()).normalized().intersected(r)
+            self._box_start = self._box_end = None
+            self.unsetCursor()
+            if box.width() >= 5 and box.height() >= 5:
+                x0, y0 = self._to_data(box.bottomLeft(), r)
+                x1, y1 = self._to_data(box.topRight(), r)
+                self._set_view(x0, x1, y0, y1)
+            self.update()
+            ev.accept()
+            return
         if ev.button() == Qt.MouseButton.LeftButton and self._press_pos is not None:
             was_drag = self._dragged
             self._press_pos = None
@@ -977,7 +1065,10 @@ class _CanvasChart(QWidget):
         super().mouseReleaseEvent(ev)
 
     def mouseDoubleClickEvent(self, ev) -> None:
-        self.reset_view()
+        if ev.button() == Qt.MouseButton.LeftButton:
+            self.reset_view()
+            ev.accept()
+            return
         super().mouseDoubleClickEvent(ev)
 
     def leaveEvent(self, ev) -> None:
