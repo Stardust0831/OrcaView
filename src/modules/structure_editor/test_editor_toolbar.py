@@ -1,6 +1,7 @@
 """Layout, input ownership and real placement regressions, without a GL context."""
 from __future__ import annotations
 
+import math
 import os
 import tempfile
 import unittest
@@ -475,7 +476,7 @@ class EditorToolbarTests(unittest.TestCase):
             self.assertFalse(vc._history)
             self.assertEqual(vc._place_mode, "ring")
 
-    def test_exclusions_and_trigger_at_screen_edge(self):
+    def test_wheel_trigger_exclusions(self):
         box = QLineEdit(self.host)
         box.show()
         box.setFocus()
@@ -487,18 +488,60 @@ class EditorToolbarTests(unittest.TestCase):
         self.assertTrue(self.ctrl._allowed())
         modified = QKeyEvent(QEvent.KeyPress, Qt.Key_Tab, Qt.ControlModifier)
         self.assertFalse(self.ctrl.eventFilter(self.host, modified))
+
+    def test_full_circle_keeps_directions_and_press_cancel_at_every_edge(self):
         rect = self.pal.screen().availableGeometry()
-        for point in (rect.topLeft(), rect.bottomRight()):
-            wheel = ToolWheel(self.pal, "element", point)
-            self.assertTrue(rect.contains(wheel.geometry()))
+        for group in ("bond_len", "element", "ring"):
+            reference = ToolWheel(self.pal, group, rect.center())
+            self.assertEqual(reference.center, rect.center())
+            rim = math.ceil(reference.MAIN_RADIUS * reference.factor)
+            for x in (rect.left(), rect.center().x(), rect.right()):
+                for y in (rect.top(), rect.center().y(), rect.bottom()):
+                    point = QPoint(x, y)
+                    with self.subTest(group=group, x=x, y=y):
+                        wheel = ToolWheel(self.pal, group, point)
+                        self.assertEqual(wheel.origin, point)
+                        self.assertTrue(rect.contains(wheel.geometry()))
+                        self.assertTrue(wheel.geometry().contains(wheel.center - QPoint(rim, rim)))
+                        self.assertTrue(wheel.geometry().contains(wheel.center + QPoint(rim-1, rim-1)))
+                        self.assertAlmostEqual(wheel.step * len(wheel.choices), math.tau)
+                        self.assertEqual(wheel._angles, reference._angles)
+                        self.assertEqual([c.key for c in wheel.choices], [c.key for c in reference.choices])
+                        for i, angle in enumerate(wheel._angles):
+                            hit = wheel.center + polar(angle, wheel._main_r * wheel.factor).toPoint()
+                            self.assertTrue(rect.contains(hit))
+                            wheel.track(hit)
+                            self.assertEqual(wheel.index, i)
+                        for cancel in (wheel.center, point):
+                            wheel.track(cancel)
+                            self.assertIsNone(wheel.selection())
+                        wheel.deleteLater()
+            # The outer submenu must not push an otherwise visible main circle away.
+            point = QPoint(rect.center().x(), rect.bottom() + 1 - rim)
+            wheel = ToolWheel(self.pal, group, point)
             self.assertEqual(wheel.center, point)
+            wheel.deleteLater()
+            reference.deleteLater()
+
+    def test_corner_secondary_choices_stay_accessible_without_moving_main_circle(self):
+        rect = self.pal.screen().availableGeometry()
+        for point in (rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()):
+            wheel = ToolWheel(self.pal, "element", point)
+            center = QPoint(wheel.center)
+            tested = 0
             for i, angle in enumerate(wheel._angles):
-                hit = point + polar(angle, wheel._main_r * wheel.factor).toPoint()
-                self.assertTrue(rect.contains(hit))
-                wheel.track(hit)
-                self.assertEqual(wheel.index, i)
-            wheel.track(point)
-            self.assertIsNone(wheel.selection())
+                wheel.track(center + polar(angle, wheel._main_r * wheel.factor).toPoint())
+                wheel.track(center + polar(angle, (wheel.MAIN + 5) * wheel.factor).toPoint())
+                self.assertEqual(wheel.center, center)
+                for j in range(len(wheel.details)):
+                    tested += 1
+                    ray = wheel._detail_angles[j]
+                    hit = center + polar(ray, wheel._outer_r * wheel.factor).toPoint()
+                    self.assertTrue(wheel.geometry().contains(hit))
+                    wheel.track(hit)
+                    self.assertEqual((wheel.index, wheel.detail), (i, j))
+                    self.assertEqual(wheel.selection(), (wheel.choices[i].key, wheel.details[j].key))
+            self.assertGreater(tested, 0)
             wheel.deleteLater()
 
     def test_element_defaults_and_remembered_direction(self):

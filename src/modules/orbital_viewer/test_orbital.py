@@ -383,6 +383,8 @@ class PerformanceTests(unittest.TestCase):
         w = OrbitalLevelListWidget()
         self.addCleanup(w.close)
         w.set_entries(entries)
+        self.assertEqual(w.align_mode, "auto")
+        w.set_align_mode("index")
         self.assertEqual(w.align_mode, "index")
         for limited in (True, False, True):
             w.set_frontier_only(limited)
@@ -467,6 +469,8 @@ class PerformanceTests(unittest.TestCase):
         w.set_entries(entries)
         self.assertEqual(w.stack.currentIndex(), 1)
         self.assertNotIn("SOMO", w.lbl_gap.text())
+        self.assertNotEqual(w._dual_cell_by_idx[1][0], w._dual_cell_by_idx[4][0])
+        w.set_align_mode("index")
         self.assertEqual(w._dual_cell_by_idx[1][0], w._dual_cell_by_idx[4][0])
         self.assertEqual(w.orbital_tag(4), "MO2b_LUMO")
         w.select_orbital(4, emit=True)

@@ -1090,6 +1090,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
 
     def closeEvent(self, event):
         self._closed = True
+        self.levels_widget.stop_matching()
         self._prefetch_gen += 1
         self._invalidate_render()
         if getattr(self, "_disk_cache", None) is not None:
@@ -1345,7 +1346,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
 
     def _populate(self):
         entries = _molden_to_entries(self.molden, self._disk_cache, self.grid)
-        self.levels_widget.set_entries(entries)
+        self.levels_widget.set_entries(entries, wavefunction=self.molden)
 
     def _select_initial(self):
         idx = self.molden.homo_index()
@@ -1800,6 +1801,7 @@ class OrbitalPanel(
 
     def stop_background(self) -> None:
         self._closed = True
+        self.levels_widget.stop_matching()
         self._prefetch_gen += 1
         self._invalidate_render()
         if getattr(self, "_disk_cache", None) is not None:
@@ -2396,7 +2398,7 @@ class OrbitalPanel(
 
     def _populate(self):
         entries = _molden_to_entries(self.molden, self._disk_cache, self.grid)
-        self.levels_widget.set_entries(entries)
+        self.levels_widget.set_entries(entries, wavefunction=self.molden)
 
     def _select_initial(self):
         idx = self.molden.homo_index()

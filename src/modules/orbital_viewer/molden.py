@@ -78,6 +78,13 @@ class Orbital:
     def is_loaded(self) -> bool:
         return self._coeffs is not None
 
+    def transient_coeffs(self) -> np.ndarray:
+        """Read for a one-time basis transformation without populating the render cache."""
+        loader = self._loader
+        if self._coeffs is None and loader is not None:
+            return loader()
+        return self.coeffs
+
     @property
     def coeffs(self) -> np.ndarray:
         if self._coeffs is None and self._loader is not None:
