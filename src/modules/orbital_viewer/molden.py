@@ -147,13 +147,11 @@ class Molden:
     def homo_index(self, spin: str | None = None) -> int | None:
         idxs = self._indices_for_spin(spin)
         occ = [i for i in idxs if self.orbitals[i].occupation > 1e-6]
-        return occ[-1] if occ else None
+        return max(occ, key=lambda i: (self.orbitals[i].energy, i), default=None)
 
     def lumo_index(self, spin: str | None = None) -> int | None:
-        for i in self._indices_for_spin(spin):
-            if self.orbitals[i].occupation <= 1e-6:
-                return i
-        return None
+        empty = (i for i in self._indices_for_spin(spin) if abs(self.orbitals[i].occupation) <= 1e-6)
+        return min(empty, key=lambda i: (self.orbitals[i].energy, i), default=None)
 
 
 def frontier_window_indices(molden: Molden, below: int = 5, above: int = 5) -> list[int]:
@@ -173,6 +171,7 @@ def frontier_window_indices(molden: Molden, below: int = 5, above: int = 5) -> l
     def _collect_group(idxs: list[int]) -> None:
         if not idxs:
             return
+        idxs = sorted(idxs, key=lambda i: (molden.orbitals[i].energy, i))
         occ = [i for i in idxs if molden.orbitals[i].occupation > 1e-6]
         virt = [i for i in idxs if molden.orbitals[i].occupation <= 1e-6]
         homo_pos = idxs.index(occ[-1]) if occ else None

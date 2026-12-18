@@ -105,13 +105,13 @@ class AnalysisMixin:
 
         # 数值表（不常用）：横线分隔后集中收起
         menu.addSeparator()
-        sub = menu.addMenu("数值表")
-        sub.addAction("分子 / 原子 / 键性质", self._open_properties)
-        sub.addAction("NMR 位移表", lambda: self._show_dock_tab(0)).setEnabled(nmr)
-        sub.addAction("振动频率表", lambda: self._show_dock_tab(1)).setEnabled(vib)
-        sub.addAction("Raman 表", lambda: self._show_dock_tab(2)).setEnabled(raman)
-        sub.addAction("UV-Vis / ECD 表", lambda: self._show_dock_tab(3)).setEnabled(uv or ecd)
-        sub.addAction("热化学", lambda: self._show_dock_tab(4)).setEnabled(
+        sub = menu.addMenu(tr("数值表"))
+        sub.addAction(tr("分子 / 原子 / 键性质"), self._open_properties)
+        sub.addAction(tr("NMR 位移表"), lambda: self._show_dock_tab(0)).setEnabled(nmr)
+        sub.addAction(tr("振动频率表"), lambda: self._show_dock_tab(1)).setEnabled(vib)
+        sub.addAction(tr("Raman 表"), lambda: self._show_dock_tab(2)).setEnabled(raman)
+        sub.addAction(tr("UV-Vis / ECD 表"), lambda: self._show_dock_tab(3)).setEnabled(uv or ecd)
+        sub.addAction(tr("热化学"), lambda: self._show_dock_tab(4)).setEnabled(
             bool(data.get("thermochemistry") or has_det_thermo))
 
         # 属性着色（电荷 / 自旋布居 → 原子颜色 + color bar，与电荷面板口径完全一致）
@@ -130,19 +130,19 @@ class AnalysisMixin:
             color_kinds.append(("MBIS 电荷", "mbis"))
         if any(abs(float(s.get("spin", 0.0))) > 1e-6 for s in (data.get("spin_population") or [])):
             color_kinds.append(("自旋布居", "spin"))
-        col = sub.addMenu("原子着色")
+        col = sub.addMenu(tr("原子着色"))
         for label, kind in color_kinds:
-            col.addAction(label, lambda k=kind: self._color_by(k))
+            col.addAction(tr(label), lambda checked=False, k=kind: self._color_by(k))
         mode = self._selected_vibration_mode()
-        displacement_menu = col.addMenu("所选模式的位移幅度")
+        displacement_menu = col.addMenu(tr("所选模式的位移幅度"))
         displacement_menu.setEnabled(mode is not None)
         for label, scale in (("线性", "linear"), ("对数", "log"), ("95% 分位上限", "p95")):
-            displacement_menu.addAction(label, lambda checked=False, key=scale:
+            displacement_menu.addAction(tr(label), lambda checked=False, key=scale:
                                        self._color_displacement(key))
         col.addSeparator()
-        col.addAction("恢复元素配色", self._clear_color).setEnabled(
+        col.addAction(tr("恢复元素配色"), self._clear_color).setEnabled(
             self.canvas is not None and self.canvas._attr_colors is not None)
-        dipole = sub.addAction("分子偶极矩矢量", self._toggle_dipole)
+        dipole = sub.addAction(tr("分子偶极矩矢量"), self._toggle_dipole)
         dipole.setEnabled(bool(data.get("dipole")))
         dipole.setCheckable(True)
         dipole.setChecked(self.canvas is not None and self.canvas._dipole_arrow is not None)

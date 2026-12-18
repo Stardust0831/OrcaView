@@ -373,6 +373,55 @@ class PerformanceTests(unittest.TestCase):
         out = trilinear(vol, sg, pts)
         np.testing.assert_allclose(out, [0.0, 4.0, 8.0], atol=1e-5)
 
+    def test_missing_spin_partners_non_aufbau_and_degeneracy(self):
+        from PySide6.QtWidgets import QApplication
+        from .levels_widget import (OrbitalEntry, OrbitalLevelListWidget, summarize_frontier,
+                                    format_orbital_energies_table, pair_open_shell_levels)
+        app = QApplication.instance() or QApplication([])
+        entries = [OrbitalEntry(i, 1 + i, .01*i, int(i < 10), "Alpha") for i in range(18)]
+        entries += [OrbitalEntry(100+i, 1+i, .01*i+.002, int(i < 7), "Beta") for i in range(14) if i != 5]
+        w = OrbitalLevelListWidget()
+        self.addCleanup(w.close)
+        w.set_entries(entries)
+        self.assertEqual(w.align_mode, "index")
+        for limited in (True, False, True):
+            w.set_frontier_only(limited)
+            self.assertEqual(w._frontier_only, limited)
+            for idx, (row, col) in w._dual_cell_by_idx.items():
+                other = w.table_dual.item(row, 1-col)
+                if other.text():
+                    self.assertEqual(w._entry_by_index[idx].label_no, int(other.text().split("↑")[0].split("↓")[0].split("·")[0]))
+        self.assertFalse(w.jump_to_number(6, "beta"))
+        self.assertFalse(w.jump_to_expr("6b"))
+        self.assertFalse(w.jump_to_expr("hb-1"))
+        self.assertTrue(w.jump_to_expr("7b"))
+        self.assertEqual(w.current_orbital_index(), 106)
+        self.assertNotIn("SOMO", format_orbital_energies_table(entries))
+        self.assertFalse(w.jump_to_expr("s"))
+        # An open-shell singlet can have equal spin populations, without any pairing information.
+        bs = [OrbitalEntry(i, 1+i%2, -1. + i*.1, float(i%2==0), ("alpha","beta")[i//2]) for i in range(4)]
+        self.assertFalse(summarize_frontier(bs)["somo_indices"])
+        self.assertEqual(summarize_frontier(bs)["spin_excess"], 0)
+        ro = [OrbitalEntry(i, i+1, e, occ) for i,(e,occ) in enumerate([(-.7,2), (-.4,1),(-.4,1),(.3,0)])]
+        w.set_entries(ro)
+        self.assertEqual(w._summary["somo_indices"], {1,2})
+        self.assertEqual(w._summary["homo_indices"], {1,2})
+        self.assertEqual(format_orbital_energies_table(ro).count("SOMO"),2)
+        self.assertTrue(w.jump_to_expr("s"))
+        self.assertEqual(w.current_orbital_index(), 2)
+        self.assertTrue(w.jump_to_expr("s-1"))
+        self.assertEqual(w.current_orbital_index(), 1)
+        ro[1].occupation = .8
+        partial = summarize_frontier(ro)
+        self.assertIsNone(partial["gap_alpha_ev"])
+        self.assertEqual(partial["fractional_indices"], {1})
+        ro[1].occupation = 0.
+        self.assertEqual(summarize_frontier(ro)["gap_alpha_eh"], 0.)
+        ro[1].energy_eh = -.5
+        self.assertIsNone(summarize_frontier(ro)["gap_alpha_eh"])
+        self.assertEqual(summarize_frontier(ro)["lumo_alpha"].index, 1)
+        app.processEvents()
+
     def test_open_shell_levels_widget_pairing_and_somo(self):
         from PySide6.QtWidgets import QApplication
         from modules.orbital_viewer.levels_widget import (
@@ -381,10 +430,10 @@ class PerformanceTests(unittest.TestCase):
         )
 
         QApplication.instance() or QApplication([])
-        # 开壳层（α 多 1 个未成对电子 = SOMO）
+        # 开壳层（α 比 β 多 1 个电子）
         entries = [
             OrbitalEntry(0, 1, -0.60, 1.0, "Alpha", "1a"),
-            OrbitalEntry(1, 2, -0.25, 1.0, "Alpha", "2a"),  # SOMO / α-HOMO
+            OrbitalEntry(1, 2, -0.25, 1.0, "Alpha", "2a"),  # α-HOMO
             OrbitalEntry(2, 3,  0.10, 0.0, "Alpha", "3a"),  # α-LUMO
             OrbitalEntry(3, 1, -0.59, 1.0, "Beta",  "1b"),  # β-HOMO
             OrbitalEntry(4, 2,  0.02, 0.0, "Beta",  "2b"),  # β-LUMO
@@ -396,19 +445,20 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(summary["lumo_alpha"].index, 2)
         self.assertEqual(summary["homo_beta"].index, 3)
         self.assertEqual(summary["lumo_beta"].index, 4)
-        self.assertEqual(summary["somo_indices"], {1})
+        self.assertEqual(summary["somo_indices"], set())
+        self.assertEqual(summary["spin_excess"], 1)
 
         alphas = [e for e in entries if e.spin_key == "alpha"]
         betas = [e for e in entries if e.spin_key == "beta"]
 
-        # 能量对齐模式：1a(-0.60) 与 1b(-0.59) 在 0.5 eV 容差内配成同行，SOMO(2a) 独立成行
+        # 能量对齐模式：1a(-0.60) 与 1b(-0.59) 在 0.5 eV 容差内配成同行，α-HOMO(2a) 独立成行
         rows_e = pair_open_shell_levels(alphas, betas, mode="energy", tol_ev=0.5)
         self.assertTrue(any(a and b and a.index == 0 and b.index == 3 for a, b in rows_e))
         self.assertTrue(any(a and a.index == 1 and b is None for a, b in rows_e))
 
-        # 序号对齐模式：锚定各自 HOMO（α-HOMO=2a 对齐 β-HOMO=1b）
+        # Match numbers within each channel, not frontier offsets.
         rows_i = pair_open_shell_levels(alphas, betas, mode="index")
-        self.assertTrue(any(a and b and a.index == 1 and b.index == 3 for a, b in rows_i))
+        self.assertEqual([(a.index, b.index) for a, b in rows_i], [(2, 5), (1, 4), (0, 3)])
 
         # Widget 双列渲染 + 单位切换 + 选轨道信号
         w = OrbitalLevelListWidget(interactive=True)
@@ -416,7 +466,9 @@ class PerformanceTests(unittest.TestCase):
         w.orbitalSelected.connect(picked.append)
         w.set_entries(entries)
         self.assertEqual(w.stack.currentIndex(), 1)
-        self.assertIn("SOMO", w.lbl_gap.text())
+        self.assertNotIn("SOMO", w.lbl_gap.text())
+        self.assertEqual(w._dual_cell_by_idx[1][0], w._dual_cell_by_idx[4][0])
+        self.assertEqual(w.orbital_tag(4), "MO2b_LUMO")
         w.select_orbital(4, emit=True)
         self.assertEqual(picked, [4])
         w._toggle_unit()
@@ -462,7 +514,7 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(pnl.combo_preset.currentData(), "custom")
 
         # Multiwfn 风格轨道跳转：纯数字、h/l/s、ha/hb/la/lb、h-1/l+2/hb+1/2b 等
-        # 开壳层：α 占 2(index=1=HOMO/SOMO), 虚 3(index=2=LUMO)；β 占 1(index=3=HOMO), 虚 2(index=4=LUMO), 3(index=5=LUMO+1)
+        # 开壳层：α 占 2(index=1=HOMO), 虚 3(index=2=LUMO)；β 占 1(index=3=HOMO), 虚 2(index=4=LUMO), 3(index=5=LUMO+1)
         self.assertTrue(w.jump_to_expr("ha"))
         self.assertEqual(w.current_orbital_index(), 1)
         self.assertTrue(w.jump_to_expr("ha-1"))
@@ -473,8 +525,8 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(w.current_orbital_index(), 5)
         self.assertTrue(w.jump_to_expr("2b"))
         self.assertEqual(w.current_orbital_index(), 4)
-        self.assertTrue(w.jump_to_expr("s"))
-        self.assertEqual(w.current_orbital_index(), 1)
+        self.assertFalse(w.jump_to_expr("s"))
+        self.assertEqual(w.current_orbital_index(), 4)
         self.assertTrue(w.jump_to_expr("h+1b"))
         self.assertEqual(w.current_orbital_index(), 4)
         self.assertFalse(w.jump_to_expr("h-1b"))

@@ -43,12 +43,16 @@ class DocumentLoadingMixin:
         appearance_dialog = getattr(self, "_appearance_dlg", None)
         if appearance_dialog is not None:
             appearance_dialog.close()
-        self._hide_loading()
+        self._task_hint.hide_progress()
+        if not doc.pop("_continue_gbw", False):
+            self._hide_loading()
+        if getattr(self, "_v2_priority_panel", None) is not None:
+            self._v2_priority_panel.set_loading(False)
 
         # ---- 缓存切换快路径：该标签页已缓存 GPU 画布/数据/曲线/轨道面板，直接切栈 ----
         if doc.get("loaded") and doc["kind"] != sniff.KIND_CUBE:
-            if hasattr(self, "_sync_results_spinner"):
-                self._sync_results_spinner(doc)
+            if hasattr(self, "_sync_results_progress"):
+                self._sync_results_progress(doc)
             if self._workspace is None:
                 self._build_view()
             self._body_stack.setCurrentWidget(self._workspace)
@@ -153,7 +157,7 @@ class DocumentLoadingMixin:
             def _load_molden(p):
                 parsed = parse_molden(
                     p,
-                    progress=lambda pct, st: self._emit_v2_progress(min(84, pct), st, doc=doc),
+                    progress=lambda pct, st: self._emit_v2_progress(8 + min(76, int(pct * .76)), st, doc=doc),
                 )
                 self._emit_v2_progress(88, f"正在构建分子三维结构网格（{len(parsed.atoms)} 原子）…", doc=doc)
                 pre = precompute_structure_buffers(parsed.symbols, parsed.coords, quality_snap, app_snap)
@@ -203,7 +207,8 @@ class DocumentLoadingMixin:
                 self.setWindowTitle(f"{APP_NAME} — {doc['title']}")
                 self._set_header(formula, n_atoms=len(parsed.symbols), n_faces=self.canvas.face_count)
                 self.lbl_status.setText(
-                    f"{doc['title']} · {len(parsed.atoms)} 原子 · {len(parsed.orbitals)} 条分子轨道"
+                    tr("{name} · {atoms} 原子 · {count} 条分子轨道", name=doc["title"],
+                       atoms=len(parsed.atoms), count=len(parsed.orbitals))
                 )
                 self._attach_orbital_panel(doc, path, parsed, select_tab=False)
                 doc.pop("_opening", None)
@@ -270,13 +275,7 @@ class DocumentLoadingMixin:
                 )
                 return
             # 若同目录已有同名 .molden / .molden.input 且新于 .gbw，直接原位载入避免重复转换
-            from pathlib import Path as _P
-            gbw_p = _P(path)
-            existing_m = None
-            for cand in (gbw_p.with_suffix(".molden"), _P(str(gbw_p.with_suffix("")) + ".molden.input")):
-                if cand.is_file() and cand.stat().st_mtime >= gbw_p.stat().st_mtime - 1.0:
-                    existing_m = str(cand)
-                    break
+            existing_m, _ = self._find_companion_orbital_files(path)
             if existing_m:
                 doc["kind"] = sniff.KIND_MOLDEN
                 doc["molden_path"] = os.path.abspath(existing_m)
@@ -284,14 +283,14 @@ class DocumentLoadingMixin:
                 return
 
             orca_dir = self._ensure_orca_dir(
-                require_2mkl=True, reason=f"转换波函数文件 {doc['title']}"
+                require_2mkl=True, reason=tr("转换波函数文件 {name}", name=doc["title"])
             )
             if not orca_dir:
                 self._file_open_failed(doc, tr("已取消 GBW 转换：未指定 ORCA 安装目录"))
                 return
 
             doc["loading"] = True
-            self._on_v2_progress(15, f"正在调用 orca_2mkl 转换 {doc['title']} …", owner_doc=doc)
+            self._on_v2_progress(-1, tr("正在转换波函数文件 {name}…", name=doc["title"]), owner_doc=doc)
             from modules.job_runner.runner import run_orca_2mkl
 
             def _gbw_convert(p, od):
@@ -310,6 +309,7 @@ class DocumentLoadingMixin:
                 doc["kind"] = sniff.KIND_MOLDEN
                 doc["molden_path"] = os.path.abspath(molden_path)
                 if active:
+                    doc["_continue_gbw"] = True
                     self._activate_doc(self._active)
                 else:
                     self._sync_v2_progress_visibility()
@@ -345,8 +345,8 @@ class DocumentLoadingMixin:
             self.lbl_status.setText(doc.get("status_text") or tr("正在加载计算结果…"))
             self.lbl_stats.setText(doc.get("stats_text") or "")
             self.setWindowTitle(doc.get("window_title") or f"{APP_NAME} — {doc['title']}")
-            if hasattr(self, "_sync_results_spinner"):
-                self._sync_results_spinner(doc)
+            if hasattr(self, "_sync_results_progress"):
+                self._sync_results_progress(doc)
             return
         if doc.get("loading"):
             self._show_loading(
@@ -593,8 +593,8 @@ class DocumentLoadingMixin:
 
         if hasattr(self, "_refresh_v2_priority_panel"):
             self._refresh_v2_priority_panel(preview, doc=doc)
-        if hasattr(self, "_sync_results_spinner"):
-            self._sync_results_spinner(doc)
+        if hasattr(self, "_sync_results_progress"):
+            self._sync_results_progress(doc)
         if self.canvas is not None and getattr(self.canvas, "native", None) is not None:
             self.canvas.native.update()
         self._reveal_after_first_frame(self.canvas)
@@ -604,8 +604,8 @@ class DocumentLoadingMixin:
         doc = self._doc_by_path(path)
         if doc is not None:
             doc["loading_results"] = False
-        if hasattr(self, "_sync_results_spinner"):
-            self._sync_results_spinner(doc)
+        if hasattr(self, "_sync_results_progress"):
+            self._sync_results_progress(doc)
         if err is not None or not data or not data.get("geometry"):
             self._hide_loading()
             self.lbl_status.setText(

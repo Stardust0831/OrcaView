@@ -377,6 +377,7 @@ class JobSubmitDialog(
         self._scan: dict | None = None
         self._basis_hidden = False
         self._summary_user_edited = False
+        self._echo_baseline = None
         self._updating_summary = False
         self._syncing_controls = False
         self._opt_base_preset: str = "none"
@@ -2551,6 +2552,8 @@ class JobSubmitDialog(
             self.task_combo.blockSignals(False)
 
     def _select_basis_by_name(self, basis: str) -> None:
+        basis = next((n for _, names in BASIS_FAMILIES for n in names
+                      if n.casefold() == basis.strip().casefold()), basis)
         fi = basis_family_index(basis)
         fci = self.family_combo.findData(fi)
         if fci < 0:
@@ -2768,11 +2771,28 @@ class JobSubmitDialog(
                 jobs = [self.collect_settings()]
             self._apply_restored_memory_state({"jobs": jobs, "summary_user_edited": True,
                                                "raw_summary": original})
+            self._echo_baseline = self.collect_settings()
             self._verbatim_input = True
             self._geom_card.hide()
             self._sync_badge.setText(tr("还原原文"))
-            self._sync_badge.setToolTip(tr("可直接编辑原文。点击重新同步，改用面板参数生成输入。"))
+            self._sync_badge.setToolTip(tr("可直接编辑原文，或调整面板参数重新生成输入。"))
             return
+        # A new job based on an output uses its final geometry and echoed settings.
+        # Explicit edits made in this document take precedence over source defaults.
+        source = self.structure.get("source_input")
+        if source and not self._initial_saved_state:
+            try:
+                jobs = parse_inp_to_jobs(source, default_nprocs=self._default_nprocs,
+                                         default_maxcore=self._default_maxcore)
+            except (ValueError, IndexError, TypeError, OverflowError):
+                jobs = []
+            if jobs:
+                if not re.search(r"(?im)^\s*\*\s*(?:xyz|xyzfile|int|gzmt)\b", source):
+                    for job in jobs:
+                        job.update(charge=self.structure["charge"], mult=self.structure["mult"])
+                if self._apply_restored_memory_state({"jobs": jobs}):
+                    return
+
         # 1) 优先恢复同一文件上次保存的计算参数记忆（GaussView 式记忆）
         restored = sanitize_memory_state_for_atoms(self._initial_saved_state, self.n_atoms)
         if restored is None and self._memory_source_path:

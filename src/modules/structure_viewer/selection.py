@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 from vispy.scene import visuals
 from vendor.orcaview.lighting import apply_halo
-from core.i18n import tr
+from core.i18n import get_language, tr
 from core.logs import swallowed
 from core.elements import lookup
 from modules.structure_viewer.geometry import atom_radius, icosphere
@@ -151,18 +151,18 @@ class SelectionMixin:
             if info:
                 act = menu.addAction(info)
                 act.setEnabled(False)
-        menu.addAction("编辑结构…", self._open_in_editor)
+        menu.addAction(tr("编辑结构…"), self._open_in_editor)
         if self.job_submit_requested is not None:
             menu.addAction(tr("生成输入文件 / 作业提交…"), self.job_submit_requested)
         menu.addSeparator()
 
-        sel_act_sub = menu.addMenu("选择")
+        sel_act_sub = menu.addMenu(tr("选择"))
         has_atoms = len(self.symbols) > 0
-        act_all = sel_act_sub.addAction("全选\tCtrl+A", self.select_all)
+        act_all = sel_act_sub.addAction(tr("全选\tCtrl+A"), self.select_all)
         act_all.setEnabled(has_atoms)
-        act_inv = sel_act_sub.addAction("反选", self.invert_selection)
+        act_inv = sel_act_sub.addAction(tr("反选"), self.invert_selection)
         act_inv.setEnabled(has_atoms)
-        act_mol = sel_act_sub.addAction("选中所属完整分子", self.select_connected_molecules)
+        act_mol = sel_act_sub.addAction(tr("选中所属完整分子"), self.select_connected_molecules)
         act_mol.setEnabled(bool(self.selected))
         if has_atoms:
             from collections import Counter
@@ -170,48 +170,48 @@ class SelectionMixin:
             if counts:
                 sel_act_sub.addSeparator()
                 for sym, cnt in sorted(counts.items(), key=lambda kv: (kv[0] != "C", kv[0] != "H", kv[0])):
-                    sel_act_sub.addAction(f"全部 {sym}（{cnt}）", lambda _=False, s=sym: self.select_by_element(s))
+                    sel_act_sub.addAction(tr("全部 {sym}（{cnt}）", sym=sym, cnt=cnt), lambda _=False, s=sym: self.select_by_element(s))
         sel_act_sub.addSeparator()
         for label, mode in (("点选（右键拖动框选）", "rotate"), ("方框选择", "box"), ("套索选择", "lasso")):
-            act = sel_act_sub.addAction(label, lambda _=False, m=mode: self.set_selection_tool(m))
+            act = sel_act_sub.addAction(tr(label), lambda _=False, m=mode: self.set_selection_tool(m))
             act.setCheckable(True)
             act.setChecked(self._tool_mode == mode)
 
         act_hide = menu.addAction(
-            f"隐藏所选原子（{len(self.selected)}）\tCtrl+H" if self.selected else "隐藏所选原子\tCtrl+H",
+            tr("隐藏所选原子（{n}）\tCtrl+H", n=len(self.selected)) if self.selected else tr("隐藏所选原子\tCtrl+H"),
             self.hide_selected)
         act_hide.setEnabled(bool(self.selected))
         if self._hidden:
-            menu.addAction(f"显示全部原子（已隐藏 {len(self._hidden)}）\tCtrl+Shift+H", self.unhide_all)
+            menu.addAction(tr("显示全部原子（已隐藏 {n}）\tCtrl+Shift+H", n=len(self._hidden)), self.unhide_all)
 
         # 结果查看（MO / NMR / 优化 / 频率 / 光谱 / 性质…）由 app 壳注入，全量列出、无数据灰态
         if self.results_menu_requested is not None:
             menu.addSeparator()
-            self.results_menu_requested(menu.addMenu("结果查看"))
+            self.results_menu_requested(menu.addMenu(tr("结果查看")))
         if self.has_orbitals:
-            menu.addAction("隐藏分子轨道", self.clear_orbital_surfaces)
+            menu.addAction(tr("隐藏分子轨道"), self.clear_orbital_surfaces)
 
         menu.addSeparator()
-        lbl_sub = menu.addMenu("原子标签")
+        lbl_sub = menu.addMenu(tr("原子标签"))
         cur_lbl = self.label_mode
         for mode_key, text in (("off", "关闭"), ("index", "仅编号"), ("symbol_index", "元素+编号")):
-            act = lbl_sub.addAction(text, lambda _=False, m=mode_key: self.set_label_mode(m))
+            act = lbl_sub.addAction(tr(text), lambda _=False, m=mode_key: self.set_label_mode(m))
             act.setCheckable(True)
             act.setChecked(cur_lbl == mode_key)
-        menu.addAction("重置视角\tR", self._fit_camera)
+        menu.addAction(tr("重置视角\tR"), self._fit_camera)
         if self.appearance_requested is not None:
             menu.addAction(tr("显示设置…"), self.appearance_requested)
         if self.export_requested is not None:
-            sub = menu.addMenu("导出图像")
-            sub.addAction("位图（PNG / JPG / TIFF / BMP）…", self.export_requested)
+            sub = menu.addMenu(tr("导出图像"))
+            sub.addAction(tr("位图（PNG / JPG / TIFF / BMP）…"), self.export_requested)
             vector_available = (not self._surface_kind and not self.has_orbitals
                                 and self._dipole_arrow is None
                                 and not self.appearance["publication"]
                                 and self._attr_colors is None)
             if self.export_svg_requested is not None:
-                sub.addAction("SVG 矢量图…", self.export_svg_requested).setEnabled(vector_available)
+                sub.addAction(tr("SVG 矢量图…"), self.export_svg_requested).setEnabled(vector_available)
             if self.export_pdf_requested is not None:
-                sub.addAction("PDF 矢量图…", self.export_pdf_requested).setEnabled(vector_available)
+                sub.addAction(tr("PDF 矢量图…"), self.export_pdf_requested).setEnabled(vector_available)
         return menu
 
     def _context_menu(self, pos):
@@ -420,11 +420,12 @@ class SelectionMixin:
             i = sel[0]
             el = lookup(self.symbols[i])
             pos = self.coords[i]
-            return (f"原子 #{i + 1}  {el['name']}({self.symbols[i]})  "
+            name = self.symbols[i] if get_language() == "en_US" else f"{el['name']}({self.symbols[i]})"
+            return (tr("原子 #{i}  {name}  ", i=i+1, name=name) +
                     f"({pos[0]:.3f}, {pos[1]:.3f}, {pos[2]:.3f}) Å")
         if len(sel) == 2:
             i, j = sel
             d = float(np.linalg.norm(self.coords[i] - self.coords[j]))
-            return (f"键长  {self.symbols[i]}{i + 1} – {self.symbols[j]}{j + 1}"
+            return (tr("键长") + f"  {self.symbols[i]}{i + 1} – {self.symbols[j]}{j + 1}"
                     f"  =  {d:.4f} Å")
         return ""

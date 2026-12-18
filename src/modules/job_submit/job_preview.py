@@ -13,6 +13,7 @@ class JobPreviewMixin:
             return
         self._user_modified_any = True
         self._memory_cleared_by_reset = False
+        self._echo_baseline = None
         self._summary_user_edited = True
         self._sync_badge.setText(tr("已手动编辑"))
         self._sync_badge.setStyleSheet(
@@ -29,12 +30,17 @@ class JobPreviewMixin:
         text = self.summary_edit.toPlainText()
         formatted = format_input_layout(text, compact=checked)
         if text != formatted:
+            baseline = self._echo_baseline
             cursor = self.summary_edit.textCursor()
             cursor.select(cursor.SelectionType.Document)
             cursor.insertText(formatted)
             self.summary_edit.moveCursor(cursor.MoveOperation.Start)
+            if baseline is not None:
+                self._echo_baseline = baseline
+                self._sync_badge.setText(tr("还原原文"))
 
     def _force_refresh(self) -> None:
+        self._echo_baseline = None
         self._verbatim_input = False
         self._geom_card.show()
         self._sync_badge.setToolTip("")
@@ -56,6 +62,9 @@ class JobPreviewMixin:
         settings = self._sync_active_job()
         self._update_geom_preview(settings)
         if self._summary_user_edited:
+            baseline = getattr(self, "_echo_baseline", None)
+            if baseline is not None and settings != baseline:
+                self._force_refresh()
             return
         self._updating_summary = True
         self.summary_edit.setPlainText(build_multi_job_summary(

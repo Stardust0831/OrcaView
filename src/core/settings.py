@@ -350,7 +350,7 @@ def resolve_orca_dir() -> str:
 def reset_defaults(preserve_keys: tuple[str, ...] = ("last_dir",)) -> None:
     """将用户设置重置为默认值（可保留指定键如上次打开目录）。"""
     kept = {}
-    for k in preserve_keys:
+    for k in (*preserve_keys, "startup_preferences_seen", "editor_toolbar_confirmed"):
         v = get(k, None)
         if v is not None:
             kept[k] = v

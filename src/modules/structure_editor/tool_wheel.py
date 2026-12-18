@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QDialog, QLineEdit,
@@ -57,12 +57,41 @@ class ToolWheel(QWidget):
         self.base = 0
         self.title = tools.group_titles()[group]
         screen = (QApplication.screenAt(origin) or palette.screen()).availableGeometry()
-        extent = 226 if group in ("element", "ring") else 144
-        radius = min(extent, screen.width() // 2, screen.height() // 2)
-        self.factor = radius / extent
-        self.center = QPoint(max(screen.left() + radius, min(origin.x(), screen.right() - radius + 1)),
-                             max(screen.top() + radius, min(origin.y(), screen.bottom() - radius + 1)))
-        self.setGeometry(self.center.x() - radius, self.center.y() - radius, radius * 2, radius * 2)
+        self.center = QPoint(origin)
+        # Keep the dead zone under the press. Only the available angular span
+        # changes near an edge. Painting and hit testing use the very same rays.
+        self._screen = screen
+        self.factor = min(1., min(screen.width(), screen.height()) / 452)
+        self._arc = self._inward_arc(117)
+        self._angles = [i * self.step for i in range(len(self.choices))]
+        self._detail_angles = []
+        self._main_r, self._outer_r = 81, 168
+        if self._arc:
+            middle, span = self._arc
+            self.step = span / len(self.choices)
+            self._angles = [middle + (i - (len(self.choices) - 1)/2) * self.step
+                            for i in range(len(self.choices))]
+            self._main_r = 125 if span >= math.pi else 190
+            self.MAIN = self._main_r + 38
+            self._outer_r = self.MAIN + 46
+            self.OUTER = self._outer_r + 40
+        extent = self.OUTER + 20 if group in ("element", "ring") else self.MAIN + 20
+        radius = math.ceil(extent * self.factor)
+        self.setGeometry(QRect(origin.x()-radius, origin.y()-radius, 2*radius, 2*radius).intersected(screen))
+
+    def _inward_arc(self, radius):
+        p, screen = self.origin, self._screen
+        r = radius * self.factor
+        x = int(p.x() - screen.left() < r) - int(screen.right() - p.x() < r)
+        y = int(p.y() - screen.top() < r) - int(screen.bottom() - p.y() < r)
+        if x or y:
+            return math.atan2(x, -y), math.pi / 2 if x and y else math.pi
+        return None
+
+    @staticmethod
+    def _hit(angle, angles, width):
+        i = min(range(len(angles)), key=lambda k: abs(delta(angle-angles[k])))
+        return i if abs(delta(angle-angles[i])) <= width / 2 + 1e-8 else None
 
     def _select(self, index, *, expand=False):
         if self.index != index:
@@ -78,6 +107,20 @@ class ToolWheel(QWidget):
         if details:
             self.base = len(details) // 2
             pos = next(i for i, c in enumerate(details) if c.key == self.default)
+            arc = self._inward_arc(self._outer_r + 34)
+            anchor = self._angles[index]
+            self._detail_step = self.STEP
+            first = anchor - self.base * self.STEP
+            if arc and any(not self._screen.adjusted(30, 30, -30, -30).contains(
+                    self.center + polar(first + i*self.STEP, self._outer_r * self.factor).toPoint())
+                    for i in range(len(details))):
+                middle, span = arc
+                self._detail_step = min(self.STEP, span / len(details))
+                first = middle + delta(anchor - middle) - self.base * self._detail_step
+                first = max(middle - span/2 + self._detail_step/2,
+                            min(first, middle + span/2 - (len(details)-.5)*self._detail_step))
+            self._detail_angles = [first + i*self._detail_step for i in range(len(details))]
+            self.base = min(range(len(details)), key=lambda k: abs(delta(anchor-self._detail_angles[k])))
             offset = (pos - self.base) % len(details)
             self.details = details[offset:] + details[:offset]
 
@@ -92,15 +135,17 @@ class ToolWheel(QWidget):
             self._select(None)
         elif distance <= self.MAIN:
             self.expanded = False
-            self._select(round(angle / self.step) % len(self.choices))
+            self._select(self._hit(angle, self._angles, self.step))
         else:
-            index = self.index if self.index is not None else round(angle / self.step) % len(self.choices)
+            index = self.index if self.index is not None else self._hit(angle, self._angles, self.step)
+            if index is None:
+                self.expanded = False
+                self.update()
+                return
             self._select(index, expand=True)
             self.expanded = True
             if self.details and distance <= self.OUTER:
-                i = self.base + round(delta(angle - self.index * self.step) / self.STEP)
-                if 0 <= i < len(self.details):
-                    self.detail = i
+                self.detail = self._hit(angle, self._detail_angles, self._detail_step)
         self.update()
 
     def selection(self):
@@ -156,6 +201,9 @@ class ToolWheel(QWidget):
         p.translate(point)
         if not choice.active:
             p.setOpacity(.38)
+        if self._arc or (detail and self._detail_step != self.STEP):
+            spacing = (self._outer_r * self._detail_step if detail else self._main_r * self.step)
+            p.scale(min(1., spacing/58), min(1., spacing/58))
         icon = choice.icon
         icon.paint(p, -28, -28, 56, 38, Qt.AlignCenter)
         font = p.font()
@@ -179,7 +227,7 @@ class ToolWheel(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        p.translate(self.width() / 2, self.height() / 2)
+        p.translate(self.mapFromGlobal(self.center))
         p.scale(self.factor, self.factor)
         outer = self.expanded and self.details
         radius = self.MAIN + 16
@@ -192,20 +240,20 @@ class ToolWheel(QWidget):
         p.setPen(Qt.NoPen)
         p.drawEllipse(QPointF(), radius, radius)
         for i, item in enumerate(self.choices):
-            a = i * self.step
+            a = self._angles[i]
             self._sector(p, a, self.step, self.INNER, radius, i == self.index)
         for i, item in enumerate(self.choices):
-            self._item(p, item, polar(i * self.step, 81), i == self.index, 62)
+            self._item(p, item, polar(self._angles[i], self._main_r), i == self.index, 62)
         if outer:
             for i, item in enumerate(self.details):
-                a = self.index * self.step + (i - self.base) * self.STEP
-                self._sector(p, a, self.STEP, self.MAIN, self.OUTER + 17, False)
+                a = self._detail_angles[i]
+                self._sector(p, a, self._detail_step, self.MAIN, self.OUTER + 17, False)
                 if i == self.detail:
-                    self._sector(p, a, self.STEP, self.MAIN, self.OUTER + 17, True)
+                    self._sector(p, a, self._detail_step, self.MAIN, self.OUTER + 17, True)
             # Draw captions last so the next wedge cannot cover a long word.
             for i, item in enumerate(self.details):
-                a = self.index * self.step + (i - self.base) * self.STEP
-                self._item(p, item, polar(a, 168), i == self.detail, 64, detail=True)
+                a = self._detail_angles[i]
+                self._item(p, item, polar(a, self._outer_r), i == self.detail, 64, detail=True)
         font = p.font()
         font.setPixelSize(12)
         font.setBold(True)

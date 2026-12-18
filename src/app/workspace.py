@@ -92,6 +92,8 @@ class WorkspaceMixin:
         canvas.export_pdf_requested = self._export_pdf
         canvas.job_submit_requested = self._open_job_submit
         canvas.help_requested = self._open_help_guide
+        canvas.surface_progress = lambda request, stage: (
+            self._show_task_hint(canvas, request, stage) if self.canvas is canvas else None)
         canvas.surface_status_changed = lambda message: (
             self.lbl_status.setText(message) if self.canvas is canvas else None)
 

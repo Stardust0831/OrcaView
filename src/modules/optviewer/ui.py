@@ -293,6 +293,8 @@ class _OptPlotCard(QFrame):
             self.lbl_unit.hide()
         else:
             disp_u = "val/tol" if (u == "value/tol (log)" and w < 265) else u
+            if self._has_right_widget and w < 388 and u.startswith("|ΔE| · "):
+                disp_u = u.removeprefix("|ΔE| · ")
             self.lbl_unit.setText(disp_u)
             self.lbl_unit.show()
 

@@ -254,6 +254,9 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(dlg.nprocs_spin.value(), 8)
         self.assertEqual(len(dlg._jobs), 2)
         self.assertEqual(dlg._final_text(), original + "\n")
+        dlg.job_selector.setCurrentIndex(1)
+        self.assertEqual(dlg._final_text(), original + "\n")
+        dlg.job_selector.setCurrentIndex(0)
         dlg.summary_edit.appendPlainText("# retain")
         dlg.chk_compact.click()
         self.assertIn("# retain", dlg._final_text())
@@ -261,6 +264,28 @@ class DialogTests(unittest.TestCase):
         self.assertFalse(dlg._verbatim_input)
         self.assertEqual(dlg._final_text().count("$new_job"), 1)
         self.assertIn('NewGTO O "def2-tzvp" end', dlg._final_text())
+
+    def test_output_parameters_applied_to_both_entry_points(self):
+        _get_app()
+        route = "wB97X-D3 UKS def2-tzvp SMD(Acetonitrile) RIJCOSX def2/J TightSCF"
+        echo = "! "+route+"\n%pal\n  nprocs 32\nend\n%maxcore 3000\n* xyz 0 2\n C(1) 0 0 0\n H(1) 0 0 1.1\n*"
+        for entry in ["restored_input", "source_input"]:
+            d = build_dialog(None, dict(symbols=["C","H"], xyz_labels=["C(1)","H(1)"],
+                                        coords=[[0,0,0],[0,0,1.1]], charge=0, mult=2, **{entry:echo}))
+            self.addCleanup(d.close)
+            cfg = d.collect_settings()
+            for field, expected in dict(method="WB97X-D3", basis="def2-TZVP", ref_type="UKS",
+                                         ri_approx="RIJCOSX", aux_basis="def2/J", scf="TightSCF",
+                                         solvent_model="SMD", solvent="Acetonitrile", nprocs=32,
+                                         maxcore=3000, mult=2).items():
+                self.assertEqual(cfg[field], expected, (entry, field))
+            d.nprocs_spin.setValue(17)
+            text = d._final_text()
+            self.assertIn("nprocs 17", text)
+            self.assertIn("C(1)", text)
+            self.assertEqual(text.count("RIJCOSX"), 1)
+            self.assertEqual(text.count("def2/J"), 1)
+            self.assertNotIn("def2-SVP", text)
 
     def test_build_dialog(self):
         _get_app()

@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from core import ui_tokens as T
 from core.i18n import tr
+from .progress_overlay import LoadingProgressOverlay
 from .ui_kit import IconButton, draw_line_icon, make_font
 
 # 默认顺序：对齐左侧「计算结果」横向菜单，「计算详情」置于末尾（概览始终首位）
@@ -159,7 +160,23 @@ class _ConnectedTabButton(QPushButton):
     def _update_width(self) -> None:
         fm = QFontMetrics(make_font(T.FONT_BODY, 600))
         tw = fm.horizontalAdvance(self.text())
-        self.setFixedWidth(max(60, tw + 26))
+        self.setFixedWidth(max(44, tw + 16))
+
+    def _visible_caption(self, metrics: QFontMetrics) -> tuple[QRect, str]:
+        # The scroll viewport may expose only part of a tab. Keep the entire
+        # button clickable, with its original tooltip and accessible name.
+        area = self.rect()
+        strip = self._find_strip()
+        if strip is not None:
+            viewport = strip._scroll.viewport()
+            area = area.intersected(QRect(self.mapFrom(viewport, QPoint()), viewport.size()))
+        if area.width() >= metrics.horizontalAdvance(self.text()) + 2:
+            return area, self.text()
+        if area.width() < metrics.horizontalAdvance("›") + 2:
+            return area, ""
+        if area.left() > 0 and area.right() < self.width() - 1:
+            return area, metrics.elidedText(self.text(), Qt.TextElideMode.ElideRight, area.width() - 2)
+        return area, "‹" if area.left() > 0 else "›"
 
     def set_active(self, active: bool) -> None:
         active = bool(active)
@@ -319,11 +336,10 @@ class _ConnectedTabButton(QPushButton):
 
         p.setFont(font)
         p.setPen(txt_color)
-        p.drawText(
-            QRectF(8.0, 2.0, max(10.0, w - 16.0), h - 3.0),
-            Qt.AlignmentFlag.AlignCenter,
-            self.text(),
-        )
+        area, caption = self._visible_caption(QFontMetrics(font))
+        if caption:
+            p.drawText(QRectF(area.x(), 2.0, area.width(), h - 3.0),
+                       Qt.AlignmentFlag.AlignCenter, caption)
         p.end()
 
 
@@ -359,6 +375,9 @@ class BrowserTabStrip(QWidget):
         self._row.addStretch(1)
         self._scroll.setWidget(self._inner)
         outer.addWidget(self._scroll, 1)
+        bar = self._scroll.horizontalScrollBar()
+        bar.valueChanged.connect(self._repaint_captions)
+        bar.rangeChanged.connect(self._repaint_captions)
 
         # 顶层插入竖线指示器（覆盖在滚动视口上）与拖出悬浮预览卡片
         self._indicator = QFrame(self)
@@ -375,6 +394,10 @@ class BrowserTabStrip(QWidget):
         p.setPen(QPen(QColor(T.LINE_STRONG), 1.0))
         p.drawLine(0, self.height() - 1, self.width(), self.height() - 1)
         p.end()
+
+    def _repaint_captions(self):
+        for button in self._btns.values():
+            button.update()
 
     def set_drop_highlight(self, on: bool) -> None:
         if self._drop_highlight != bool(on):
@@ -752,86 +775,6 @@ class DetachedTabWindow(QWidget):
         self.redock_requested.emit(self.tab_id, -1)
 
 
-class _PanelSpinnerOverlay(QWidget):
-    """右侧结果面板加载中旋转指示遮罩（分子秒开后，后台解析计算结果期间展示）。"""
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setObjectName("inspectorLoadingOverlay")
-        self._angle: int = 0
-        self._title: str = tr("正在加载计算结果…")
-        self._detail: str = ""
-        self._timer = QTimer(self)
-        self._timer.setInterval(25)
-        self._timer.timeout.connect(self._tick)
-        self.hide()
-
-    def _tick(self) -> None:
-        self._angle = (self._angle + 10) % 360
-        self.update()
-
-    def set_state(self, active: bool, detail: str = "", pct: int | None = None) -> None:
-        self._title = tr("正在加载计算结果…")
-        if detail:
-            self._detail = f"{detail} ({int(pct)}%)" if pct is not None and pct > 0 else str(detail)
-        elif pct is not None and pct > 0:
-            self._detail = f"{int(pct)}%"
-        else:
-            self._detail = tr("三维分子已就绪，正在后台解析优化曲线与计算详情")
-        if active:
-            self.show()
-            self.raise_()
-            if not self._timer.isActive():
-                self._timer.start()
-            self.update()
-        else:
-            self._timer.stop()
-            self.hide()
-
-    def hideEvent(self, event) -> None:
-        self._timer.stop()
-        super().hideEvent(event)
-
-    def paintEvent(self, _event) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.fillRect(self.rect(), QColor(T.SURFACE))
-
-        cx = self.width() * 0.5
-        cy = max(72.0, self.height() * 0.42)
-        r = 18.0
-        ring_rect = QRectF(cx - r, cy - r, r * 2.0, r * 2.0)
-
-        # 底轨
-        track_pen = QPen(QColor(T.LINE), 3.0)
-        track_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        p.setPen(track_pen)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawEllipse(ring_rect)
-
-        # 旋转高亮弧
-        arc_pen = QPen(QColor(T.ACCENT), 3.2)
-        arc_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        p.setPen(arc_pen)
-        p.drawArc(ring_rect, int((-self._angle) * 16), -110 * 16)
-
-        # 主副文案
-        p.setFont(make_font(T.FONT_BODY, 600))
-        p.setPen(QColor(T.TEXT))
-        title_rect = QRectF(16.0, cy + r + 14.0, max(40.0, self.width() - 32.0), 24.0)
-        p.drawText(title_rect, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, self._title)
-
-        if self._detail:
-            p.setFont(make_font(T.FONT_CAPTION, 400))
-            p.setPen(QColor(T.TEXT_2))
-            det_rect = QRectF(20.0, cy + r + 40.0, max(40.0, self.width() - 40.0), 44.0)
-            p.drawText(
-                det_rect,
-                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
-                self._detail,
-            )
-
-
 class PriorityResultPanel(QWidget):
     """右侧统一检查器容器：浏览器式连通标签页眉 + 无边框内容区 + 拖出/拖回管理。"""
 
@@ -903,23 +846,28 @@ class PriorityResultPanel(QWidget):
         self._detached_by_owner: dict[object, dict[str, DetachedTabWindow]] = {}
         self._custom_order_by_owner: dict[object, list[str]] = {}
         self._transferring: bool = False
-        self._loading_overlay = _PanelSpinnerOverlay(self)
+        self._loading_overlay = LoadingProgressOverlay(self)
 
     def _layout_loading_overlay(self) -> None:
         ov = getattr(self, "_loading_overlay", None)
         if ov is None:
             return
         top = self._header.height() if getattr(self, "_header", None) is not None else 40
-        ov.setGeometry(0, top, self.width(), max(0, self.height() - top))
+        ov.place(QRect(0, top, self.width(), max(0, self.height() - top)))
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._layout_loading_overlay()
 
     def set_loading(self, active: bool, text: str = "", pct: int | None = None) -> None:
-        """在右侧结果内容区展示/隐藏旋转加载指示器（保留顶栏关闭按钮可操作）。"""
+        """Show result progress below the tab strip and keep the close button usable."""
+        ov = self._loading_overlay
+        if not active:
+            ov.hide_progress()
+            return
         self._layout_loading_overlay()
-        self._loading_overlay.set_state(bool(active), text, pct=pct)
+        ov.show_progress(pct, text or tr("三维分子已就绪，正在后台解析优化曲线与计算详情"),
+                         title=tr("正在加载计算结果…"), opaque=True, rect=ov.geometry(), task=self._owner_key)
 
     def is_loading(self) -> bool:
         return bool(getattr(self, "_loading_overlay", None) is not None and not self._loading_overlay.isHidden())

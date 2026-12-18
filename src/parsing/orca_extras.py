@@ -219,21 +219,23 @@ def parse_orbital_energies(text: str) -> list[dict]:
     pos = text.rfind("ORBITAL ENERGIES")
     if pos < 0:
         return []
-    seg = text[pos:pos + 300_000]
+    seg = text[pos:]
     orbitals: list[dict] = []
+    resolved = False
     spin = "Alpha"
     started = False
-    for line in seg.splitlines()[1:]:
+    for match in re.finditer(r"[^\n]+", seg):
+        line = match.group()
         s = line.strip()
         if not s:
-            if started and orbitals and len(orbitals) > 0:
-                continue
             continue
         up = s.upper()
         if "SPIN UP ORBITALS" in up:
+            resolved = True
             spin = "Alpha"
             continue
         if "SPIN DOWN ORBITALS" in up:
+            resolved = True
             spin = "Beta"
             continue
         if up.startswith("NO") and "OCC" in up:
@@ -251,7 +253,7 @@ def parse_orbital_energies(text: str) -> list[dict]:
                 "occ": _f(m.group(2)),
                 "energy_eh": _f(m.group(3)),
                 "energy_ev": _f(m.group(4)),
-                "spin": spin,
+                "spin": spin, "spin_resolved": resolved,
             })
         elif started and orbitals and not s.startswith("MOLECULAR"):
             break

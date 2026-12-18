@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+from core.i18n import tr
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
@@ -333,13 +334,13 @@ class AtomGroupPanel(QWidget):
             draw_line_icon("more", 14, T.TEXT_2), "更多原子群操作", header, size=22
         )
         menu = QMenu(btn_more)
-        act_rename = menu.addAction("重命名当前群…", self.rename)
-        act_desel = menu.addAction("取消选择当前群成员", lambda: self.select(False))
+        act_rename = menu.addAction(tr("重命名当前群…"), self.rename)
+        act_desel = menu.addAction(tr("取消选择当前群成员"), lambda: self.select(False))
         menu.addSeparator()
-        act_import = menu.addAction("导入分组…", self.import_groups)
-        act_export = menu.addAction("导出分组…", self.export_groups)
+        act_import = menu.addAction(tr("导入分组…"), self.import_groups)
+        act_export = menu.addAction(tr("导出分组…"), self.export_groups)
         menu.addSeparator()
-        act_delete = menu.addAction("删除当前群", self.remove)
+        act_delete = menu.addAction(tr("删除当前群"), self.remove)
         btn_more.setMenu(menu)
         btn_more.setPopupMode(IconButton.ToolButtonPopupMode.InstantPopup)
         header.add_action(btn_more)

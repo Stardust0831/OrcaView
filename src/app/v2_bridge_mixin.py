@@ -62,6 +62,7 @@ class V2BridgeMixin:
         self._v2_prog_bridge = _ProgressSignalBridge(self)
         self._v2_prog_bridge.updated.connect(self._on_v2_progress)
         self._v2_overlay = LoadingProgressOverlay(self)
+        self._task_hint = LoadingProgressOverlay(self, compact=True)
         self._v2_overlay.cancel.clicked.connect(self._cancel_active_load)
         self._v2_priority_dock: QDockWidget | None = None
         self._v2_priority_panel = None
@@ -89,10 +90,32 @@ class V2BridgeMixin:
             return QRect(top_left, body.size())
         return self.rect()
 
+    def _show_task_hint(self, owner, request, stage, pct=-1):
+        from shiboken6 import isValid
+        hint = self._task_hint
+        if not isValid(hint):
+            return
+        if stage is None:
+            if hint._task and hint._task[0] == id(owner):
+                hint.hide_progress()
+            return
+        if self._doc_is_busy(self._doc_by_path(None)):
+            return
+        area = self._v2_overlay_rect()
+        if self.canvas is not None:
+            from PySide6.QtCore import QPoint, QRect
+            native = self.canvas.native
+            area = QRect(native.mapTo(self, QPoint()), native.size())
+        hint.show_progress(pct, stage, title=tr("三维视图"), rect=area, task=(id(owner), request))
+
     def _on_v2_progress(self, pct: int, stage: str, owner_doc: object = None) -> None:
         opaque = False
+        if isinstance(owner_doc, tuple):
+            owner_doc, token, generation = owner_doc
+            if owner_doc.get("_load_token") is not token or owner_doc.get("_load_gen") != generation:
+                return
         if owner_doc is not None and isinstance(owner_doc, dict):
-            if owner_doc.get("loading_results") and not owner_doc.get("loading"):
+            if owner_doc.get("loading_results") and not self._doc_is_busy(owner_doc):
                 owner_doc["_results_pct"] = int(pct)
                 owner_doc["_results_stage"] = str(stage)
                 active = self._doc_by_path(None) if hasattr(self, "_doc_by_path") else None
@@ -109,10 +132,15 @@ class V2BridgeMixin:
         if getattr(self, "_v2_overlay", None) is not None:
             self._v2_overlay.cancel.setVisible(bool(
                 isinstance(owner_doc, dict) and owner_doc.get("_load_token") and owner_doc.get("loading")))
-            self._v2_overlay.show_progress(pct, stage, opaque=opaque, rect=self._v2_overlay_rect())
+            if isinstance(owner_doc, dict) and owner_doc.get("_converting_gbw"):
+                pct = -1
+            if hasattr(self, "_task_hint"):
+                self._task_hint.hide_progress()
+            self._v2_overlay.show_progress(pct, stage, opaque=opaque, rect=self._v2_overlay_rect(),
+                                           task=id(owner_doc))
 
-    def _sync_results_spinner(self, doc: dict | None = None) -> None:
-        """同步右侧结果面板旋转加载指示器（分子已秒开、后台解析计算结果时显示）。"""
+    def _sync_results_progress(self, doc: dict | None = None) -> None:
+        """同步右侧结果面板加载进度条（分子已秒开、后台解析计算结果时显示）。"""
         if doc is None and hasattr(self, "_doc_by_path"):
             doc = self._doc_by_path(None)
         loading_res = bool(doc is not None and doc.get("loading_results") and not getattr(self, "_editing", False))
@@ -152,7 +180,8 @@ class V2BridgeMixin:
             return
         self._v2_last_emit = (doc_id, ipct, sstage, now)
         try:
-            bridge.updated.emit(ipct, sstage, doc)
+            owner = (doc, doc.get("_load_token"), doc.get("_load_gen")) if doc is not None else None
+            bridge.updated.emit(ipct, sstage, owner)
         except RuntimeError:
             pass
 
@@ -206,7 +235,10 @@ class V2BridgeMixin:
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if getattr(self, "_v2_overlay", None) is not None and not self._v2_overlay.isHidden():
-            self._v2_overlay.setGeometry(self._v2_overlay_rect())
+            self._v2_overlay.place(self._v2_overlay_rect())
+        hint = getattr(self, "_task_hint", None)
+        if hint is not None and not hint.isHidden():
+            hint.place(self._v2_overlay_rect())
 
     # ------------------------------------------------------------ 多文件打开与组合热力学配对
 
@@ -503,7 +535,7 @@ class V2BridgeMixin:
                 mp = getattr(w, "companion_molden_path", "")
                 if mp and os.path.isfile(mp) and not getattr(w, "_auto_triggered", False):
                     w._auto_triggered = True
-                    self._load_orbital_into_current_doc(doc, mp)
+                    self._load_orbital_into_current_doc(doc, mp, automatic=True)
 
     def _find_companion_orbital_files(self, path: str) -> tuple[str, str]:
         """为当前 .out/.log/.inp 探测同目录同名 .molden/.molden.input 与 .gbw。"""
@@ -511,24 +543,49 @@ class V2BridgeMixin:
             return "", ""
         p = Path(path)
         stem = p.with_suffix("")
-        mld = ""
-        for cand in (
-            Path(f"{stem}.molden"),
-            Path(f"{stem}.molden.input"),
-        ):
-            if cand.is_file():
-                mld = str(cand)
-                break
-        gbw = str(Path(f"{stem}.gbw")) if Path(f"{stem}.gbw").is_file() else ""
-        return mld, gbw
+        gbw = Path(f"{stem}.gbw")
+        try:
+            stamp = gbw.stat().st_mtime if gbw.is_file() else None
+            choices = [p for p in (Path(f"{stem}.molden.input"), Path(f"{stem}.molden"))
+                       if p.is_file() and (stamp is None or p.stat().st_mtime >= stamp - 1)]
+            latest = max(choices, key=lambda p: p.stat().st_mtime, default=None)
+            return str(latest or ""), str(gbw) if stamp is not None else ""
+        except OSError:
+            return "", ""
 
-    def _load_orbital_into_current_doc(self, doc: dict | None, molden_path: str) -> None:
+    @staticmethod
+    def _orbital_geometry_matches(symbols, coords, parsed) -> bool:
+        # A rigid transform also changes the basis centres and orbital orientations.
+        return (list(symbols) == list(parsed.symbols)
+                and np.shape(coords) == np.shape(parsed.coords)
+                and np.allclose(coords, parsed.coords, rtol=0, atol=0.003))
+
+    @staticmethod
+    def _orbital_table_matches(rows, parsed) -> bool:
+        """Check the printed subset by within-spin number before automatic association."""
+        if not rows:
+            return True
+        spins = {"alpha": [], "beta": []}
+        for orbital in parsed.orbitals:
+            spins["beta" if orbital.spin.lower().startswith("b") else "alpha"].append(orbital)
+        for row in rows:
+            channel = spins["beta" if str(row.get("spin")).lower().startswith("b") else "alpha"]
+            number = row["index"]
+            if not 0 <= number < len(channel):
+                return False
+            candidate = channel[number]
+            if (abs(candidate.energy - row["energy_eh"]) > 2.e-5
+                    or abs(candidate.occupation - row["occ"]) > 1.e-4):
+                return False
+        return True
+
+    def _load_orbital_into_current_doc(self, doc: dict | None, molden_path: str, *, automatic=False) -> None:
         """异步解析 .molden 并将原位三维 OrbitalPanel 挂载到当前文档（无需切换标签页）。"""
         if not molden_path or not os.path.isfile(molden_path):
             return
         if doc is None and hasattr(self, "_doc_by_path"):
             doc = self._doc_by_path(None)
-        if doc is None or doc.get("_loading_orbitals"):
+        if doc is None or doc.get("_loading_orbitals") or doc.get("_converting_gbw"):
             return
         doc["_loading_orbitals"] = True
         self._on_v2_progress(8, f"正在解析分子轨道文件 {os.path.basename(molden_path)} …", owner_doc=doc)
@@ -546,16 +603,28 @@ class V2BridgeMixin:
             self._sync_v2_progress_visibility()
             if err is not None or parsed is None:
                 if self._doc_by_path(None) is doc:
-                    self.lbl_status.setText(f"轨道文件解析失败：{err}")
+                    self.lbl_status.setText(tr("轨道文件解析失败：{error}", error=err))
                 return
             if not any(item is doc for item in getattr(self, "_docs", [])):
                 return
             still_selected = (self._doc_by_path(None) is doc and self._v2_priority_dock.isVisible()
                               and self._v2_priority_panel.current_tab_id() == "orbitals")
+            symbols, coords = self._extract_last_step_geometry(doc)
+            if symbols and not self._orbital_geometry_matches(symbols, coords, parsed):
+                if self._doc_by_path(None) is doc:
+                    self.lbl_status.setText(tr("轨道文件与当前结构不符，请单独打开轨道文件。"))
+                return
+            rows = (doc.get("meta") or {}).get("orbital_energies")
+            if automatic and not self._orbital_table_matches(rows, parsed):
+                if self._doc_by_path(None) is doc:
+                    self.lbl_status.setText(tr("同名轨道文件与输出的能量或占据数不符，已保留输出能级。"))
+                return
+            if still_selected and self._frames and self._frame_idx != len(self._frames) - 1:
+                self._goto_frame(len(self._frames) - 1)
             self._attach_orbital_panel(doc, molden_path, parsed, select_tab=still_selected)
             if self._doc_by_path(None) is doc:
                 self.lbl_status.setText(
-                    f"已原位载入分子轨道：{os.path.basename(molden_path)}（{len(parsed.orbitals)} 条轨道）"
+                    tr("已载入 {name} · {count} 条轨道", name=os.path.basename(molden_path), count=len(parsed.orbitals))
                 )
 
         run_in_background(_work, (molden_path,), on_done=_done)
@@ -566,15 +635,17 @@ class V2BridgeMixin:
             return
         if doc is None and hasattr(self, "_doc_by_path"):
             doc = self._doc_by_path(None)
+        if doc is None or doc.get("_converting_gbw") or doc.get("_loading_orbitals"):
+            return
         orca_dir = self._ensure_orca_dir(
-            require_2mkl=True, reason=f"转换 {os.path.basename(gbw_path)} 以显示三维分子轨道"
+            require_2mkl=True, reason=tr("转换 {name} 以显示三维分子轨道", name=os.path.basename(gbw_path))
         )
         if not orca_dir:
-            self.lbl_status.setText("已取消轨道转换：未指定 ORCA 安装目录")
+            self.lbl_status.setText(tr("已取消轨道转换：未指定 ORCA 安装目录"))
             return
         if doc is not None:
             doc["_converting_gbw"] = True
-        self._on_v2_progress(15, f"正在调用 orca_2mkl 转换 {os.path.basename(gbw_path)} …", owner_doc=doc)
+        self._on_v2_progress(-1, tr("正在转换波函数文件 {name}…", name=os.path.basename(gbw_path)), owner_doc=doc)
         from core.tasks import run_in_background
         from modules.job_runner.runner import run_orca_2mkl
 
@@ -584,9 +655,12 @@ class V2BridgeMixin:
         def _done(molden_path, err):
             if doc is not None:
                 doc["_converting_gbw"] = False
-            self._sync_v2_progress_visibility()
+            if doc is not None and not any(item is doc for item in self._docs):
+                self._sync_v2_progress_visibility()
+                return
             if err is not None or not molden_path or not os.path.isfile(molden_path):
-                self.lbl_status.setText(f"GBW 转换 Molden 失败：{err or 'orca_2mkl 未生成输出文件'}")
+                self._sync_v2_progress_visibility()
+                self.lbl_status.setText(tr("GBW 转换 Molden 失败：{error}", error=err or tr("orca_2mkl 未生成输出文件")))
                 return
             self._load_orbital_into_current_doc(doc, molden_path)
 
@@ -594,8 +668,8 @@ class V2BridgeMixin:
 
     def _pick_orbital_into_current_doc(self, doc: dict | None) -> None:
         p, _ = QFileDialog.getOpenFileName(
-            self, "选择 .molden 或 .gbw 轨道文件", "",
-            "轨道与波函数 (*.molden *.molden.input *.gbw);;所有文件 (*)",
+            self, tr("选择 .molden 或 .gbw 轨道文件"), "",
+            tr("轨道与波函数 (*.molden *.molden.input *.gbw);;所有文件 (*)"),
         )
         if not p:
             return

@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 )
 
 from core import settings, ui_tokens as T
-from core.i18n import tr  # noqa: E402
+from core.i18n import attach_retranslator, retranslate_tree, tr  # noqa: E402
 from core.elements import hill_formula  # noqa: E402
 from .render_queue import OrbitalRenderQueue  # noqa: E402
 from display.progress_overlay import LoadingProgressOverlay  # noqa: E402
@@ -993,7 +993,7 @@ class OrbitalCanvas(SceneCanvas):
         from PySide6 import QtWidgets
         menu = QtWidgets.QMenu(self.native)
         if getattr(self, "edit_requested", None) is not None:
-            menu.addAction("编辑结构…", self.edit_requested)
+            menu.addAction(tr("编辑结构…"), self.edit_requested)
             menu.addSeparator()
 
         if getattr(self, "appearance_requested", None) is not None:
@@ -1005,15 +1005,15 @@ class OrbitalCanvas(SceneCanvas):
             else:
                 self.show_atoms(bool(checked))
 
-        act_atoms = menu.addAction("显示分子骨架", _toggle_atoms)
+        act_atoms = menu.addAction(tr("显示分子骨架"), _toggle_atoms)
         act_atoms.setCheckable(True)
         act_atoms.setChecked(bool(self._atoms_on))
 
         if getattr(self, "export_requested", None) is not None:
             menu.addSeparator()
-            menu.addAction("导出图像…", self.export_requested)
+            menu.addAction(tr("导出图像…"), self.export_requested)
         menu.addSeparator()
-        menu.addAction("重置视角", self.fit_camera)
+        menu.addAction(tr("重置视角"), self.fit_camera)
         return menu
 
     def _context_menu(self, pos):
@@ -1060,15 +1060,17 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
         self._iso_timer.setSingleShot(True)
         self._iso_timer.timeout.connect(self._dispatch_iso_refresh)
         self._build_ui()
-        self._progress_overlay = LoadingProgressOverlay(self.centralWidget())
+        self._progress_overlay = LoadingProgressOverlay(self.centralWidget(), compact=True)
         self._populate()
+        attach_retranslator(self)
+        retranslate_tree(self)
         self._select_initial()
         # 延迟 250 ms 启动低优先级后台预缓存（只用半数核，保证窗口拖拽 60 FPS 绝不卡顿）
         QTimer.singleShot(250, self._start_frontier_prefetch)
 
     def _on_progress(self, pct: int, stage: str):
         if getattr(self, "_progress_overlay", None) is not None:
-            self._progress_overlay.show_progress(pct, stage, title="正在计算分子轨道…")
+            self._progress_overlay.show_progress(pct, stage, title=tr("分子轨道"), task=self._eval_seq)
 
     def _on_prefetched(self, orb_idx: int, done_n: int, total_n: int):
         if self._closed or self.molden is None:
@@ -1105,7 +1107,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if getattr(self, "_progress_overlay", None) is not None and self.centralWidget() is not None:
-            self._progress_overlay.setGeometry(self.centralWidget().rect())
+            self._progress_overlay.place(self.centralWidget().rect())
 
     # ------------------------------------------------------------ UI
 
@@ -1170,7 +1172,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
         prow.setContentsMargins(0, 0, 0, 0)
         prow.setSpacing(6)
         plab = QLabel("预设样式")
-        plab.setFixedWidth(48)
+        plab.setMinimumWidth(48)
         plab.setStyleSheet(f"font-size: 11px; color: {DIM};")
         prow.addWidget(plab)
         self.combo_preset = QComboBox()
@@ -1190,7 +1192,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
         isostyle_row.setContentsMargins(0, 0, 0, 0)
         isostyle_row.setSpacing(6)
         isostyle_lab = QLabel("等值面")
-        isostyle_lab.setFixedWidth(48)
+        isostyle_lab.setMinimumWidth(48)
         isostyle_lab.setStyleSheet(f"font-size: 11px; color: {DIM};")
         isostyle_row.addWidget(isostyle_lab)
         self.combo_isosurface = QComboBox()
@@ -1210,7 +1212,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
         skrow.setContentsMargins(0, 0, 0, 0)
         skrow.setSpacing(6)
         sklab = QLabel("骨架")
-        sklab.setFixedWidth(48)
+        sklab.setMinimumWidth(48)
         sklab.setStyleSheet(f"font-size: 11px; color: {DIM};")
         skrow.addWidget(sklab)
         self.combo_skeleton = QComboBox()
@@ -1230,7 +1232,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
         iso_row.setContentsMargins(0, 2, 0, 0)
         iso_row.setSpacing(6)
         lab = QLabel("等值阈值")
-        lab.setFixedWidth(48)
+        lab.setMinimumWidth(48)
         lab.setStyleSheet(f"font-size: 11px; color: {DIM};")
         iso_row.addWidget(lab)
         self.slider = QSlider(Qt.Horizontal)
@@ -1250,7 +1252,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
         orow.setContentsMargins(0, 0, 0, 0)
         orow.setSpacing(6)
         olab = QLabel("不透明")
-        olab.setFixedWidth(40)
+        olab.setMinimumWidth(40)
         olab.setStyleSheet(f"font-size: 11px; color: {DIM};")
         orow.addWidget(olab)
         init_op = int(round(_classic_style_spec(self._preset_key)["opacity"] * 100))
@@ -1270,7 +1272,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
 
         self.combo_quality = QComboBox()
         self.combo_quality.setFixedHeight(26)
-        self.combo_quality.setFixedWidth(76)
+        self.combo_quality.setMinimumWidth(86)
         self.combo_quality.setStyleSheet("QComboBox { padding: 1px 6px; }")
         self.combo_quality.setToolTip(tr("网格物理步长精度：低 0.16 Å / 中 0.08 Å / 高 0.05 Å / 极细 0.035 Å"))
         for text, key in (
@@ -1572,7 +1574,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
         ew, eh = int(sp_w.value()), int(sp_h.value())
         ss = 2 if cb_ssaa.isChecked() else 1
 
-        tag = f"MO{self._displayed_idx + 1}" if self._displayed_idx >= 0 else "MO"
+        tag = self.levels_widget.orbital_tag(self._displayed_idx)
         src = _P(self.path)
         default = str(src.with_name(f"{src.stem}_{tag}.{fmt}"))
         filters = {
@@ -1643,7 +1645,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
         self._quality = str(key)
         settings.set("orbital_quality", self._quality)
         self.lbl_status.setText(tr("重建网格（{quality}）…", quality=self.combo_quality.currentText()))
-        self.lbl_status.show()
+        self.lbl_status.hide()
         self._invalidate_render()
         self._prefetch_gen += 1
         self.grid = make_grid(self.molden.coords, padding=3.0, quality=self._quality)
@@ -1756,6 +1758,10 @@ class OrbitalPanel(
 
         self._build_ui()
         self._populate()
+        attach_retranslator(self)
+        attach_retranslator(self.advanced_widget)
+        retranslate_tree(self)
+        retranslate_tree(self.advanced_widget)
 
     def activate_initial(self) -> None:
         """首次挂载到画布后同步当前经典 VMD 样式，仅渲染 HOMO 并后台预计算 HOMO-3..LUMO+3（8 条）。"""
@@ -1770,15 +1776,7 @@ class OrbitalPanel(
         QTimer.singleShot(200, self._start_frontier_prefetch)
 
     def current_orbital_tag(self) -> str:
-        if 0 <= self._displayed_idx < len(self.molden.orbitals):
-            homo = self.molden.homo_index()
-            lumo = self.molden.lumo_index()
-            if self._displayed_idx == homo:
-                return f"MO{self._displayed_idx + 1}_HOMO"
-            if self._displayed_idx == lumo:
-                return f"MO{self._displayed_idx + 1}_LUMO"
-            return f"MO{self._displayed_idx + 1}"
-        return "MO"
+        return self.levels_widget.orbital_tag(self._displayed_idx)
 
     def set_orbitals_shown(self, shown: bool, *, emit: bool = False) -> None:
         self._orbitals_shown = bool(shown)
@@ -1866,7 +1864,7 @@ class OrbitalPanel(
         prow.setContentsMargins(0, 0, 0, 0)
         prow.setSpacing(6)
         plab = QLabel("预设样式")
-        plab.setFixedWidth(48)
+        plab.setMinimumWidth(48)
         plab.setStyleSheet(f"font-size: 11px; color: {DIM};")
         prow.addWidget(plab)
         self.combo_preset = QComboBox()
@@ -1887,7 +1885,7 @@ class OrbitalPanel(
         isostyle_row.setContentsMargins(0, 0, 0, 0)
         isostyle_row.setSpacing(6)
         isostyle_lab = QLabel("等值面")
-        isostyle_lab.setFixedWidth(48)
+        isostyle_lab.setMinimumWidth(48)
         isostyle_lab.setStyleSheet(f"font-size: 11px; color: {DIM};")
         isostyle_row.addWidget(isostyle_lab)
         self.combo_isosurface = QComboBox()
@@ -1907,7 +1905,7 @@ class OrbitalPanel(
         skrow.setContentsMargins(0, 0, 0, 0)
         skrow.setSpacing(6)
         sklab = QLabel("骨架")
-        sklab.setFixedWidth(48)
+        sklab.setMinimumWidth(48)
         sklab.setStyleSheet(f"font-size: 11px; color: {DIM};")
         skrow.addWidget(sklab)
         self.combo_skeleton = QComboBox()
@@ -1926,7 +1924,7 @@ class OrbitalPanel(
         iso_row.setContentsMargins(0, 1, 0, 0)
         iso_row.setSpacing(5)
         lab = QLabel("等值阈值")
-        lab.setFixedWidth(48)
+        lab.setMinimumWidth(48)
         lab.setStyleSheet(f"font-size: 11px; color: {DIM};")
         iso_row.addWidget(lab)
         self.slider = QSlider(Qt.Horizontal)
@@ -1946,7 +1944,7 @@ class OrbitalPanel(
         orow.setContentsMargins(0, 0, 0, 0)
         orow.setSpacing(5)
         olab = QLabel(tr("不透明"))
-        olab.setFixedWidth(48)
+        olab.setMinimumWidth(48)
         olab.setStyleSheet(f"font-size: 11px; color: {DIM};")
         orow.addWidget(olab)
         self.slider_opacity = QSlider(Qt.Horizontal)
@@ -2095,13 +2093,13 @@ class OrbitalPanel(
 
         def _make_lbl(txt: str, width: int = 58) -> QLabel:
             lbl = QLabel(txt)
-            lbl.setFixedWidth(width)
+            lbl.setMinimumWidth(width)
             lbl.setStyleSheet(f"font-size: 10.5px; color: {T.TEXT_2};")
             return lbl
 
         def _make_val_lbl(txt: str, width: int = 36) -> QLabel:
             lbl = QLabel(txt)
-            lbl.setFixedWidth(width)
+            lbl.setMinimumWidth(width)
             lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             lbl.setStyleSheet(f"font-size: 10px; color: {T.TEXT_MUTED};")
             return lbl
@@ -2198,7 +2196,7 @@ class OrbitalPanel(
         self.cb_depth_cue.setChecked(False)
         self.cb_depth_cue.setToolTip(tr("自适应分子与轨道包围盒深度雾化，增强前后叶瓣空间纵深层次"))
         self.cb_depth_cue.setStyleSheet(f"font-size: 10.5px; color: {T.TEXT_2};")
-        self.cb_depth_cue.setFixedWidth(72)
+        self.cb_depth_cue.setMinimumWidth(72)
         self.slider_depth_cue = QSlider(Qt.Horizontal)
         self.slider_depth_cue.setRange(0, 100)
         self.slider_depth_cue.setValue(35)
@@ -2346,7 +2344,7 @@ class OrbitalPanel(
         self.cb_clip_plane.setChecked(False)
         self.cb_clip_plane.setToolTip(tr("沿视线平面切开外层轨道壳，观察 2s/3s/3d 内层径向节面"))
         self.cb_clip_plane.setStyleSheet(f"font-size: 10.5px; color: {T.TEXT_2};")
-        self.cb_clip_plane.setFixedWidth(72)
+        self.cb_clip_plane.setMinimumWidth(72)
         self.slider_clip_plane = QSlider(Qt.Horizontal)
         self.slider_clip_plane.setRange(-100, 100)
         self.slider_clip_plane.setValue(0)
@@ -2557,8 +2555,8 @@ class OrbitalPanel(
         if not key or key == self._quality:
             return
         self._quality = str(key)
-        self.lbl_status.setText(f"正在重建网格（{self.combo_quality.currentText()}）…")
-        self.lbl_status.show()
+        self.lbl_status.setText(tr("重建网格（{quality}）…", quality=self.combo_quality.currentText()))
+        self.lbl_status.hide()
         self._invalidate_render()
         self._prefetch_gen += 1
         self.grid = make_grid(self.molden.coords, padding=3.0, quality=self._quality)
@@ -2629,19 +2627,21 @@ class OrbitalOutBridgePanel(QWidget):
 
         # 操作按钮区（按行为活化能极小化排序：优先同名 .molden / .gbw，缺失时以醒目蓝按钮引导外部导入）
         if self._molden_path and os.path.isfile(self._molden_path):
-            btn_main = QPushButton(f"显示三维分子轨道（{os.path.basename(self._molden_path)}）")
+            btn_main = QPushButton(tr("显示三维分子轨道"))
+            btn_main.setToolTip(self._molden_path)
             btn_main.setCursor(Qt.PointingHandCursor)
             btn_main.setStyleSheet(_PRIMARY_BLUE_BTN_QSS)
             btn_main.clicked.connect(lambda: self.loadMoldenRequested.emit(self._molden_path))
             lv.addWidget(btn_main)
         elif self._gbw_path and os.path.isfile(self._gbw_path):
-            btn_main = QPushButton(f"从 {os.path.basename(self._gbw_path)} 生成并显示三维轨道")
+            btn_main = QPushButton(tr("从 GBW 生成并显示三维轨道"))
+            btn_main.setToolTip(self._gbw_path)
             btn_main.setCursor(Qt.PointingHandCursor)
             btn_main.setStyleSheet(_PRIMARY_BLUE_BTN_QSS)
             btn_main.clicked.connect(lambda: self.convertGbwRequested.emit(self._gbw_path))
             lv.addWidget(btn_main)
 
-        self.btn_pick = QPushButton("加载外部 .molden / .gbw 文件…")
+        self.btn_pick = QPushButton(tr("加载外部 .molden / .gbw 文件…"))
         self.btn_pick.setCursor(Qt.PointingHandCursor)
         if not has_companion:
             self.btn_pick.setFixedHeight(34)
@@ -2651,7 +2651,7 @@ class OrbitalOutBridgePanel(QWidget):
 
         if not has_companion:
             self.lbl_no_wf_hint = QLabel(
-                "未检测到同目录下 .molden / .molden.input 文件，导入后可渲染三维分子轨道",
+                tr("未检测到同目录下 .molden / .molden.input 文件，导入后可渲染三维分子轨道"),
                 self,
             )
             self.lbl_no_wf_hint.setWordWrap(True)
@@ -2670,6 +2670,8 @@ class OrbitalOutBridgePanel(QWidget):
         lv.addWidget(self.levels_widget, 1)
 
         self._populate_energies()
+        attach_retranslator(self)
+        retranslate_tree(self)
 
     @property
     def companion_molden_path(self) -> str:
@@ -2678,7 +2680,7 @@ class OrbitalOutBridgePanel(QWidget):
     def _populate_energies(self):
         if not self._orbitals:
             self.levels_widget.set_entries([], default_expanded=True)
-            self.lbl_gap.setText("当前 .out 未打印 ORBITAL ENERGIES；请点击上方按钮从 .gbw / .molden 载入三维轨道。")
+            self.lbl_gap.setText(tr("当前 .out 未打印 ORBITAL ENERGIES；请点击上方按钮从 .gbw / .molden 载入三维轨道。"))
             return
         entries: list[OrbitalEntry] = []
         for pos, o in enumerate(self._orbitals):
@@ -2689,6 +2691,7 @@ class OrbitalOutBridgePanel(QWidget):
                 energy_eh=float(o.get("energy_eh", 0.0)),
                 occupation=float(o.get("occ", 0.0)),
                 spin=str(o.get("spin", "Alpha")),
+                spin_resolved=bool(o.get("spin_resolved")),
             ))
         # 无波函数文件时不涉及三维网格渲染，默认展开所有轨道方便直接查阅与导出
         self.levels_widget.set_entries(entries, default_expanded=True)

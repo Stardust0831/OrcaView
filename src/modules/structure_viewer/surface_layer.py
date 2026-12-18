@@ -446,6 +446,8 @@ class SurfaceLayerMixin:
                 self.surface_colorbar_changed(None)
             return
         self._surface_generation += 1
+        if getattr(self, "surface_progress", None):
+            self.surface_progress(self._surface_generation, None)
         self._surface_timer.stop()
         if self._surface_kind is None:
             self._esp_extrema_info = None
@@ -588,6 +590,10 @@ class SurfaceLayerMixin:
             else:
                 self.surface_status_changed(tr("正在生成 {lbl} 表面（{q}）…").format(lbl=SURFACE_LABELS[kind], q=q_label))
 
+        notify = getattr(self, "surface_progress", None)
+        if notify:
+            notify(generation, tr("正在计算静电势…") if kind == "esp" else tr("正在生成分子表面…"))
+
         # 过滤出可见原子对应的电荷子集
         charges_arg = None
         if kind == "esp" and isinstance(self._surface_charges, dict):
@@ -644,7 +650,14 @@ class SurfaceLayerMixin:
                     suffix = f"，探针 {probe_r:.2f} Å" if kind != "vdw" else ""
                     self.surface_status_changed(f"{SURFACE_LABELS[kind]} 表面（{q_label}{suffix}）")
 
-        run_in_background(_compute, (), on_done=ready)
+        def finish(result, error):
+            try:
+                ready(result, error)
+            finally:
+                if generation == self._surface_generation and notify:
+                    notify(generation, None)
+
+        run_in_background(_compute, (), on_done=finish)
 
     # ------------------------------------------------------------ 振动模式
 

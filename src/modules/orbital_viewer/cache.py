@@ -48,6 +48,7 @@ def frontier_prefetch_targets(molden, *, below: int = 3, above: int = 3,
         idxs = [i for i, o in enumerate(molden.orbitals) if o.spin.lower() == sp]
         if not idxs:
             return []
+        idxs.sort(key=lambda i: (molden.orbitals[i].energy, i))
         occ = [i for i in idxs if molden.orbitals[i].occupation > 1e-6]
         virt = [i for i in idxs if molden.orbitals[i].occupation <= 1e-6]
         h_pos = idxs.index(occ[-1]) if occ else None

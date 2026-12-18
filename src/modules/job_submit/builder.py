@@ -665,7 +665,7 @@ def build_geometry(s: dict, structure: dict) -> list[str]:
         header = f"* xyz {charge} {mult}"
         raw_body = [
             f"{sym:>3}  {row[0]:.8f}  {row[1]:.8f}  {row[2]:.8f}"
-            for sym, row in zip(symbols, coords)
+            for sym, row in zip(structure.get("xyz_labels") or symbols, coords)
         ]
 
     body: list[str] = []

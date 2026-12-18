@@ -21,13 +21,14 @@ import tempfile
 
 from .builder import DISPERSION_KEYWORDS, _ROUTE_NON_BASIS
 from .data import (
-    AUX_BASES, DEFAULT_BASIS, GRID_LEVELS, METHODS, TASKS,
+    AUX_BASES, BASIS_FAMILIES, DEFAULT_BASIS, GRID_LEVELS, METHODS, TASKS,
     method_is_composite,
 )
 from .templates import strip_geometry_from_inp
 
 _MAX_MEMORY_ITEMS = 300
 _METHOD_LOOKUP = {name.upper(): name for name, _ in METHODS}
+_BASIS_LOOKUP = {name.upper(): name for _, names in BASIS_FAMILIES for name in names}
 _AUX_LOOKUP = {name.upper(): name for name in AUX_BASES}
 _GRID_LOOKUP = {g.upper(): g for g in GRID_LEVELS if g}
 _TASK_KW_BY_KEY = {key: kw for _lbl, kw, key in TASKS}
@@ -312,7 +313,8 @@ def _parse_single_job_section(
         if s.startswith("!"):
             saw_bang = True
             body = s.lstrip("!").split("#", 1)[0].strip()
-            for tok in body.replace(",", " ").split():
+            # Commas within a solvent name or Pople basis are significant.
+            for tok in re.findall(r"(?:[^\s,()]|\([^()]*\))+", body):
                 if tok:
                     route_tokens.append(tok)
 
@@ -333,6 +335,7 @@ def _parse_single_job_section(
     ri_seen = ""
     has_def2j_aux = False
 
+    named_basis = any(tok.upper() in _BASIS_LOOKUP for tok in route_tokens)
     for tok in route_tokens:
         up = tok.upper()
         # 溶剂模型 CPCM(Water) / SMD(Water)
@@ -460,8 +463,9 @@ def _parse_single_job_section(
         if up == "NPA":
             cfg["pop_npa"] = True
             continue
-        if not found_basis and up not in _ROUTE_NON_BASIS and "(" not in tok:
-            cfg["basis"] = tok
+        if not found_basis and (up in _BASIS_LOOKUP or (
+                not named_basis and up not in _ROUTE_NON_BASIS and "(" not in tok)):
+            cfg["basis"] = _BASIS_LOOKUP.get(up, tok)
             found_basis = True
             continue
         if not found_method and up in _METHOD_LOOKUP:
@@ -474,6 +478,8 @@ def _parse_single_job_section(
         cfg["basis"] = ""
     if ri_seen == "RIJCOSX" and has_def2j_aux:
         cfg["def2j"] = True
+        cfg["ri_approx"] = ri_seen
+        cfg["aux_basis"] = "def2/J"
     else:
         if ri_seen:
             cfg["ri_approx"] = ri_seen

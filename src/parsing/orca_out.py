@@ -1368,7 +1368,7 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
         p_mo = mm.rfind(eb("ORBITAL ENERGIES"))
         if p_mo != -1:
             orb_e_large = parse_orbital_energies(
-                mm[p_mo:min(len(mm), p_mo + W(300_000))].decode(search_enc, errors="replace")
+                mm[p_mo:min(len(mm), p_mo + W(16_000_000))].decode(search_enc, errors="replace")
             )
 
         states, jobs = _states_from_mmap(mm, enc, search_enc, cw)

@@ -18,8 +18,7 @@ LAYOUTS = ("classic", "double", "horizontal", "vertical")
 DEFAULT_LAYOUT = "horizontal"
 LAYOUT_KEY = "editor_toolbar"
 POSITIONS = "editor_toolbar_positions"
-# v1.0.8 also set editor_toolbar_chosen on automatic dismissal. Keep the
-# saved options, but require one explicit confirmation before skipping the picker.
+# A displayed or explicitly configured picker is not shown again.
 CHOSEN = "editor_toolbar_confirmed"
 
 

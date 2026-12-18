@@ -1,13 +1,5 @@
 # -*- coding: utf-8 -*-
-"""modules.orbital_viewer.levels_widget —— 分子轨道能级列表与开壳层 α/β 双列对齐组件。
-
-特性：
-- 闭壳层（RHF/RKS）：简洁单列能级表（能量高在上、低在下）；
-- 开壳层（UHF/UKS）：自动切换为 α（左）| β（右）双列视图，默认按能量容差横向对齐
-  （直观呈现 SOMO 与自旋劈裂），支持一键切换为「按序号对齐（锚定 α/β HOMO 分界）」；
-- 顶部 HOMO / LUMO / Gap 摘要卡（支持 eV / Eh 单位实时切换）、前线 ±10 / 全部筛选、
-  一键跳转 HOMO / LUMO 及缓存状态 ● 标记。
-"""
+"""Spin-resolved orbital tables with channel-local labels and unique render indices."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -16,7 +8,7 @@ import re
 from typing import Sequence
 
 from PySide6.QtCore import QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QFont
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QPushButton, QStackedWidget, QTableWidget, QTableWidgetItem,
@@ -24,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import ui_tokens as T
-from core.i18n import tr
+from core.i18n import tr, attach_retranslator
 
 EH_TO_EV = 27.211386245988
 
@@ -52,11 +44,12 @@ class OrbitalEntry:
     spin: str = "Alpha"   # "Alpha" | "Beta"
     sym: str = ""
     cached: bool = False
+    spin_resolved: bool = False
 
     @property
     def spin_key(self) -> str:
         s = (self.spin or "alpha").strip().lower()
-        return "beta" if s.startswith("b") else "alpha"
+        return "beta" if s.startswith(("b", "β", "down")) else "alpha"
 
     @property
     def energy_ev(self) -> float:
@@ -66,65 +59,48 @@ class OrbitalEntry:
 def _channel_homo_lumo(items: Sequence[OrbitalEntry]) -> tuple[OrbitalEntry | None, OrbitalEntry | None, int | None, int | None]:
     """在单自旋通道（按能量升序）中找最高占据 HOMO 与最低空轨道 LUMO。"""
     ordered = sorted(items, key=lambda o: (o.energy_eh, o.label_no, o.index))
-    homo: OrbitalEntry | None = None
-    lumo: OrbitalEntry | None = None
-    homo_pos: int | None = None
-    lumo_pos: int | None = None
-    for pos, o in enumerate(ordered):
-        if o.occupation > 1e-6:
-            homo = o
-            homo_pos = pos
-    if homo_pos is not None:
-        for pos in range(homo_pos + 1, len(ordered)):
-            if ordered[pos].occupation <= 1e-6:
-                lumo = ordered[pos]
-                lumo_pos = pos
-                break
-    else:
-        for pos, o in enumerate(ordered):
-            if o.occupation <= 1e-6:
-                lumo = o
-                lumo_pos = pos
-                break
-    return homo, lumo, homo_pos, lumo_pos
+    # A non-Aufbau occupation may put an empty orbital below the last occupied one.
+    h = next((i for i in reversed(range(len(ordered))) if ordered[i].occupation > 1e-6), None)
+    l = next((i for i, e in enumerate(ordered) if abs(e.occupation) <= 1e-6), None)
+    return ordered[h] if h is not None else None, ordered[l] if l is not None else None, h, l
 
 
 def summarize_frontier(entries: Sequence[OrbitalEntry]) -> dict:
-    """汇总闭壳层/开壳层 HOMO、LUMO、SOMO 与能隙信息。"""
-    alphas = [e for e in entries if e.spin_key == "alpha"]
-    betas = [e for e in entries if e.spin_key == "beta"]
-    unrestricted = bool(alphas and betas)
+    """Classify spatial occupations separately from unrestricted spin orbitals."""
+    channels = {spin: [e for e in entries if e.spin_key == spin] for spin in ("alpha", "beta")}
+    unrestricted = bool(channels["beta"]) or any(e.spin_resolved for e in entries)
+    somo = {e.index for e in entries if not unrestricted and abs(e.occupation - 1.) <= 1e-6}
+    partial = {e.index for e in entries if e.index not in somo and
+               min(abs(e.occupation), abs(e.occupation - (1. if unrestricted else 2.))) > 1e-6}
+    result = dict(unrestricted=unrestricted, somo_indices=somo, fractional_indices=partial,
+                  homo_indices=set(), lumo_indices=set(), spin_excess=None)
+    if unrestricted and all(channels.values()):
+        result["spin_excess"] = (sum(o.occupation for o in channels["alpha"])
+                                 - sum(o.occupation for o in channels["beta"]))
+    for spin, group in channels.items():
+        h, l, _, _ = _channel_homo_lumo(group)
+        # Avoid assigning a frontier pair to fractional populations.
+        if any(o.index in partial for o in group):
+            h = l = None
+        gap = l.energy_eh - h.energy_eh if h and l and l.energy_eh >= h.energy_eh else None
+        result[f"homo_{spin}"] = h
+        result[f"lumo_{spin}"] = l
+        result[f"gap_{spin}_eh"] = gap
+        result[f"gap_{spin}_ev"] = gap * EH_TO_EV if gap is not None else None
+        for o in group:
+            if h and o.occupation > 1e-6 and abs(o.energy_eh - h.energy_eh) <= 1.e-8:
+                result["homo_indices"].add(o.index)
+            if l and abs(o.occupation) <= 1e-6 and abs(o.energy_eh - l.energy_eh) <= 1.e-8:
+                result["lumo_indices"].add(o.index)
+    return result
 
-    ha, la, _, _ = _channel_homo_lumo(alphas or entries)
-    hb, lb, _, _ = _channel_homo_lumo(betas) if unrestricted else (None, None, None, None)
 
-    gap_a_eh = (la.energy_eh - ha.energy_eh) if (ha is not None and la is not None) else None
-    gap_b_eh = (lb.energy_eh - hb.energy_eh) if (hb is not None and lb is not None) else None
-
-    somo_indices: set[int] = set()
-    if unrestricted:
-        occ_a = sorted([e for e in alphas if e.occupation > 1e-6], key=lambda o: (o.energy_eh, o.index))
-        occ_b = sorted([e for e in betas if e.occupation > 1e-6], key=lambda o: (o.energy_eh, o.index))
-        n_unpaired = len(occ_a) - len(occ_b)
-        if n_unpaired > 0:
-            for o in occ_a[-n_unpaired:]:
-                somo_indices.add(o.index)
-        elif n_unpaired < 0:
-            for o in occ_b[n_unpaired:]:
-                somo_indices.add(o.index)
-
-    return {
-        "unrestricted": unrestricted,
-        "homo_alpha": ha,
-        "lumo_alpha": la,
-        "gap_alpha_eh": gap_a_eh,
-        "gap_alpha_ev": gap_a_eh * EH_TO_EV if gap_a_eh is not None else None,
-        "homo_beta": hb,
-        "lumo_beta": lb,
-        "gap_beta_eh": gap_b_eh,
-        "gap_beta_ev": gap_b_eh * EH_TO_EV if gap_b_eh is not None else None,
-        "somo_indices": somo_indices,
-    }
+def _role(e: OrbitalEntry, summary: dict) -> str:
+    for key, label in (("fractional_indices", "Frac."), ("somo_indices", "SOMO"),
+                       ("homo_indices", "HOMO"), ("lumo_indices", "LUMO")):
+        if e.index in summary[key]:
+            return label
+    return ""
 
 
 def filter_frontier_entries(entries: Sequence[OrbitalEntry], *, window: int = 10) -> list[OrbitalEntry]:
@@ -133,7 +109,9 @@ def filter_frontier_entries(entries: Sequence[OrbitalEntry], *, window: int = 10
     for e in entries:
         by_spin.setdefault(e.spin_key, []).append(e)
 
-    kept_ids: set[int] = set()
+    summary = summarize_frontier(entries)
+    kept_ids = (summary["somo_indices"] | summary["fractional_indices"]
+                | summary["homo_indices"] | summary["lumo_indices"])
     for ch_items in by_spin.values():
         ordered = sorted(ch_items, key=lambda o: (o.energy_eh, o.label_no, o.index))
         if len(ordered) <= 2 * window + 2:
@@ -145,39 +123,30 @@ def filter_frontier_entries(entries: Sequence[OrbitalEntry], *, window: int = 10
         lo = max(0, anchor_lo - window)
         hi = min(len(ordered), anchor_hi + window + 1)
         kept_ids.update(o.index for o in ordered[lo:hi])
-    return [e for e in entries if e.index in kept_ids]
+    numbers = {e.label_no for e in entries if e.index in kept_ids}
+    return [e for e in entries if e.label_no in numbers]
 
 
 def pair_open_shell_levels(
     alpha_entries: Sequence[OrbitalEntry],
     beta_entries: Sequence[OrbitalEntry],
     *,
-    mode: str = "compact",
+    mode: str = "index",
     tol_ev: float = 0.25,
 ) -> list[tuple[OrbitalEntry | None, OrbitalEntry | None]]:
-    """开壳层 α/β 双列排列算法（能量高在上、低在下）。
-
-    - ``mode="compact"``（默认）：α 与 β 各自按能量由高到低紧凑顺序排列，不插入空行占位；
-    - ``mode="energy"``：仅对能量差 ≤ tol_ev 的异自旋轨道横向配对；
-    - ``mode="index"``：以各自 HOMO 所在相对位置为 0 锚点横向对齐。
-    """
-    alphas = sorted(alpha_entries, key=lambda o: (o.energy_eh, o.label_no, o.index))
-    betas = sorted(beta_entries, key=lambda o: (o.energy_eh, o.label_no, o.index))
-
-    if mode == "compact":
-        a_desc = list(reversed(alphas))
-        b_desc = list(reversed(betas))
-        return list(zip_longest(a_desc, b_desc, fillvalue=None))
-
-    if mode == "index":
-        _, _, ha_pos, la_pos = _channel_homo_lumo(alphas)
-        _, _, hb_pos, lb_pos = _channel_homo_lumo(betas)
-        a_anchor = ha_pos if ha_pos is not None else (la_pos or 0)
-        b_anchor = hb_pos if hb_pos is not None else (lb_pos or 0)
-        a_map = {pos - a_anchor: o for pos, o in enumerate(alphas)}
-        b_map = {pos - b_anchor: o for pos, o in enumerate(betas)}
-        rel_keys = sorted(set(a_map) | set(b_map), reverse=True)
-        return [(a_map.get(k), b_map.get(k)) for k in rel_keys]
+    """Display by spin-local number. Rows do not assert spatial correspondence."""
+    alphas, betas = alpha_entries, beta_entries
+    if mode != "energy":
+        from collections import defaultdict
+        columns = []
+        for group in (alphas, betas):
+            labels = defaultdict(list)
+            for e in group:
+                labels[e.label_no].append(e)
+            columns.append(labels)
+        a, b = columns
+        return [pair for n in sorted(a.keys() | b.keys(), reverse=True)
+                for pair in zip_longest(a[n], b[n])]
 
     # mode == "energy"
     tol_eh = max(1e-6, float(tol_ev) / EH_TO_EV)
@@ -276,10 +245,8 @@ def resolve_orbital_jump(
             return None
         want_spin = explicit_spin or (def_spin if unres else None)
         num = int(m_num.group("num"))
-        for e in entries:
-            if e.label_no == num and (want_spin is None or e.spin_key == want_spin):
-                return e
-        return None
+        matches = [e for e in entries if e.label_no == num and (want_spin is None or e.spin_key == want_spin)]
+        return matches[0] if len(matches) == 1 else None
 
     # 2. 前线符号 + 可选自旋 + 可选相对偏移（±N）
     m_sym = _JUMP_SYM_RE.match(cleaned)
@@ -323,17 +290,8 @@ def resolve_orbital_jump(
     if offset == 0:
         return anchor
 
-    channel = sorted(
-        [e for e in entries if (not unres or e.spin_key == target_spin)],
-        key=lambda x: (x.label_no, x.index),
-    )
-    pos = next((i for i, e in enumerate(channel) if e.index == anchor.index), -1)
-    if pos < 0:
-        return None
-    target_pos = pos + offset
-    if 0 <= target_pos < len(channel):
-        return channel[target_pos]
-    return None
+    matches = [e for e in entries if e.spin_key == target_spin and e.label_no == anchor.label_no + offset]
+    return matches[0] if len(matches) == 1 else None
 
 
 _PILL_BTN_QSS = (
@@ -355,26 +313,13 @@ def format_orbital_energies_table(
     """将全部轨道能级条目格式化为 CSV / TSV 文本（按自旋通道与轨道编号升序）。"""
     s = summary if summary is not None else summarize_frontier(entries)
     unres = bool(s.get("unrestricted"))
-    ha, la = s.get("homo_alpha"), s.get("lumo_alpha")
-    hb, lb = s.get("homo_beta"), s.get("lumo_beta")
-    somos = set(s.get("somo_indices") or ())
-
-    def _role(e: OrbitalEntry) -> str:
-        if e.index in somos:
-            return "SOMO"
-        if (ha is not None and e.index == ha.index) or (hb is not None and e.index == hb.index):
-            return "HOMO"
-        if (la is not None and e.index == la.index) or (lb is not None and e.index == lb.index):
-            return "LUMO"
-        return ""
-
     ordered = sorted(
         entries,
         key=lambda e: (0 if e.spin_key == "alpha" else 1, e.label_no, e.index),
     )
-    lines = [sep.join(["轨道编号", "自旋", "占据数", "能量 (Eh)", "能量 (eV)", "对称性", "前线标记"])]
+    lines = [sep.join(map(tr, ["轨道编号", "自旋", "占据数", "能量 (Eh)", "能量 (eV)", "对称性", "前线标记"]))]
     for e in ordered:
-        sp = ("Alpha" if e.spin_key == "alpha" else "Beta") if unres else "RHF"
+        sp = ("Alpha" if e.spin_key == "alpha" else "Beta") if unres else "Spatial"
         sym = str(e.sym or "").replace(sep, " ")
         lines.append(
             sep.join([
@@ -384,7 +329,7 @@ def format_orbital_energies_table(
                 f"{e.energy_eh:.8f}",
                 f"{e.energy_ev:.4f}",
                 sym,
-                _role(e),
+                _role(e, s),
             ])
         )
     return "\n".join(lines) + "\n"
@@ -404,7 +349,7 @@ class OrbitalLevelListWidget(QWidget):
         self._summary: dict = {}
         self._unit: str = "eV"          # "eV" | "Eh"
         self._frontier_only: bool = False
-        self._align_mode: str = "compact"  # "compact" | "energy" | "index"
+        self._align_mode = "index"
         self._selected_index: int | None = None
         self._syncing: bool = False
 
@@ -453,9 +398,9 @@ class OrbitalLevelListWidget(QWidget):
 
         self._m_left_box, self._m_left_cap, self._m_left_val = _make_metric("HOMO / LUMO", _TXT)
         self._m_sep1 = _make_vsep()
-        self._m_mid_box, self._m_mid_cap, self._m_mid_val = _make_metric("能隙 ΔE", _ACCENT)
+        self._m_mid_box, self._m_mid_cap, self._m_mid_val = _make_metric(tr("能隙 ΔE"), _ACCENT)
         self._m_sep2 = _make_vsep()
-        self._m_right_box, self._m_right_cap, self._m_right_val = _make_metric("β 能隙", "#0F766E")
+        self._m_right_box, self._m_right_cap, self._m_right_val = _make_metric("SOMO", T.SUCCESS_HOVER)
 
         glay.addWidget(self._m_left_box, 1)
         glay.addWidget(self._m_sep1)
@@ -470,7 +415,7 @@ class OrbitalLevelListWidget(QWidget):
         self.lbl_gap = QLabel("", self)
         self.lbl_gap.hide()
 
-        # 2. 单行紧凑导航工具栏：HOMO / LUMO / βH + 轨道号直达 + 展开全部（零换行堆叠）
+        # 2. 双通道前线轨道、编号直达及按可用宽度换行的展开按钮
         ctrl_row = QHBoxLayout()
         ctrl_row.setContentsMargins(0, 0, 0, 0)
         ctrl_row.setSpacing(3)
@@ -490,13 +435,17 @@ class OrbitalLevelListWidget(QWidget):
         ctrl_row.addWidget(self.btn_lumo)
 
         self.btn_beta_homo = QPushButton("βH")
-        self.btn_beta_homo.setFixedHeight(25)
-        self.btn_beta_homo.setToolTip("跳转至 β-HOMO")
-        self.btn_beta_homo.setCursor(Qt.PointingHandCursor)
-        self.btn_beta_homo.setStyleSheet(_PILL_BTN_QSS)
-        self.btn_beta_homo.clicked.connect(lambda: self.jump_to("homo", "beta"))
-        self.btn_beta_homo.hide()
-        ctrl_row.addWidget(self.btn_beta_homo)
+        self.btn_beta_lumo = QPushButton("βL")
+        for button, kind, tip in (
+                (self.btn_beta_homo, "homo", tr("跳转至 β-HOMO")),
+                (self.btn_beta_lumo, "lumo", tr("跳转至 β-LUMO"))):
+            button.setFixedHeight(25)
+            button.setToolTip(tip)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setStyleSheet(_PILL_BTN_QSS)
+            button.clicked.connect(lambda _checked=False, k=kind: self.jump_to(k, "beta"))
+            button.hide()
+            ctrl_row.addWidget(button)
 
         self._jump_qss_ok = (
             f"QLineEdit {{ background: {_SURFACE}; color: {_TXT}; border: 1px solid #CBD5E1;"
@@ -512,10 +461,11 @@ class OrbitalLevelListWidget(QWidget):
         self.edit_jump.setPlaceholderText("h / l / #")
         self.edit_jump.setAlignment(Qt.AlignCenter)
         self.edit_jump.setFixedHeight(25)
-        self.edit_jump.setFixedWidth(58)
+        self.edit_jump.setMinimumWidth(54)
+        self.edit_jump.setMaximumWidth(95)
         self.edit_jump.setStyleSheet(self._jump_qss_ok)
         self.edit_jump.setToolTip(
-            "轨道编号或相对前线轨道的记号，如 51、h、l、h-1、l+2、ha、hb-1、267b"
+            tr("轨道编号或相对前线轨道的记号，如 51、h、l、h-1、l+2、ha、hb-1、267b")
         )
         self.edit_jump.returnPressed.connect(self._on_jump_number)
         self.edit_jump.textChanged.connect(self._clear_jump_error)
@@ -523,17 +473,18 @@ class OrbitalLevelListWidget(QWidget):
 
         self.combo_jump_spin = QComboBox(self)
         self.combo_jump_spin.setFixedHeight(25)
-        self.combo_jump_spin.setFixedWidth(42)
+        self.combo_jump_spin.setMinimumWidth(62)
         self.combo_jump_spin.setStyleSheet(
             "QComboBox { padding: 1px 14px 1px 6px; font-size: 11px; font-weight: 600; }"
             "QComboBox::drop-down { width: 14px; border: none; }"
         )
         self.combo_jump_spin.addItem("α", "alpha")
         self.combo_jump_spin.addItem("β", "beta")
+        self.combo_jump_spin.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.combo_jump_spin.hide()
         ctrl_row.addWidget(self.combo_jump_spin)
 
-        self.btn_jump = QPushButton("跳转")
+        self.btn_jump = QPushButton(tr("跳转"))
         self.btn_jump.setFixedHeight(25)
         self.btn_jump.setCursor(Qt.PointingHandCursor)
         self.btn_jump.setStyleSheet(_PILL_BTN_QSS)
@@ -542,15 +493,19 @@ class OrbitalLevelListWidget(QWidget):
 
         ctrl_row.addStretch(1)
 
-        self.btn_scope = QPushButton("展开所有轨道")
+        self.btn_scope = QPushButton(tr("展开所有轨道"))
         self.btn_scope.setFixedHeight(25)
         self.btn_scope.setCheckable(True)
         self.btn_scope.setCursor(Qt.PointingHandCursor)
-        self.btn_scope.setToolTip("轨道列表范围：全部轨道或 HOMO-3 ~ LUMO+3 前线轨道")
+        self.btn_scope.setToolTip(tr("轨道列表范围：全部轨道或 HOMO-3 ~ LUMO+3 前线轨道"))
         self.btn_scope.setStyleSheet(_PILL_BTN_QSS)
         self.btn_scope.toggled.connect(self._on_scope_toggled)
+        self._nav = ctrl_row
+        self._scope_row = QHBoxLayout()
+        self._scope_row.addStretch(1)
         ctrl_row.addWidget(self.btn_scope)
         lay.addLayout(ctrl_row)
+        lay.addLayout(self._scope_row)
 
         # 兼容旧 API 引用（单位切换已集成至下方表格标题行）
         self.btn_unit = QPushButton("eV", self)
@@ -561,9 +516,10 @@ class OrbitalLevelListWidget(QWidget):
         self.btn_align_toggle = QPushButton(self._align_row)
         self.btn_align_energy = QPushButton(self._align_row)
         self.btn_align_energy.setCheckable(True)
-        self.btn_align_energy.setChecked(True)
+        self.btn_align_energy.setChecked(False)
         self.btn_align_index = QPushButton(self._align_row)
         self.btn_align_index.setCheckable(True)
+        self.btn_align_index.setChecked(True)
 
         # 3. 主能级表卡片（列头与下方数据列逐像素对齐 + 内嵌单位下拉 + 右侧导出轨道能量按钮）
         table_card = QFrame(self)
@@ -590,14 +546,14 @@ class OrbitalLevelListWidget(QWidget):
         hlay.setContentsMargins(0, 0, 6, 0)
         hlay.setSpacing(0)
 
-        self._hdr_left = QLabel("轨道", hdr_bar)
-        self._hdr_left.setFixedWidth(46)
+        self._hdr_left = QLabel(tr("轨道"), hdr_bar)
+        self._hdr_left.setMinimumWidth(50)
         self._hdr_left.setAlignment(Qt.AlignCenter)
         self._hdr_left.setStyleSheet(f"font-size: 10.5px; font-weight: 700; color: {_DIM};")
         hlay.addWidget(self._hdr_left, 0)
 
-        self._hdr_occ = QLabel("占据", hdr_bar)
-        self._hdr_occ.setFixedWidth(36)
+        self._hdr_occ = QLabel(tr("占据"), hdr_bar)
+        self._hdr_occ.setMinimumWidth(55)
         self._hdr_occ.setAlignment(Qt.AlignCenter)
         self._hdr_occ.setStyleSheet(f"font-size: 10.5px; font-weight: 700; color: {_DIM};")
         hlay.addWidget(self._hdr_occ, 0)
@@ -608,15 +564,16 @@ class OrbitalLevelListWidget(QWidget):
         self._hdr_sep.hide()
         hlay.addWidget(self._hdr_sep, 0)
 
-        self._hdr_right = QLabel("能量", hdr_bar)
+        self._hdr_right = QLabel(tr("能量"), hdr_bar)
         self._hdr_right.setStyleSheet(f"font-size: 10.5px; font-weight: 700; color: {_DIM}; padding-left: 6px; padding-right: 4px;")
         hlay.addWidget(self._hdr_right, 0)
 
         self.combo_unit = QComboBox(hdr_bar)
         self.combo_unit.setFixedHeight(21)
-        self.combo_unit.setFixedWidth(76)
+        self.combo_unit.setMinimumWidth(82)
+        self.combo_unit.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.combo_unit.setCursor(Qt.PointingHandCursor)
-        self.combo_unit.setToolTip("切换能级表能量单位（支持 eV、Eh 或双单位同显）")
+        self.combo_unit.setToolTip(tr("切换能级表能量单位（支持 eV、Eh 或双单位同显）"))
         self.combo_unit.setStyleSheet(
             f"QComboBox {{ background: {_SURFACE}; color: {_ACCENT}; border: 1px solid #CBD5E1;"
             " border-radius: 4px; padding: 0px 14px 0px 5px; font-size: 8.5pt; font-weight: 600; }"
@@ -633,10 +590,10 @@ class OrbitalLevelListWidget(QWidget):
         self._hdr_spacer.setStyleSheet("background: transparent; border: none;")
         hlay.addWidget(self._hdr_spacer, 1)
 
-        self.btn_export_energies = QPushButton("导出", hdr_bar)
+        self.btn_export_energies = QPushButton(tr("导出"), hdr_bar)
         self.btn_export_energies.setFixedHeight(21)
         self.btn_export_energies.setCursor(Qt.PointingHandCursor)
-        self.btn_export_energies.setToolTip("导出全部轨道能量数据（CSV / TXT，含 Eh 与 eV）")
+        self.btn_export_energies.setToolTip(tr("导出全部轨道能量数据（CSV / TXT，含 Eh 与 eV）"))
         self.btn_export_energies.setStyleSheet(
             "QPushButton { background: #F1F5F9; color: #334155; border: 1px solid #CBD5E1;"
             " border-radius: 4px; padding: 0px 7px; font-size: 8.5pt; font-weight: 600; }"
@@ -675,15 +632,15 @@ class OrbitalLevelListWidget(QWidget):
         shdr.setSectionResizeMode(2, QHeaderView.Stretch)
         shdr.setSectionResizeMode(3, QHeaderView.Fixed)
         self.table_single.setColumnWidth(0, 46)
-        self.table_single.setColumnWidth(1, 36)
-        self.table_single.setColumnWidth(3, 54)
+        self.table_single.setColumnWidth(1, 55)
+        self.table_single.setColumnWidth(3, 72)
         self.table_single.currentCellChanged.connect(self._on_single_cell_changed)
         self.stack.addWidget(self.table_single)
 
         self.table_dual = QTableWidget(0, 2, self.stack)
         self.table_dual.setFont(mono)
         self.table_dual.setHorizontalHeaderLabels(["α (eV)", "β (eV)"])
-        self.table_dual.horizontalHeader().setVisible(False)
+        self.table_dual.horizontalHeader().setVisible(True)
         self.table_dual.verticalHeader().setVisible(False)
         self.table_dual.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table_dual.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -704,6 +661,7 @@ class OrbitalLevelListWidget(QWidget):
 
         tc_lay.addWidget(self.stack, 1)
         lay.addWidget(table_card, 1)
+        attach_retranslator(self)
 
     # ------------------------------------------------------------ 公共 API
 
@@ -727,7 +685,11 @@ class OrbitalLevelListWidget(QWidget):
         default_expanded: bool = False,
     ) -> None:
         self._entries = list(entries)
+        if len({e.index for e in entries}) != len(entries):
+            raise ValueError("Non-unique orbital index")
         self._entry_by_index = {e.index: e for e in self._entries}
+        if self._selected_index not in self._entry_by_index:
+            self._selected_index = None
         self._summary = summarize_frontier(self._entries)
         # 存在波函数文件时默认聚焦前线 8 条（HOMO-3..LUMO+3）节省算力；纯能级视图默认展开所有轨道
         has_more = len(self._entries) > default_frontier_threshold
@@ -736,25 +698,30 @@ class OrbitalLevelListWidget(QWidget):
         self.btn_scope.blockSignals(True)
         self.btn_scope.setVisible(has_more)
         self.btn_scope.setChecked(expanded)
-        self.btn_scope.setText("收起至前线" if expanded else "展开所有轨道")
+        self.btn_scope.setText(tr("收起至前线") if expanded else tr("展开所有轨道"))
         self.btn_scope.blockSignals(False)
 
         unres = self.is_unrestricted
         self.btn_beta_homo.setVisible(unres)
+        self.btn_beta_lumo.setVisible(unres)
+        self.btn_beta_lumo.setEnabled(self._summary["lumo_beta"] is not None)
+        self.btn_homo.setEnabled(self._summary["homo_alpha"] is not None)
+        self.btn_lumo.setEnabled(self._summary["lumo_alpha"] is not None)
+        self.btn_beta_homo.setEnabled(self._summary["homo_beta"] is not None)
         self.combo_jump_spin.setVisible(unres)
         self.btn_homo.setText("αH" if unres else "HOMO")
-        self.btn_homo.setToolTip("跳转至 α-HOMO" if unres else "跳转至 HOMO")
+        self.btn_homo.setToolTip(tr("跳转至 α-HOMO") if unres else tr("跳转至 HOMO"))
         self.btn_lumo.setText("αL" if unres else "LUMO")
-        self.btn_lumo.setToolTip("跳转至 α-LUMO" if unres else "跳转至 LUMO")
+        self.btn_lumo.setToolTip(tr("跳转至 α-LUMO") if unres else tr("跳转至 LUMO"))
         if unres:
             self._hdr_left.setMinimumWidth(0)
             self._hdr_left.setMaximumWidth(16777215)
             self._hdr_left.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
             self._hdr_left.setStyleSheet(f"font-size: 10.5px; font-weight: 700; color: {_DIM}; padding-left: 8px;")
-            self._hdr_left.setText("α 轨道")
+            self._hdr_left.setText(tr("轨道"))
             self._hdr_occ.hide()
-            self._hdr_sep.show()
-            self._hdr_right.setText("β 轨道")
+            self._hdr_sep.hide()
+            self._hdr_right.setText(tr("能量"))
             self._hdr_right.setStyleSheet(f"font-size: 10.5px; font-weight: 700; color: {_DIM}; padding-left: 6px;")
             self._hdr_layout.setStretchFactor(self._hdr_left, 1)
             self._hdr_layout.setStretchFactor(self._hdr_right, 1)
@@ -767,13 +734,13 @@ class OrbitalLevelListWidget(QWidget):
                 "QPushButton:disabled { background: #F8FAFC; color: #94A3B8; border-color: #E2E8F0; }"
             )
         else:
-            self._hdr_left.setFixedWidth(46)
+            self._hdr_left.setMinimumWidth(46)
             self._hdr_left.setAlignment(Qt.AlignCenter)
             self._hdr_left.setStyleSheet(f"font-size: 10.5px; font-weight: 700; color: {_DIM};")
-            self._hdr_left.setText("轨道")
+            self._hdr_left.setText(tr("轨道"))
             self._hdr_occ.show()
             self._hdr_sep.hide()
-            self._hdr_right.setText("能量")
+            self._hdr_right.setText(tr("能量"))
             self._hdr_right.setStyleSheet(
                 f"font-size: 10.5px; font-weight: 700; color: {_DIM}; padding-left: 6px; padding-right: 4px;"
             )
@@ -805,7 +772,30 @@ class OrbitalLevelListWidget(QWidget):
             self.btn_jump.setEnabled(False)
 
         self._update_gap_card()
+        self._fit_navigation()
         self._rebuild_view()
+
+    def _fit_navigation(self):
+        controls = [self.btn_homo, self.btn_lumo, self.btn_beta_homo, self.btn_beta_lumo,
+                    self.edit_jump,
+                    self.combo_jump_spin, self.btn_jump, self.btn_scope]
+        required = sum((b.minimumWidth() if b is self.edit_jump else max(b.minimumWidth(), b.sizeHint().width())) + 4
+                       for b in controls if not b.isHidden())
+        target = self._scope_row if required > self.width() else self._nav
+        if target.indexOf(self.btn_scope) < 0:
+            target.addWidget(self.btn_scope)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_nav"):
+            self._fit_navigation()
+
+    def on_language_changed(self):
+        if self._entries:
+            self.btn_scope.setText(tr("展开所有轨道") if self._frontier_only else tr("收起至前线"))
+            self._update_gap_card()
+            self._fit_navigation()
+            self._rebuild_view()
 
     def export_energies(self, out_path: str | None = None) -> bool:
         """导出全部轨道能量数据（CSV / TSV），经由唯一写出层 file_output.export_table 落盘。"""
@@ -815,9 +805,9 @@ class OrbitalLevelListWidget(QWidget):
         if not path:
             path, _ = QFileDialog.getSaveFileName(
                 self,
-                "导出轨道能量",
+                tr("导出轨道能量"),
                 "orbital_energies.csv",
-                "CSV 表格 (*.csv);;制表符文本 (*.txt)",
+                tr("CSV 表格 (*.csv);;制表符文本 (*.txt)"),
             )
             if not path:
                 return False
@@ -840,7 +830,7 @@ class OrbitalLevelListWidget(QWidget):
             pos = self.btn_export_energies.mapToGlobal(QPoint(0, self.btn_export_energies.height() + 4))
             QToolTip.showText(
                 pos,
-                f"已导出 {len(self._entries)} 条轨道能量至 {os.path.basename(res.path)}",
+                tr("已导出 {n} 条轨道能量至 {file}", n=len(self._entries), file=os.path.basename(res.path)),
                 self.btn_export_energies,
             )
         return bool(res.ok)
@@ -865,7 +855,7 @@ class OrbitalLevelListWidget(QWidget):
         self.set_unit(u)
 
     def set_align_mode(self, mode: str) -> None:
-        m = mode if mode in ("compact", "index", "energy") else "compact"
+        m = "energy" if mode == "energy" else "index"
         self._align_mode = m
         self.btn_align_energy.setChecked(m == "energy")
         self.btn_align_index.setChecked(m == "index")
@@ -877,7 +867,7 @@ class OrbitalLevelListWidget(QWidget):
         expanded = not self._frontier_only
         self.btn_scope.blockSignals(True)
         self.btn_scope.setChecked(expanded)
-        self.btn_scope.setText("收起至前线" if expanded else "展开所有轨道")
+        self.btn_scope.setText(tr("收起至前线") if expanded else tr("展开所有轨道"))
         self.btn_scope.blockSignals(False)
         self._rebuild_view()
 
@@ -971,16 +961,17 @@ class OrbitalLevelListWidget(QWidget):
         want_spin = spin if spin in ("alpha", "beta") else (
             str(self.combo_jump_spin.currentData() or "alpha") if self.is_unrestricted else None
         )
-        fallback = None
-        for e in self._entries:
-            if e.label_no == int(label_no):
-                if want_spin is None or e.spin_key == want_spin:
-                    return self.select_orbital(e.index, emit=True)
-                if fallback is None:
-                    fallback = e
-        if fallback is not None:
-            return self.select_orbital(fallback.index, emit=True)
-        return False
+        matches = [e for e in self._entries if e.label_no == int(label_no)
+                   and (want_spin is None or e.spin_key == want_spin)]
+        return len(matches) == 1 and self.select_orbital(matches[0].index, emit=True)
+
+    def orbital_tag(self, index: int) -> str:
+        entry = self._entry_by_index.get(index)
+        if entry is None:
+            return "MO"
+        suffix = entry.spin_key[0] if self.is_unrestricted else ""
+        role = _role(entry, self._summary)
+        return f"MO{entry.label_no}{suffix}" + ("_" + role.rstrip(".") if role else "")
 
     def jump_to_expr(self, expr: str) -> bool:
         """按 Multiwfn 风格表达式（编号 / h / l / ha / hb-1 / l+2 / 267b 等）直达轨道。"""
@@ -1011,7 +1002,7 @@ class OrbitalLevelListWidget(QWidget):
                 pos = self.edit_jump.mapToGlobal(QPoint(0, self.edit_jump.height() + 2))
                 QToolTip.showText(
                     pos,
-                    f"未找到匹配轨道：{raw}（示例：51、h、l、h-1、l+2、ha、hb-1）",
+                    tr("未找到匹配轨道：{raw}（示例：51、h、l、h-1、l+2、ha、hb-1）", raw=raw),
                     self.edit_jump,
                 )
             QTimer.singleShot(1400, self._clear_jump_error)
@@ -1021,7 +1012,7 @@ class OrbitalLevelListWidget(QWidget):
 
     def _on_scope_toggled(self, expanded: bool) -> None:
         self._frontier_only = not bool(expanded)
-        self.btn_scope.setText("收起至前线" if expanded else "展开所有轨道")
+        self.btn_scope.setText(tr("收起至前线") if expanded else tr("展开所有轨道"))
         self._rebuild_view()
 
     def _fmt_e(self, eh: float) -> str:
@@ -1049,110 +1040,82 @@ class OrbitalLevelListWidget(QWidget):
 
     def _update_gap_card(self) -> None:
         if not self._entries:
-            self._m_left_cap.setText("分子轨道")
-            self._m_left_val.setText("暂无能级")
+            self._m_left_cap.setText(tr("分子轨道"))
+            self._m_left_val.setText(tr("暂无能级"))
             self._m_sep1.hide()
             self._m_mid_box.hide()
             self._m_sep2.hide()
             self._m_right_box.hide()
             self.gap_card.setToolTip("")
-            self.lbl_gap.setText("暂无分子轨道能级")
+            self.lbl_gap.setText(tr("暂无分子轨道能级"))
             return
         s = self._summary
-        if s.get("unrestricted"):
-            ha, la = s.get("homo_alpha"), s.get("lumo_alpha")
-            hb, lb = s.get("homo_beta"), s.get("lumo_beta")
-            has_somo = bool(s.get("somo_indices"))
-            ga_txt = self._fmt_gap(s.get("gap_alpha_eh"), s.get("gap_alpha_ev"))
-            gb_txt = self._fmt_gap(s.get("gap_beta_eh"), s.get("gap_beta_ev"))
-            if has_somo and ha is not None:
-                self._m_left_cap.setText("SOMO")
-                self._m_left_val.setText(f"#{ha.label_no}")
-                self._m_left_val.setStyleSheet(f"font-size: 11.5px; color: {_SOMO_COL}; font-weight: 700;")
-                self._m_mid_cap.setText("α 能隙")
-                self._m_mid_val.setText(ga_txt)
-                self._m_mid_val.setStyleSheet(f"font-size: 11.5px; color: {_ACCENT}; font-weight: 700;")
-                self._m_right_cap.setText("β 能隙")
-                self._m_right_val.setText(gb_txt)
-                self._m_right_val.setStyleSheet("font-size: 11.5px; color: #0F766E; font-weight: 700;")
-                self._m_sep1.show()
-                self._m_mid_box.show()
-                self._m_sep2.show()
-                self._m_right_box.show()
-                self.lbl_gap.setText(f"SOMO #{ha.label_no} · α ΔE {ga_txt} · β ΔE {gb_txt}")
-            else:
-                self._m_left_cap.setText("α 能隙 (ΔE)")
-                self._m_left_val.setText(ga_txt)
-                self._m_left_val.setStyleSheet(f"font-size: 11.5px; color: {_ACCENT}; font-weight: 700;")
-                self._m_mid_cap.setText("β 能隙 (ΔE)")
-                self._m_mid_val.setText(gb_txt)
-                self._m_mid_val.setStyleSheet("font-size: 11.5px; color: #0F766E; font-weight: 700;")
-                self._m_sep1.show()
-                self._m_mid_box.show()
-                self._m_sep2.hide()
-                self._m_right_box.hide()
-                self.lbl_gap.setText(f"α ΔE {ga_txt} · β ΔE {gb_txt}")
-            tip_lines = []
-            if ha is not None:
-                tag = "SOMO" if ha.index in s["somo_indices"] else "HOMO"
-                tip_lines.append(f"α {tag} #{ha.label_no}: {ha.energy_ev:.4f} eV ({ha.energy_eh:.6f} Eh)")
-            if la is not None:
-                tip_lines.append(f"α LUMO #{la.label_no}: {la.energy_ev:.4f} eV ({la.energy_eh:.6f} Eh)")
-            if hb is not None:
-                tip_lines.append(f"β HOMO #{hb.label_no}: {hb.energy_ev:.4f} eV ({hb.energy_eh:.6f} Eh)")
-            if lb is not None:
-                tip_lines.append(f"β LUMO #{lb.label_no}: {lb.energy_ev:.4f} eV ({lb.energy_eh:.6f} Eh)")
-            tip = "\n".join(tip_lines)
-            self.gap_card.setToolTip(tip)
-            self.lbl_gap.setToolTip(tip)
+        unres = s["unrestricted"]
+        self._m_mid_box.show()
+        self._m_sep1.show()
+        self._m_sep2.hide()
+        self._m_right_box.hide()
+        tip = []
+        if unres:
+            for spin, channel, cap, value in (
+                    ("α", "alpha", self._m_left_cap, self._m_left_val),
+                    ("β", "beta", self._m_mid_cap, self._m_mid_val)):
+                cap.setText(spin + "  " + tr("能隙 ΔE"))
+                value.setText(self._fmt_gap(s[f"gap_{channel}_eh"], s[f"gap_{channel}_ev"]))
+                value.setStyleSheet(f"font-size: 11.5px; color: {_TXT}; font-weight: 700;")
+            tip.append(tr("α、β 各自编号。同号只用于排版，不能据此判定空间配对或 SOMO。"))
+            excess = s["spin_excess"]
+            if excess is not None:
+                tip.append(f"Nα − Nβ = {excess:g}")
+            self.lbl_gap.setText(f"α ΔE {self._m_left_val.text()} · β ΔE {self._m_mid_val.text()}")
         else:
-            ha, la = s.get("homo_alpha"), s.get("lumo_alpha")
-            hl_txt = f"#{ha.label_no} / #{la.label_no}" if (ha is not None and la is not None) else (
-                f"#{ha.label_no}" if ha is not None else "—"
-            )
-            ga_txt = self._fmt_gap(s.get("gap_alpha_eh"), s.get("gap_alpha_ev"))
+            ha, la = s["homo_alpha"], s["lumo_alpha"]
+            hl_txt = " / ".join(f"#{e.label_no}" if e else "—" for e in (ha, la))
             self._m_left_cap.setText("HOMO / LUMO")
             self._m_left_val.setText(hl_txt)
-            self._m_left_val.setStyleSheet(f"font-size: 11.5px; color: {_TXT}; font-weight: 700;")
-            self._m_mid_cap.setText("能隙 ΔE")
-            self._m_mid_val.setText(ga_txt)
-            self._m_mid_val.setStyleSheet(f"font-size: 11.5px; color: {_ACCENT}; font-weight: 700;")
-            self._m_sep1.show()
-            self._m_mid_box.show()
-            self._m_sep2.hide()
-            self._m_right_box.hide()
-            self.lbl_gap.setText(f"HOMO/LUMO {hl_txt} · ΔE {ga_txt}")
-            tip_lines = []
-            if ha is not None:
-                tip_lines.append(f"HOMO #{ha.label_no}: {ha.energy_ev:.4f} eV ({ha.energy_eh:.6f} Eh)")
-            if la is not None:
-                tip_lines.append(f"LUMO #{la.label_no}: {la.energy_ev:.4f} eV ({la.energy_eh:.6f} Eh)")
-            if s.get("gap_alpha_ev") is not None:
-                tip_lines.append(f"能隙 ΔE: {s['gap_alpha_ev']:.4f} eV ({s['gap_alpha_eh']:.6f} Eh)")
-            tip = "\n".join(tip_lines)
-            self.gap_card.setToolTip(tip)
-            self.lbl_gap.setToolTip(tip)
+            self._m_mid_cap.setText(tr("能隙 ΔE"))
+            self._m_mid_val.setText(self._fmt_gap(s["gap_alpha_eh"], s["gap_alpha_ev"]))
+            self.lbl_gap.setText(f"HOMO/LUMO {hl_txt} · ΔE {self._m_mid_val.text()}")
+            if s["somo_indices"]:
+                names = [f"#{e.label_no}" for e in self._entries if e.index in s["somo_indices"]]
+                tip.append("SOMO " + ", ".join(names))
+                self.lbl_gap.setText(self.lbl_gap.text() + " · " + tip[-1])
+                self._m_sep2.show()
+                self._m_right_box.show()
+                self._m_right_cap.setText("SOMO")
+                self._m_right_val.setText(names[0] if len(names) == 1 else f"× {len(names)}")
+        if s["fractional_indices"]:
+            tip.append(tr("存在分数占据，对应通道不标注前线能隙。"))
+        for spin, channel in (("α", "alpha"), ("β", "beta")):
+            for kind in ("homo", "lumo"):
+                e = s[kind + "_" + channel]
+                if e is not None:
+                    prefix = spin + " " if unres else ""
+                    tip.append(f"{prefix}{kind.upper()} #{e.label_no}: {e.energy_ev:.4f} eV ({e.energy_eh:.6f} Eh)")
+        tip.append(tr("橙色标记 HOMO，蓝色标记 LUMO，绿色标记明确单占据的空间轨道。等值面两色表示波函数相位。"))
+        self.gap_card.setToolTip("\n".join(tip))
+        self.lbl_gap.setToolTip(self.gap_card.toolTip())
+        for label in (self._m_left_val, self._m_mid_val, self._m_right_val):
+            label.setWordWrap(True)
 
     def _entry_badge_and_color(self, e: OrbitalEntry) -> tuple[str, QColor | None, bool]:
-        s = self._summary
-        ha, la = s.get("homo_alpha"), s.get("lumo_alpha")
-        hb, lb = s.get("homo_beta"), s.get("lumo_beta")
-        if e.index in s.get("somo_indices", ()):
-            return " SOMO", QColor(_SOMO_COL), True
-        if (ha is not None and e.index == ha.index) or (hb is not None and e.index == hb.index):
-            return " HOMO", QColor(_HOMO_COL), True
-        if (la is not None and e.index == la.index) or (lb is not None and e.index == lb.index):
-            return " LUMO", QColor(_LUMO_COL), True
-        if e.occupation <= 1e-6:
-            return "", QColor(_MUTED), False
-        return "", QColor(_TXT), False
+        mark = _role(e, self._summary)
+        color = {"HOMO": _HOMO_COL, "LUMO": _LUMO_COL, "SOMO": T.SUCCESS_HOVER}.get(
+            mark, _MUTED if e.occupation <= 1e-6 else _TXT)
+        return mark, QColor(color), bool(mark)
 
     def _entry_tooltip(self, e: OrbitalEntry) -> str:
         sp = "α (Spin Up)" if e.spin_key == "alpha" else "β (Spin Down)"
+        if not self.is_unrestricted:
+            sp = tr("空间轨道")
         sym_txt = f"{e.sym} · " if e.sym else ""
         mark, _, _ = self._entry_badge_and_color(e)
         role_txt = f" [{mark.strip()}]" if mark.strip() else ""
         cache_line = tr("\n状态：● 该轨道网格已缓存") if e.cached else tr("\n状态：未缓存（点击后生成网格，已缓存轨道标记为 ●）")
+        if not self._interactive:
+            cache_line = ""
+        if self.is_unrestricted:
+            cache_line += "\n" + tr("同号仅表示各自通道内的顺序。")
         return (
             tr(
                 "{sym}轨道 #{no}{role}（{sp}）\n能量：{ev:.4f} eV  /  {eh:.7f} Eh\n占据数：{occ:g}{cache}",
@@ -1183,9 +1146,14 @@ class OrbitalLevelListWidget(QWidget):
                 self.table_dual.clearContents()
                 self.table_dual.setRowCount(len(paired))
                 self.table_dual.setFont(base_font)
+                fm = QFontMetrics(bold_font)
+                self.table_dual.setMinimumWidth(0)
                 unit_lbl = "eV / Eh" if self._unit == "both" else self._unit
                 self.table_dual.setHorizontalHeaderLabels([f"α ({unit_lbl})", f"β ({unit_lbl})"])
                 num_w = max(2, len(str(max((e.label_no for e in visible), default=1))))
+                longest = max((fm.horizontalAdvance(self._fmt_e(e.energy_eh)) for e in visible), default=0)
+                self.table_dual.horizontalHeader().setMinimumSectionSize(
+                    fm.horizontalAdvance("9" * num_w + "↑  H ●") + longest + 18)
                 for r, (oa, ob) in enumerate(paired):
                     self.table_dual.setRowHeight(r, 26)
                     for c, orb in enumerate((oa, ob)):
@@ -1197,10 +1165,10 @@ class OrbitalLevelListWidget(QWidget):
                             continue
                         arrow = ("↑" if c == 0 else "↓") if orb.occupation > 1e-6 else "·"
                         mark, col, bold = self._entry_badge_and_color(orb)
-                        tag = {"SOMO": " S", "HOMO": " H", "LUMO": " L"}.get(mark.strip(), "")
+                        tag = {"HOMO": " H", "LUMO": " L", "Frac.": " ~"}.get(mark, "")
                         dot = " ●" if orb.cached else ""
                         e_str = self._fmt_e(orb.energy_eh)
-                        txt = f"{orb.label_no:>{num_w}d}{arrow} {e_str:>7s}{tag}{dot}"
+                        txt = f"{orb.label_no:>{num_w}d}{arrow} {e_str}{tag}{dot}"
                         it = QTableWidgetItem(txt)
                         it.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
                         it.setFont(bold_font if bold else base_font)
@@ -1216,7 +1184,7 @@ class OrbitalLevelListWidget(QWidget):
                         self._dual_cell_by_idx[orb.index] = (r, c)
                 self.table_dual.setUpdatesEnabled(True)
             else:
-                ordered = sorted(visible, key=lambda o: (-o.energy_eh, -o.label_no, -o.index))
+                ordered = sorted(visible, key=lambda o: (-o.label_no, -o.index))
                 self.table_single.setUpdatesEnabled(False)
                 self.table_single.clearContents()
                 self.table_single.setRowCount(len(ordered))
@@ -1226,6 +1194,8 @@ class OrbitalLevelListWidget(QWidget):
                     occ = "↑↓" if orb.occupation >= 1.5 else ("↑" if orb.occupation > 1e-6 else "")
                     mark, col, bold = self._entry_badge_and_color(orb)
                     role = mark.strip()
+                    if role == "Frac.":
+                        occ = f"{orb.occupation:.3g}"
                     badge_txt = f"{role} ●" if (role and orb.cached) else (role or ("●" if orb.cached else ""))
                     if self._unit == "both":
                         e_part = f"{orb.energy_ev:7.2f} eV / {orb.energy_eh:6.3f} Eh"
@@ -1234,7 +1204,8 @@ class OrbitalLevelListWidget(QWidget):
                     else:
                         e_part = f"{orb.energy_ev:7.2f} eV"
                     row_bg = (
-                        QBrush(QColor(255, 247, 237)) if role in ("HOMO", "SOMO")
+                        QBrush(QColor(T.SUCCESS_SOFT)) if role == "SOMO" else
+                        QBrush(QColor(255, 247, 237)) if role == "HOMO"
                         else (QBrush(QColor(239, 246, 255)) if role == "LUMO" else None)
                     )
                     tip = self._entry_tooltip(orb)
@@ -1261,7 +1232,7 @@ class OrbitalLevelListWidget(QWidget):
             self._syncing = False
 
         # 保持之前选中的轨道高亮不丢失
-        if self._selected_index is not None:
+        if self._selected_index in (self._dual_cell_by_idx if self.is_unrestricted else self._single_row_by_idx):
             self.select_orbital(self._selected_index, emit=False)
 
     def _on_single_cell_changed(self, row: int, _col: int, _pr: int, _pc: int) -> None:
@@ -1272,7 +1243,7 @@ class OrbitalLevelListWidget(QWidget):
             return
         idx = it.data(Qt.UserRole)
         if isinstance(idx, int):
-            self._selected_index = idx
+            self.select_orbital(idx, emit=False)
             if self._interactive:
                 self.orbitalSelected.emit(idx)
 
@@ -1284,6 +1255,6 @@ class OrbitalLevelListWidget(QWidget):
             return
         idx = it.data(Qt.UserRole)
         if isinstance(idx, int):
-            self._selected_index = idx
+            self.select_orbital(idx, emit=False)
             if self._interactive:
                 self.orbitalSelected.emit(idx)

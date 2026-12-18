@@ -383,7 +383,12 @@ class SettingsAndI18nTests(unittest.TestCase):
         self.assertFalse(dlg.update_card.isHidden())
 
         # 下载进度回调与完成弹窗（选择不立即重启，保存路径提示正确）
+        dlg._on_update_download_progress(1024, 0)
+        dlg._advance_update_bar()
+        self.assertGreater(dlg.prog_update.maximum(), 0)
+        self.assertGreater(dlg.prog_update.value(), 0)
         dlg._on_update_download_progress(26500000, 53000000)
+        self.assertFalse(dlg._estimate_timer.isActive())
         self.assertEqual(dlg.prog_update.value(), 50)
         self.assertIn("50%", dlg.lbl_update_progress.text())
 

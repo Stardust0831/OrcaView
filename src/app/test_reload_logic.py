@@ -21,6 +21,27 @@ class ReloadHelperTests(unittest.TestCase):
             fh.write(text)
         return p
 
+    def test_orbitals_require_consistent_structure_channel_and_file_age(self):
+        from types import SimpleNamespace as NS
+        parsed = NS(symbols=["C", "O"], coords=[[0., 0, 0], [1., 0, 0]], orbitals=[
+            NS(spin="Alpha", energy=-.3, occupation=1.),
+            NS(spin="Beta", energy=-.1, occupation=0.)])
+        check = MainWindow._orbital_geometry_matches
+        self.assertTrue(check(["C", "O"], [[0., 0, 0], [1.00001, 0, 0]], parsed))
+        self.assertFalse(check(["C", "O"], [[0., 0, 0], [1.2, 0, 0]], parsed))
+        self.assertFalse(check(["O", "C"], parsed.coords, parsed))
+        rows = [dict(index=0, spin="Beta", occ=0., energy_eh=-.1)]
+        self.assertTrue(MainWindow._orbital_table_matches(rows, parsed))
+        rows[0]["spin"] = "Alpha"
+        self.assertFalse(MainWindow._orbital_table_matches(rows, parsed))
+        out = self._write("calc.out", "")
+        gbw = self._write("calc.gbw", "")
+        old = self._write("calc.molden", "")
+        os.utime(old, (1, 1))
+        self.assertEqual(MainWindow._find_companion_orbital_files(None, out), ("", gbw))
+        fresh = self._write("calc.molden.input", "")
+        self.assertEqual(MainWindow._find_companion_orbital_files(None, out), (fresh, gbw))
+
     def test_precheck_rejects_truncated_outputs(self):
         out = self._write("a.out", "Program Version 6.0.1\n... still running ...\n")
         self.assertFalse(MainWindow._reload_precheck(MainWindow, out, sniff.KIND_ORCA_OUT))

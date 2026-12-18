@@ -274,9 +274,9 @@ class OrbitalRenderQueue:
             self.lbl_status.hide()
             return
         self._pending_render = (self._eval_seq, idx, self.grid, iso, analytic, interactive)
-        if not interactive:
-            self.lbl_status.setText(tr("正在计算轨道 {n}…", n=idx + 1))
-            self.lbl_status.show()
+        self.lbl_status.hide()
+        if interactive:
+            self._end_progress()
         if not self._render_busy:
             self._start_render()
 
@@ -284,6 +284,8 @@ class OrbitalRenderQueue:
         seq, idx, grid, iso, analytic, preview = self._pending_render
         self._pending_render = None
         self._render_busy = True
+        if not preview:
+            self._prog_bridge.updated.emit(seq, -1, tr("正在准备轨道网格…"))
         evaluator, molecule, disk = self.evaluator, self.molden, self._disk_cache
         bridge = self._prog_bridge
         ram = self._get_ram_cache(idx, touch=True)
@@ -299,9 +301,15 @@ class OrbitalRenderQueue:
                     and grid is self.grid
                     and getattr(self, "_orbitals_shown", True))
 
+        levels = getattr(self, "levels_widget", None)
+        name = levels.orbital_tag(idx).split("_")[0] if levels is not None else "MO"
+
         def progress(pct, stage):
             if current() and not preview:
-                bridge.updated.emit(seq, min(92, pct), stage)
+                bridge.updated.emit(seq, pct, stage)
+
+        def evaluation(pct, _stage):
+            progress(18 + int(min(100, max(0, pct)) * .54), tr("正在计算轨道 {n}…", n=name))
 
         def work():
             if not current():
@@ -314,7 +322,7 @@ class OrbitalRenderQueue:
             if not current():
                 return None
             if vals is None:
-                progress(5, tr("正在计算轨道 {n}…", n=idx + 1))
+                progress(5, tr("正在准备轨道 {n}…", n=name))
                 if grid.size >= 1_200_000 and not preview:
                     coarse = make_grid(molecule.coords, padding=3.0,
                                        step=max(0.26, grid.step * 2.2), max_points=1_200_000)
@@ -329,16 +337,20 @@ class OrbitalRenderQueue:
                         bridge.previewReady.emit(seq, idx, surfaces)
                 if not current():
                     return None
-                vals = evaluator.values_on_grid(idx, grid, progress=progress)
+                evaluation(0, "")
+                vals = evaluator.values_on_grid(idx, grid, progress=evaluation)
                 if not self._closed and grid is self.grid:
                     disk.put_async(idx, grid, vals)
             if not current():
                 return vals, None
+            progress(76, tr("正在提取等值面…"))
             meshes = extract_both(vals, grid, iso)
             if not current():
                 return vals, None
+            progress(88, tr("正在计算表面法线与光照…"))
             _prepare_surfaces_background(meshes, evaluator, idx, molecule,
                                          analytic=analytic, fast_preview=preview)
+            progress(96, tr("正在绘制等值面…"))
             if not preview and current():
                 disk.put_surfaces_async(idx, grid, iso, meshes)
             return vals, meshes

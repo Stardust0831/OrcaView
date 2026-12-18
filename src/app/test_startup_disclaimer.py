@@ -93,6 +93,22 @@ class StartupDisclaimerTests(unittest.TestCase):
         self.assertEqual(about.btn_ok.text(), "关闭")
         about.close()
 
+    def test_once_per_profile_across_sessions_and_legacy_boot(self):
+        from app.main import show_boot_preferences_prompt
+        from core import settings
+        from PySide6.QtWidgets import QWidget
+        host = QWidget()
+        self.addCleanup(host.deleteLater)
+        dlg = show_boot_preferences_prompt(host)
+        self.assertIsNotNone(dlg)
+        dlg.reject()
+        self.assertIsNone(show_boot_preferences_prompt(QWidget()))
+        settings.reset_defaults()
+        self.assertIsNone(show_boot_preferences_prompt(QWidget()))
+        settings.update({"startup_preferences_seen": False, "boot_prefs_prompt_epoch": 123})
+        self.assertIsNone(show_boot_preferences_prompt(QWidget()))
+        self.assertTrue(settings.get("startup_preferences_seen"))
+
     def test_boot_preferences_prompt_layout_and_language_default(self):
         from PySide6.QtWidgets import QFrame, QLabel, QPushButton, QRadioButton
         from app.main import show_boot_preferences_prompt

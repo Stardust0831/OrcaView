@@ -366,6 +366,8 @@ class VibrationPanel(QWidget):
         """语言切换：刷新带状态 / 参数的动态文本（静态文本由 attach_retranslator 统一重译）。"""
         self.btn_play.setText(tr("暂停") if self.btn_play.isChecked() else tr("播放"))
         self.hint.setText(tr("可以叠加") if self._motion_available else tr("请切到末帧后播放或编辑振动位移"))
+        if hasattr(self, "_last_stats"):
+            self.set_stats(*self._last_stats)
         for row in range(len(self.modes)):
             self._refresh_row(row)
 
@@ -595,6 +597,7 @@ class VibrationPanel(QWidget):
                 "playing": bool(self.btn_play.isChecked())}
 
     def set_stats(self, max_disp: float, rms_disp: float):
+        self._last_stats = max_disp, rms_disp
         self.lbl_info.setText(
             tr("最大位移 {maximum:.3f} Å · RMS {rms:.3f} Å", maximum=max_disp, rms=rms_disp))
 

@@ -415,7 +415,7 @@ class ChargeAnalysisWidget(QWidget):
 
         self.combo_dipole_origin = QComboBox()
         self.combo_dipole_origin.setFixedHeight(26)
-        self.combo_dipole_origin.setFixedWidth(120)
+        self.combo_dipole_origin.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self._dipole_origin_items = (("几何中心", "geometry"), ("质心", "mass"), ("核电荷中心", "nuclear"))
         for olbl, okey in self._dipole_origin_items:
             self.combo_dipole_origin.addItem(tr(olbl), okey)

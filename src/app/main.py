@@ -25,7 +25,7 @@ from PySide6.QtGui import (QColor, QDragEnterEvent, QDropEvent, QKeySequence,
 from PySide6.QtWidgets import (
     QApplication, QColorDialog, QComboBox, QDialog, QDockWidget,
     QFileIconProvider, QHBoxLayout, QHeaderView, QLabel, QListWidget,
-    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
+    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
     QSlider, QSplitter, QStackedWidget, QStatusBar, QTableWidget, QTableWidgetItem,
     QTabBar, QTabWidget, QVBoxLayout, QWidget,
 )
@@ -202,6 +202,7 @@ class MainWindow(
         # D-06 单窗口合并：编辑模式状态（不再开独立编辑器窗口）
         self._editing: bool = False
         self._editor_vc = None           # 当前编辑模式下的 ViewerCanvas
+        self._toolbar_chooser = None
         self._edit_container: QWidget | None = None  # 编辑画布容器（主窗口中央）
         self._orbital_windows: list = []  # 进程内打开的轨道查看器（防 GC）
         self._child_windows: list = []    # 所有子窗口（轨道/光谱/ESP/作业监控），主窗口关闭时一起关
@@ -1615,7 +1616,20 @@ class MainWindow(
             "source_path": str(source) if source else "",
             "saved_job_state": (doc or {}).get("job_submit_state"),
             "restored_input": restored_input,
+            "source_input": (self._meta.get("input_echo") or
+                             ("! " + self._meta["route"] if self._meta.get("route") else ""))
+                            if source and source.suffix.lower() in (".out", ".log") else "",
         }
+        if restored_input or structure["source_input"]:
+            import re
+            # Preserve ORCA fragment suffixes without treating C(1) as a new element.
+            raw = restored_input or structure["source_input"]
+            coords_block = re.search(r"(?ims)^\s*\*\s*xyz\s+[-+]?\d+\s+\d+[^\n]*\n(.*?)^\s*\*", raw)
+            if coords_block:
+                names = re.findall(r"(?m)^[ \t]*([a-zA-Z]{1,3})(\(\s*\d+\s*\))?[ \t]+(?=[+\d.-])",
+                                   coords_block[1])
+                if [el.capitalize() for el, _ in names] == list(symbols):
+                    structure["xyz_labels"] = [a + b for a, b in names]
         if source:
             structure["suggested_input"] = (
                 str(source) if source.suffix.lower() == ".inp"
@@ -2084,51 +2098,14 @@ class MainWindow(
 
     # ---------------------------------------------------------------- 载入进度
 
-    def _build_loading_overlay(self):
-        """画面中心「载入中」进度条覆盖层（加载期间显示，避免用户以为卡死）。"""
-        if getattr(self, "_loading_overlay", None) is not None:
-            return
-        host = self._body_stack
-        ov = QWidget(host)
-        ov.setAttribute(Qt.WA_TransparentForMouseEvents)
-        host.installEventFilter(self)
-        ov.setObjectName("loadingOverlay")
-        ov.setStyleSheet("QWidget#loadingOverlay { background: #F8FAFC; }")
-        lay = QVBoxLayout(ov)
-        lay.setAlignment(Qt.AlignCenter)
-        lay.setSpacing(10)
-        card = QLabel("载入中…")
-        card.setAlignment(Qt.AlignCenter)
-        card.setStyleSheet(
-            "background:#FFFFFF; border:1px solid #E4E7EC; border-radius:10px;"
-            "padding:16px 26px; font-size:14px; font-weight:600; color:#0F172A;")
-        lay.addWidget(card, 0, Qt.AlignCenter)
-        bar = QProgressBar()
-        bar.setRange(0, 0)          # 不确定进度（来回滚动）
-        bar.setFixedWidth(200)
-        bar.setTextVisible(False)
-        lay.addWidget(bar, 0, Qt.AlignCenter)
-        ov.hide()
-        self._loading_overlay = ov
-        self._loading_host = host
-
     def _show_loading(self, stage: str = "正在载入文件…", pct: int = 8, doc: dict | None = None):
         # 统一复用 v2.0 确定进度遮罩（非阻塞刷新，立即交还 Qt 事件循环，避免拖放/OpenGL 同步重绘卡顿）
         self._on_v2_progress(pct, stage, owner_doc=doc)
         if getattr(self, "_v2_overlay", None) is not None and not self._v2_overlay.isHidden():
             self._v2_overlay.update()
 
-    def eventFilter(self, watched, event):
-        if (watched is getattr(self, "_loading_host", None)
-                and event.type() == QtCore.QEvent.Resize
-                and getattr(self, "_loading_overlay", None) is not None):
-            self._loading_overlay.setGeometry(watched.rect())
-        return super().eventFilter(watched, event)
-
     def _hide_loading(self):
         self._hide_v2_progress()
-        if getattr(self, "_loading_overlay", None) is not None:
-            self._loading_overlay.hide()
 
     # ---------------------------------------------------------------- 光谱面板
 
@@ -2599,6 +2576,9 @@ class MainWindow(
 
         if settings.get(CHOSEN) is True or getattr(self, "_toolbar_chooser", None) is not None:
             return
+        if settings.get("editor_toolbar_chosen") or settings.get("editor_recent_items"):
+            settings.set(CHOSEN, True)
+            return
         dlg = self._toolbar_chooser = ToolbarChooser(self)
 
         def finish(result):
@@ -2615,6 +2595,8 @@ class MainWindow(
 
         dlg.finished.connect(finish)
         dlg.open()
+        # Closing with Escape or the window close button retains the current style.
+        settings.set(CHOSEN, True)
         dlg.raise_()
         dlg.activateWindow()
 
@@ -2942,11 +2924,12 @@ class MainWindow(
         panel.exportTransparentRequested.connect(
             lambda: self._export_view(ask_path=True, default_transparent=True)
         )
-        panel.progressChanged.connect(
-            lambda pct, st, d=doc: self._on_v2_progress(pct, st)
-            if self._doc_by_path(None) is d else None
-        )
-        panel.progressFinished.connect(self._sync_v2_progress_visibility)
+        def orbital_progress(pct, stage):
+            if self._doc_by_path(None) is doc and doc.get("orbital_panel") is panel:
+                self._show_task_hint(panel, panel._eval_seq, stage, pct)
+
+        panel.progressChanged.connect(orbital_progress)
+        panel.progressFinished.connect(lambda: self._show_task_hint(panel, None, None))
 
         if canvas is not None:
             canvas.orbitals_cleared_by_surface = lambda p=panel: p.set_orbitals_shown(False, emit=False)
@@ -2993,24 +2976,15 @@ class MainWindow(
             active_doc["_loading_orbitals"] = False
             self._sync_v2_progress_visibility()
             if err is not None or parsed is None:
-                self.lbl_status.setText(f"轨道文件解析失败：{err}")
+                self.lbl_status.setText(tr("轨道文件解析失败：{error}", error=err))
                 return
-            # 若与当前文档原子组成一致，直接原位渲染在当前画布上；否则作为新标签页在主窗口内打开
-            cur_doc = self._doc_by_path(None)
-            same_mol = (
-                cur_doc is active_doc
-                and self.canvas is not None
-                and list(self.canvas.symbols) == list(parsed.symbols)
-            )
-            if same_mol:
-                # 同步精确轨道坐标以确保等值面与骨架坐标完全对齐
-                if np.allclose(self.canvas.coords, parsed.coords, atol=1e-2):
-                    pass
-                else:
-                    self.canvas.load_structure(parsed.symbols, parsed.coords, self._quality, preserve_view=True)
+            if self._doc_by_path(None) is not active_doc:
+                return
+            cur_doc = active_doc
+            if self.canvas is not None and self._orbital_geometry_matches(self.canvas.symbols, self.canvas.coords, parsed):
                 self._attach_orbital_panel(cur_doc, path, parsed, select_tab=True)
                 self.lbl_status.setText(
-                    f"已加载分子轨道：{name}（{len(parsed.atoms)} 原子 · {len(parsed.orbitals)} 轨道）"
+                    tr("已载入 {name} · {count} 条轨道", name=name, count=len(parsed.orbitals))
                 )
                 settings.set("last_dir", os.path.dirname(path))
             else:
@@ -3111,24 +3085,16 @@ def show_startup_disclaimer(win, *, force: bool = False):
     return dlg
 
 
-def _current_boot_epoch() -> int:
-    """返回当前系统开机时间戳（秒），用于「每次开机首次启动弹出一次」。"""
-    import time as _time
-    try:
-        if sys.platform == "win32":
-            import ctypes
-            up_ms = ctypes.windll.kernel32.GetTickCount64()
-            return int(round(_time.time() - float(up_ms) / 1000.0))
-    except Exception:  # noqa: BLE001
-        pass
-    return 0
-
-
 def show_boot_preferences_prompt(win, *, force: bool = False):
-    """每次开机首次启动时弹出：让用户选择打开结果文件时的默认面板展示方式与界面语言。"""
-    boot_ts = _current_boot_epoch()
-    saved_ts = settings.get("boot_prefs_prompt_epoch", None)
-    if not force and boot_ts > 0 and isinstance(saved_ts, (int, float)) and abs(boot_ts - int(saved_ts)) <= 120:
+    """Ask once per user profile, including a dismissal without changes."""
+    existing = getattr(win, "_boot_prefs_dialog", None)
+    if existing is not None and existing.isVisible():
+        return existing
+    prefs = settings._load_data()
+    if not force and (prefs.get("startup_preferences_seen") or prefs.get("boot_prefs_prompt_epoch")
+                      or prefs.get("external_reload_hint_shown")):
+        if not prefs.get("startup_preferences_seen"):
+            settings.set("startup_preferences_seen", True)
         return None
 
     from PySide6.QtWidgets import QButtonGroup, QRadioButton
@@ -3223,10 +3189,7 @@ def show_boot_preferences_prompt(win, *, force: bool = False):
     def _save_choice(open_settings: bool = False):
         auto_on = bool(rb_show.isChecked())
         chosen_lang = "en_US" if rb_lang_en.isChecked() else "zh_CN"
-        settings.set("auto_show_results_on_open", auto_on)
-        settings.set("external_reload_hint_shown", True)
-        if boot_ts > 0:
-            settings.set("boot_prefs_prompt_epoch", boot_ts)
+        settings.update({"auto_show_results_on_open": auto_on, "startup_preferences_seen": True})
         i18n.set_language(chosen_lang, persist=True)
         if hasattr(win, "_retranslate_ui"):
             win._retranslate_ui()
@@ -3236,13 +3199,10 @@ def show_boot_preferences_prompt(win, *, force: bool = False):
 
     btn_ok.clicked.connect(lambda: _save_choice(False))
     btn_set.clicked.connect(lambda: _save_choice(True))
-    dlg.rejected.connect(lambda: (
-        settings.set("external_reload_hint_shown", True),
-        settings.set("boot_prefs_prompt_epoch", boot_ts) if boot_ts > 0 else None,
-    ))
     dlg.destroyed.connect(lambda *_: setattr(win, "_boot_prefs_dialog", None))
     win._boot_prefs_dialog = dlg
     dlg.show()
+    settings.set("startup_preferences_seen", True)
     dlg.raise_()
     dlg.activateWindow()
     return dlg

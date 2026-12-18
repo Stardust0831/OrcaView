@@ -133,7 +133,7 @@ class WorkspaceInteractionTest(unittest.TestCase):
         self.assertEqual(dock.width(), width)
         self.assertEqual(panel.current_tab_id(), "overview")
 
-    def test_blank_editor_retries_until_toolbar_is_confirmed(self):
+    def test_blank_editor_dismissal_keeps_defaults_and_does_not_repeat(self):
         from display.editor_toolbar import CHOSEN, LAYOUT_KEY
 
         w = self.window
@@ -146,23 +146,14 @@ class WorkspaceInteractionTest(unittest.TestCase):
         self.assertIs(first.parentWidget(), w)
         first.options.cards["vertical"].click()
         QTest.keyClick(first, Qt.Key_Escape)
-        self.assertFalse(settings.get(CHOSEN))
+        self.assertTrue(settings.get(CHOSEN))
         self.assertIsNone(settings.get(LAYOUT_KEY))
         self.assertEqual(w._editor_vc.builder_dock().kind, "horizontal")
         self.assertEqual(w._editor_vc.struct.n_atoms, 0)
-
         w._new_document()
-        self.assertIs(self.app.activeModalWidget(), w._toolbar_chooser)
+        self.assertIsNone(w._toolbar_chooser)
         w._exit_edit_mode()
-        self.assertFalse(settings.get(CHOSEN))
         w._enter_edit_mode()
-        chooser = w._toolbar_chooser
-        self.assertIsNotNone(chooser)
-        w._offer_editor_toolbar(w._editor_vc)
-        self.assertIs(w._toolbar_chooser, chooser)
-        chooser.confirm.click()
-        QTest.qWait(60)
-        self.assertTrue(settings.get(CHOSEN))
         self.assertIsNone(w._toolbar_chooser)
         vc = w._editor_vc
         self.assertEqual((vc._place_mode, vc._active_element, vc._active_fragment, vc._placement_fill),
@@ -179,7 +170,7 @@ class WorkspaceInteractionTest(unittest.TestCase):
         self.assertIsNone(w._toolbar_chooser)
         self.assertEqual(w._editor_vc._place_mode, "element")
 
-    def test_upgrade_keeps_existing_options_but_requires_explicit_confirmation(self):
+    def test_upgrade_keeps_existing_options_without_prompting_again(self):
         from display.editor_toolbar import CHOSEN, LAYOUT_KEY, POSITIONS
 
         # v1.0.8 set the old flag even when the dialog was closed automatically.
@@ -190,17 +181,8 @@ class WorkspaceInteractionTest(unittest.TestCase):
         w = self.window
         w._new_document()
         chooser = getattr(w, "_toolbar_chooser", None)
-        self.assertIsNotNone(chooser)
-        self.assertTrue(chooser.options.cards["vertical"].isChecked())
-        self.assertEqual(chooser.options.side.currentData(), "right")
-        self.assertEqual(chooser.options.mode.currentData(), "normal")
-        w._open_settings("general")
-        self.assertFalse(settings.get(CHOSEN))
-        w._settings_dlg._accept_changes()
-        QTest.qWait(50)
-        w._new_document()
-        self.assertIsNotNone(w._toolbar_chooser)
-        w._toolbar_chooser.confirm.click()
+        self.assertIsNone(chooser)
+        self.assertEqual(settings.get(LAYOUT_KEY), saved)
         self.assertTrue(settings.get(CHOSEN))
         self.assertEqual(settings.get(POSITIONS)["vertical"], [12, 30])
         w._new_document()
@@ -256,6 +238,31 @@ class WorkspaceInteractionTest(unittest.TestCase):
         w._sidebar._buttons["editor"].click()
         self.assertIsNone(w._toolbar_chooser)
         self.assertEqual(w._editor_vc.builder_dock().kind, "vertical")
+
+    def test_english_context_submenus_follow_language_and_selection(self):
+        from core import i18n
+        from display.editor_toolbar import CHOSEN
+
+        def check(menu):
+            for action in menu.actions():
+                self.assertNotRegex(action.text(), r"[\u4e00-\u9fff]")
+                if action.menu() is not None:
+                    check(action.menu())
+
+        self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)
+        settings.set(CHOSEN, True)
+        self.open_file("methane.xyz")
+        w = self.window
+        i18n.set_language("en_US", persist=False)
+        for ids in ([], [0], [0, 1]):
+            w.canvas.selected = ids
+            check(w.canvas._build_context_menu())
+        w._enter_edit_mode()
+        editor = w._editor_vc
+        self.addCleanup(setattr, editor, "_dirty", False)
+        for ids in ([], [0], [0, 1]):
+            editor._selected = ids
+            check(editor._build_context_menu())
 
     def test_language_switch_preserves_active_geometry_and_toolbar(self):
         from core import i18n

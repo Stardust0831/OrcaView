@@ -230,7 +230,7 @@ def read_orca_inp(text: str, base_dir: Path | None = None) -> Structure:
         parts = ln.split()
         if len(parts) < 4:
             continue
-        sym_tok = parts[0].rstrip(":")
+        sym_tok = re.sub(r"\(\d+\)$", "", parts[0].rstrip(":"))
         if not _is_element_token(sym_tok):
             continue
         try:

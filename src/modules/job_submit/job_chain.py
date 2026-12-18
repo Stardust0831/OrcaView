@@ -249,6 +249,8 @@ class JobChainMixin:
         self._sync_active_job()
         self._active_job_idx = idx
         self._load_job_into_controls(self._jobs[idx])
+        if self._echo_baseline is not None:
+            self._echo_baseline = self.collect_settings()
         self._refresh_summary()
 
     def _add_chained_job(self) -> None:

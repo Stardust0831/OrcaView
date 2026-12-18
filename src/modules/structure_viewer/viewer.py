@@ -360,6 +360,7 @@ class StructureCanvas(
         self._surface_timer = QTimer(self.native)
         self._surface_timer.setSingleShot(True)
         self._surface_timer.timeout.connect(self._build_surface)
+        self.surface_progress = None
         self.surface_status_changed = None
         self.surface_colorbar_changed = None
         self.orbitals_cleared_by_surface = None
@@ -598,7 +599,7 @@ class StructureCanvas(
             "quality_requested", "export_requested", "export_svg_requested",
             "export_pdf_requested", "job_submit_requested", "appearance_requested",
             "settings_requested", "preset_changed_requested",
-            "surface_status_changed", "surface_colorbar_changed",
+            "surface_progress", "surface_status_changed", "surface_colorbar_changed",
             "orbitals_cleared_by_surface",
         ):
             setattr(self, cb, None)

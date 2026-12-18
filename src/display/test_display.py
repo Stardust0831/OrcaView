@@ -50,8 +50,58 @@ class DisplayTests(unittest.TestCase):
 
         ov = display.LoadingProgressOverlay()
         ov.show_progress(45, "解析轨道中…")
-        self.assertEqual(ov.bar.value(), 45)
+        self.assertTrue(ov.isHidden())
         ov.hide_progress()
+        ov._tick()
+        self.assertTrue(ov.isHidden())
+        ov.show_progress(45, "A")
+        ov._started -= .3
+        ov._tick()
+        self.assertFalse(ov.isHidden())
+        self.assertLessEqual(ov.bar.value(), ov.bar.maximum() * .1)
+        previous = ov.bar.value()
+        for pct in (100, 2, -1, 0, None):
+            ov.show_progress(pct, "B")
+            for _ in range(20):
+                ov._tick()
+                self.assertGreater(ov.bar.maximum(), 0)
+                self.assertGreaterEqual(ov.bar.value(), previous)
+                self.assertLess(ov.bar.value(), ov.bar.maximum())
+                previous = ov.bar.value()
+        ov._updated -= 39
+        ov._tick()
+        self.assertGreater(ov.bar.value(), previous)
+        ov.hide_progress()
+        self.assertFalse(ov._timer.isActive())
+
+    def test_linear_progress_unknown_duration_and_result_panel(self):
+        from unittest.mock import patch
+        _ensure_app()
+        panel = display.PriorityResultPanel()
+        from core import i18n
+        self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)
+        i18n.set_language("en_US", persist=False)
+        panel.resize(390, 540)
+        with patch("display.progress_overlay.time.monotonic") as clock:
+            clock.return_value = 0.
+            panel.set_loading(True, "A", pct=-1)
+            ov = panel._loading_overlay
+            self.assertTrue(ov.isHidden())
+            self.assertIn("Cancel", ov.cancel.text())
+            last = ov.bar.value()
+            for second in (1, 10, 39, 90, 300, 600):
+                clock.return_value = second
+                for _ in range(80):
+                    ov._tick()
+                self.assertGreater(ov.bar.value(), last)
+                self.assertLess(ov.bar.value(), ov.bar.maximum())
+                last = ov.bar.value()
+                panel.set_loading(True, "B", pct=1)
+            self.assertIn("10:00", ov.lbl_elapsed.text())
+            panel.set_loading(False)
+            self.assertTrue(ov.isHidden())
+            self.assertFalse(ov._timer.isActive())
+        panel.close()
 
     def test_long_frame_strip_playback_and_position(self):
         _ensure_app()
@@ -235,6 +285,28 @@ class DisplayTests(unittest.TestCase):
         QTest.mouseClick(popover._buttons["vib"], Qt.LeftButton)
         self.assertEqual(emitted, ["vib"])
         self.assertFalse(popover.isVisible())
+
+    def test_partial_result_tab_shows_direction_and_click_reveals_title(self):
+        from PySide6.QtGui import QFontMetrics
+        from PySide6.QtCore import QPoint
+        from display.right_panel import BrowserTabStrip
+        _ensure_app()
+        strip = BrowserTabStrip()
+        self.addCleanup(strip.close)
+        for key in ("Orbitals", "Restored input", "Calculation details"):
+            strip.add_tab(key, key)
+        strip.resize(250, 40)
+        strip.show()
+        QTest.qWait(30)
+        btn = strip._btns["Calculation details"]
+        strip.resize(btn.x() + 19, 40)
+        QTest.qWait(30)
+        fm = QFontMetrics(btn.font())
+        self.assertEqual(btn._visible_caption(fm)[1], "›")
+        QTest.mouseClick(btn, Qt.LeftButton, pos=QPoint(9, 14))
+        QTest.qWait(30)
+        self.assertEqual(strip.current(), btn.key)
+        self.assertEqual(btn._visible_caption(fm)[1], btn.text())
 
     def test_results_flyout_scrolls_without_clipping_buttons(self):
         app = _ensure_app()

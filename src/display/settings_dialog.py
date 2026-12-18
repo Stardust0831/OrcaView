@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal
 from shiboken6 import isValid
@@ -27,6 +28,7 @@ from core import get_version, i18n, settings, updater
 from core import ui_tokens as T
 from core.i18n import tr
 from core.tasks import run_in_background
+from .progress_overlay import estimated_fill
 from .ui_kit import (
     DangerButton, FormGrid, PrimaryButton, SecondaryButton, Section,
     ToggleSwitch, draw_line_icon, make_font,
@@ -892,6 +894,9 @@ class SettingsDialog(QDialog):
         prog_col = QVBoxLayout(self.update_progress_wrap)
         prog_col.setContentsMargins(0, 2, 0, 2)
         prog_col.setSpacing(4)
+        self._estimate_timer = QTimer(self)
+        self._estimate_timer.setInterval(200)
+        self._estimate_timer.timeout.connect(self._advance_update_bar)
         self.prog_update = QProgressBar(self.update_progress_wrap)
         self.prog_update.setRange(0, 100)
         self.prog_update.setValue(0)
@@ -942,6 +947,20 @@ class SettingsDialog(QDialog):
 
     # ------------------------------------------------------------ 更新检查与下载逻辑
 
+    def _advance_update_bar(self) -> None:
+        elapsed = time.monotonic() - self._update_started
+        value = int(estimated_fill(2., elapsed))
+        self.prog_update.setValue(max(self.prog_update.value(), value))
+        if self._preparing_update is not None:
+            label = tr("正在解压并等待更新程序就绪…")
+            self.lbl_update_progress.setText(f"{label}  {int(elapsed)//60:02d}:{int(elapsed)%60:02d}")
+
+    def _start_update_bar(self) -> None:
+        if not self._estimate_timer.isActive():
+            self._update_started = time.monotonic()
+            self.prog_update.setValue(2)
+            self._estimate_timer.start()
+
     def _sync_update_busy_state(self) -> None:
         busy_chk = bool(getattr(self, "_update_checking", False))
         preparing = self._preparing_update is not None
@@ -952,8 +971,10 @@ class SettingsDialog(QDialog):
         self.combo_update_asset.setEnabled(not busy_dl)
         self.btn_download_update.setEnabled((not busy_chk) and (not busy_dl) and has_asset)
         if preparing:
-            self.prog_update.setRange(0, 0)
-            self.lbl_update_progress.setText(tr("正在解压并等待更新程序就绪…"))
+            self._start_update_bar()
+            self._advance_update_bar()
+        elif not busy_dl:
+            self._estimate_timer.stop()
         self.btn_download_update.setText(tr("正在准备更新…") if preparing else
                                          tr("正在下载…") if busy_dl else tr("一键下载并更新"))
         self.btn_cancel_download.setText(tr("取消更新") if preparing else tr("取消下载"))
@@ -1045,7 +1066,7 @@ class SettingsDialog(QDialog):
         cancel_evt = threading.Event()
         self._update_cancel_event = cancel_evt
         self.prog_update.setRange(0, 100)
-        self.prog_update.setValue(0)
+        self._start_update_bar()
         self.lbl_update_progress.setText(tr("正在连接下载服务器…"))
         self._sync_update_busy_state()
 
@@ -1077,13 +1098,15 @@ class SettingsDialog(QDialog):
     def _on_update_download_progress(self, downloaded: int, total: int) -> None:
         if total > 0:
             pct = max(0, min(100, int(round(downloaded * 100.0 / total))))
-            self.prog_update.setRange(0, 100)
-            self.prog_update.setValue(pct)
+            self._estimate_timer.stop()
+            self.prog_update.setValue(max(self.prog_update.value(), min(pct, 99)))
             self.lbl_update_progress.setText(
                 f"{_format_bytes(downloaded)} / {_format_bytes(total)} ({pct}%)"
             )
         else:
-            self.prog_update.setRange(0, 0)
+            if not self._estimate_timer.isActive():
+                self._update_started = time.monotonic()
+                self._estimate_timer.start()
             self.lbl_update_progress.setText(_format_bytes(downloaded))
 
     def _on_update_download_done(self, file_path: str) -> None:
