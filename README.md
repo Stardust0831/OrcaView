@@ -93,9 +93,6 @@
 <img src="assets/screenshots/element-wheel.png" width="100%" alt="酪氨酸、底部常用元素栏与氮元素轮盘，外圈显示硝基、氨基和氰基">
 <p align="center"><sub><b>元素轮盘</b> · 指向 N，滑向构型或官能团。双击常用元素也能直接选用，可在设置中加入自己的片段</sub></p>
 
-<img src="assets/screenshots/fragment-wheel.png" width="100%" alt="底部横向编辑栏与环己烷轮盘，外圈可选轴向或平伏向">
-<p align="center"><sub><b>片段轮盘</b> · 主圈选片段，外圈选位点。椅式环己烷可直接选择轴向或平伏向</sub></p>
-
 - **编辑模式**　常规模式点选工具，现代模式还可按住 <kbd>Tab</kbd> 或长按左键，用轮盘切换元素、构型和片段。
 - **导入结构式**　支持 SMILES、Molfile、SDF、CDXML、CDX，自动生成三维结构。
 - **结构调整**　可设定键长、键角与二面角，支持点群识别与对称化。

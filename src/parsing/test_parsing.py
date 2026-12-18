@@ -105,6 +105,14 @@ ORCA TERMINATED NORMALLY
 
 
 class ParsingTests(unittest.TestCase):
+    def test_input_echo_stops_at_banner_and_handles_unpadded_blank_lines(self):
+        from parsing.orca_out import _input_echo_from_text
+        text = "| 1> ! HF\n| 2>\n| 3> * xyz 0 1\n| 4> He 0 0 0\n| 5> "
+        for tail in ("**      ****END OF INPUT****", "*\n| 6>     ****END OF INPUT****"):
+            raw = _input_echo_from_text(text + tail + "\n| 7> unrelated\n")
+            self.assertEqual(raw, "! HF\n\n* xyz 0 1\nHe 0 0 0\n*\n")
+
+
     def test_sharding_hirshfeld_and_composite_thermo(self):
         with tempfile.TemporaryDirectory() as td:
             p_low = Path(td) / "water_opt_freq.out"

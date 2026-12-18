@@ -6,9 +6,13 @@ ORCA 输入文件（.inp）并只读展示；默认位于右侧结果标签栏�
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from pathlib import Path
+
+from core.i18n import tr, attach_retranslator
+from core import ui_tokens as T
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
+    QApplication, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton,
     QVBoxLayout, QWidget,
 )
 
@@ -32,7 +36,9 @@ def reconstruct_input(doc: dict) -> str | None:
 
 
 class InputViewerWidget(QWidget):
-    """只读展示还原出的 .inp 内容，并提供一键复制。"""
+    """Read-only copy of the submitted input, also available to the job editor."""
+
+    edit_requested = Signal(str)
 
     def __init__(self, doc: dict | None = None, parent=None):
         super().__init__(parent)
@@ -43,42 +49,77 @@ class InputViewerWidget(QWidget):
         lay.setSpacing(6)
 
         head = QHBoxLayout()
-        self.lbl_hint = QLabel("提交时使用的输入文件（由输出回显还原）")
-        self.lbl_hint.setStyleSheet("color: #667085; font-size: 9.5pt;")
+        head.setSpacing(6)
+        self.lbl_hint = QLabel()
+        self.lbl_hint.setStyleSheet(f"color: {T.TEXT_2}; font-size: 9.5pt;")
         head.addWidget(self.lbl_hint, 1)
-        self.btn_copy = QPushButton("复制")
-        self.btn_copy.setStyleSheet(
-            "QPushButton { background:#FFFFFF; color:#0F172A; border:1px solid #D0D5DD;"
-            " border-radius:4px; padding:4px 12px; font-size:9.5pt; }"
-            " QPushButton:hover { background:#F3F6FC; }")
+        self.btn_copy = QPushButton(tr("复制"))
+        self.btn_save = QPushButton(tr("另存为"))
+        self.btn_edit = QPushButton(tr("转到输入文件"))
+        self._actions = (self.btn_copy, self.btn_save, self.btn_edit)
+        for button in self._actions:
+            button.setStyleSheet(
+                f"QPushButton {{ background: {T.SURFACE}; color: {T.TEXT}; border: 1px solid {T.LINE};"
+                " border-radius: 5px; padding: 4px 8px; font-size: 9.5pt; }"
+                f"QPushButton:hover {{ background: {T.ACCENT_SOFT}; color: {T.ACCENT}; }}"
+            )
+            head.addWidget(button)
         self.btn_copy.clicked.connect(self._copy)
-        head.addWidget(self.btn_copy)
+        self.btn_save.clicked.connect(self._save_as)
+        self.btn_edit.clicked.connect(lambda: self.edit_requested.emit(self.edit.toPlainText()))
         lay.addLayout(head)
 
         self.edit = QPlainTextEdit()
         self.edit.setReadOnly(True)
+        self.edit.setProperty("literalText", True)
         self.edit.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.edit.setStyleSheet(
-            "QPlainTextEdit { background:#FFFFFF; color:#0F172A;"
-            " border:1px solid #E4E7EC; border-radius:4px; font-family:'Cascadia Mono','Consolas';"
-            " font-size:9.5pt; }")
+            f"QPlainTextEdit {{ background: {T.SURFACE}; color: {T.TEXT}; border: 1px solid {T.LINE};"
+            " border-radius: 4px; font-family:'Cascadia Mono','Consolas'; font-size: 9.5pt; }")
         lay.addWidget(self.edit, 1)
 
         self.set_document(self._doc)
+        attach_retranslator(self)
 
     def set_document(self, doc: dict):
         self._doc = doc or {}
         text = reconstruct_input(self._doc)
-        if text:
-            self.edit.setPlainText(text)
-            self.lbl_hint.setText("提交时使用的输入文件（由输出回显还原）")
-        else:
-            self.edit.setPlainText("该输出文件中未找到输入回显。")
-            self.lbl_hint.setText("输入文件（无可还原回显）")
+        self._has_input = bool(text)
+        for button in self._actions:
+            button.setEnabled(self._has_input)
+        self.edit.setPlainText(text or "")
+        self.on_language_changed()
+
+    def on_language_changed(self):
+        self.lbl_hint.setText(tr("提交原文") if self._has_input else "")
+        self.lbl_hint.setToolTip(tr("由输出回显还原的 ORCA 输入文件"))
+        self.btn_copy.setText(tr("复制"))
+        self.btn_save.setText(tr("另存为"))
+        self.btn_edit.setText(tr("转到输入文件"))
+        self.edit.setPlaceholderText(tr("该输出文件中未找到输入回显。"))
 
     def _copy(self):
         QApplication.clipboard().setText(self.edit.toPlainText())
-        self.btn_copy.setText("已复制")
+        self.btn_copy.setText(tr("已复制"))
+
+    def _save_as(self):
+        import file_output
+        source = Path(self._doc.get("source_path") or "job.out")
+        suggested = source.with_name(source.stem + "_recovered.inp")
+        name, _ = QFileDialog.getSaveFileName(
+            self, tr("保存 ORCA 输入"), str(suggested), tr("ORCA 输入 (*.inp);;所有文件 (*)"))
+        if not name:
+            return
+        dest = Path(name)
+        if dest.suffix.lower() != ".inp":
+            dest = Path(name + ".inp")
+            if dest.exists() and QMessageBox.question(
+                    self, tr("另存为"), tr("文件已存在，是否覆盖？\n{path}", path=str(dest)),
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
+        result = file_output.export_inp(dest, self.edit.toPlainText().rstrip("\n") + "\n", overwrite=True)
+        if not result.ok:
+            QMessageBox.warning(self, tr("写入失败"), result.message)
 
 
 def build_widget(doc: dict | None = None, parent=None) -> InputViewerWidget:

@@ -160,8 +160,24 @@ class PerformanceTests(unittest.TestCase):
         large_xyz = np.array([[0.0, 0.0, 0.0], [20.0, 14.0, 10.0]])
         g_small = make_grid(small_xyz, quality="medium")
         g_large = make_grid(large_xyz, quality="medium")
-        self.assertAlmostEqual(g_small.step, 0.12, places=4)
-        self.assertAlmostEqual(g_large.step, 0.12, places=4)
+        self.assertAlmostEqual(g_small.step, 0.08, places=4)
+        self.assertAlmostEqual(g_large.step, 0.08, places=4)
+
+    def test_iso_logarithmic_mapping_and_grid_limits(self):
+        from .viewer import ISO_MIN, ISO_MAX, _ISO_STEPS, _iso_from_slider, _slider_from_iso
+        from vendor.orcaview.grid import GRID_QUALITY
+        positions = [_iso_from_slider(i) for i in range(_ISO_STEPS + 1)]
+        self.assertEqual((positions[0], positions[-1]), (ISO_MIN, ISO_MAX))
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual(positions[_slider_from_iso(.05)], .05)
+        self.assertGreater(_slider_from_iso(0.05) / _ISO_STEPS, 0.6)
+        self.assertAlmostEqual(positions[_ISO_STEPS // 2], (ISO_MIN * ISO_MAX) ** .5, places=4)
+        for val in (0.001, 0.0025, 0.01, 0.025, 0.05, 0.2, 0.5):
+            self.assertAlmostEqual(_iso_from_slider(_slider_from_iso(val)), val, delta=max(0.0001, val * .004))
+        for key, step in zip(("low", "medium", "high", "ultra_high"), (.16, .08, .05, .035)):
+            self.assertAlmostEqual(make_grid(np.zeros((1, 3)), quality=key).step, step)
+            huge = make_grid(np.array([[0., 0., 0.], [180., 110., 90.]]), quality=key)
+            self.assertLessEqual(huge.size, GRID_QUALITY[key]["max_points"])
 
     def test_disk_cache_and_frontier_10_orbitals(self):
         """验证前线 10 轨道顺序（HOMO+LUMO+8 邻近）与磁盘 .npz 持久化缓存秒开。"""

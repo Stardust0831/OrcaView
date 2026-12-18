@@ -217,6 +217,51 @@ class DialogTests(unittest.TestCase):
                     pass
             app.processEvents()
 
+    def test_spaced_compact_and_manual_editing(self):
+        _get_app()
+        dlg = build_dialog(None, STRUCT)
+        self.addCleanup(dlg.close)
+        dlg.nprocs_spin.setValue(8)
+        dlg.maxcore_spin.setValue(3200)
+        dlg._force_refresh()
+        self.assertFalse(dlg.chk_compact.isChecked())
+        spaced = "%pal\n  nprocs 8\nend\n\n%maxcore 3200"
+        tight = "%pal nprocs 8 end\n%maxcore 3200"
+        self.assertIn(spaced, dlg.summary_edit.toPlainText())
+        self.assertIn(spaced, dlg._final_text())
+        dlg.chk_compact.click()
+        self.assertIn(tight, dlg.summary_edit.toPlainText())
+        self.assertIn(tight, dlg._final_text())
+        dlg._add_chained_job()
+        self.assertIn("$new_job", dlg._final_text())
+        self.assertEqual(dlg._final_text().count(tight), 2)
+        dlg.summary_edit.appendPlainText("# manual\n%myblock\n  custom 1\nend")
+        dlg.chk_compact.click()
+        self.assertTrue(dlg._summary_user_edited)
+        self.assertIn("# manual", dlg._final_text())
+        self.assertEqual(dlg._final_text().count(spaced), 2)
+        self.assertEqual(dlg._final_text().lower().count("* xyz"), 1)
+        self.assertIn("%myblock\n  custom 1\nend", dlg._final_text())
+
+    def test_restored_input_overrides_memory_and_roundtrips(self):
+        _get_app()
+        original = ('! B3LYP def2-SVP D4 Opt Freq AutoAux\n%pal nprocs 8 end\n%maxcore 4000\n'
+                    '%basis\n  NewGTO O "def2-tzvp" end\nend\n'
+                    '* xyz 0 1\n O 0 0 0\n H 0 1 0\n H 1 0 0\n*\n$new_job\n! HF STO-3G')
+        dlg = build_dialog(None, dict(STRUCT, restored_input=original,
+                                      saved_job_state={"jobs": [_base_settings(nprocs=2)]}))
+        self.addCleanup(dlg.close)
+        self.assertEqual(dlg.nprocs_spin.value(), 8)
+        self.assertEqual(len(dlg._jobs), 2)
+        self.assertEqual(dlg._final_text(), original + "\n")
+        dlg.summary_edit.appendPlainText("# retain")
+        dlg.chk_compact.click()
+        self.assertIn("# retain", dlg._final_text())
+        dlg._btn_resync.click()
+        self.assertFalse(dlg._verbatim_input)
+        self.assertEqual(dlg._final_text().count("$new_job"), 1)
+        self.assertIn('NewGTO O "def2-tzvp" end', dlg._final_text())
+
     def test_build_dialog(self):
         _get_app()
         dlg = build_dialog(None, STRUCT)
@@ -776,7 +821,7 @@ class DialogTests(unittest.TestCase):
         dlg_big.nprocs_spin.setValue(32)
         txt_res = dlg_big._final_text()
         self.assertIn("LargePrint", txt_res)
-        self.assertIn("%pal nprocs 32 end", txt_res)
+        self.assertIn("%pal\n  nprocs 32\nend", txt_res)
 
         # 3) II-1, II-3, II-4: 溶剂化卡片切换、统一任务队列（串联+动态并联）、第 6 标签页使用帮助检索与一键插入
         self.assertEqual(dlg_big._solv_body_stack.currentIndex(), 0)
@@ -812,7 +857,7 @@ class DialogTests(unittest.TestCase):
             self.addCleanup(d2.close)
             restored_txt = d2._final_text()
             self.assertIn("! PBE0 def2-SVP D4 Opt Freq CPCM(Water)", restored_txt)
-            self.assertIn("%pal nprocs 24 end", restored_txt)
+            self.assertIn("%pal\n  nprocs 24\nend", restored_txt)
 
             ext_inp = Path(td) / "external_calc.inp"
             ext_inp.write_text(

@@ -387,6 +387,7 @@ class JobSubmitDialog(
         self._templates_path: Path | None = None
         self._user_templates: list[dict] = []
         self._active_raw_template: str | None = None
+        self._verbatim_input = False
         self._filtered_help_entries: list[OrcaKeywordEntry] = []
 
         import file_output as _fo
@@ -2386,6 +2387,11 @@ class JobSubmitDialog(
         hdr.addWidget(self._sync_badge)
         hdr.addStretch(1)
 
+        self.chk_compact = QCheckBox(tr("紧凑模式"), pane)
+        self.chk_compact.setFont(make_font(T.FONT_CAPTION))
+        self.chk_compact.toggled.connect(self._on_compact_changed)
+        hdr.addWidget(self.chk_compact)
+
         btn_copy = GhostButton(tr("复制"), pane)
         btn_copy.setFixedHeight(26)
         btn_copy.clicked.connect(self._copy_preview)
@@ -2408,7 +2414,7 @@ class JobSubmitDialog(
         lay.addWidget(self.summary_edit, 1)
 
         # 紧凑几何坐标预览区（不拖慢大分子）
-        geom_card = QFrame(pane)
+        geom_card = self._geom_card = QFrame(pane)
         geom_card.setObjectName("geomPreviewCard")
         geom_card.setStyleSheet(
             f"QFrame#geomPreviewCard {{ background: {T.SURFACE};"
@@ -2722,6 +2728,9 @@ class JobSubmitDialog(
                 self.orca_version_combo.blockSignals(True)
                 self.orca_version_combo.setCurrentIndex(vi)
                 self.orca_version_combo.blockSignals(False)
+        self.chk_compact.blockSignals(True)
+        self.chk_compact.setChecked(bool(state.get("compact", False)))
+        self.chk_compact.blockSignals(False)
         self._jobs = copy.deepcopy(jobs)
         init_sym = self._initial.get("symmetry") or ""
         if init_sym and not self._jobs[0].get("symmetry"):
@@ -2747,6 +2756,23 @@ class JobSubmitDialog(
         return True
 
     def _initial_sync(self) -> None:
+        # An explicit handoff takes precedence over a previous calculation on this document.
+        original = self.structure.get("restored_input")
+        if original:
+            try:
+                jobs = parse_inp_to_jobs(original, default_nprocs=self._default_nprocs,
+                                         default_maxcore=self._default_maxcore)
+            except (ValueError, IndexError, TypeError, OverflowError):
+                jobs = []
+            if not jobs:
+                jobs = [self.collect_settings()]
+            self._apply_restored_memory_state({"jobs": jobs, "summary_user_edited": True,
+                                               "raw_summary": original})
+            self._verbatim_input = True
+            self._geom_card.hide()
+            self._sync_badge.setText(tr("还原原文"))
+            self._sync_badge.setToolTip(tr("可直接编辑原文。点击重新同步，改用面板参数生成输入。"))
+            return
         # 1) 优先恢复同一文件上次保存的计算参数记忆（GaussView 式记忆）
         restored = sanitize_memory_state_for_atoms(self._initial_saved_state, self.n_atoms)
         if restored is None and self._memory_source_path:
@@ -2808,6 +2834,7 @@ class JobSubmitDialog(
 
     def _reset_defaults(self) -> None:
         self._syncing_controls = True
+        self.chk_compact.setChecked(False)
         try:
             self.preset_combo.blockSignals(True)
             self.preset_combo.setCurrentIndex(0)
@@ -2957,6 +2984,8 @@ class JobSubmitDialog(
         kind = tpl.get("kind") or "structured"
         if kind == "raw":
             raw_tpl = str(tpl.get("raw_template") or "")
+            self._verbatim_input = False
+            self._geom_card.show()
             self._active_raw_template = raw_tpl
             self._summary_user_edited = True
             self._updating_summary = True

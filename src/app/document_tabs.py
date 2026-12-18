@@ -7,6 +7,7 @@ import sys
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QApplication, QPushButton, QTabBar
 from core import settings, sniff
+from core.i18n import tr
 from core.logs import swallowed
 from app.window_constants import APP_NAME, TXT_DIM, VERSION
 
@@ -28,7 +29,7 @@ class DocumentTabsMixin:
         """为文件创建（或定位已有）标签页，不立即触发载入，供批量拖入与单文件打开复用。"""
         kind = sniff.sniff(path)
         if kind == sniff.KIND_UNKNOWN:
-            self.lbl_status.setText(f"无法识别文件类型：{os.path.basename(path)}")
+            self.lbl_status.setText(tr("无法识别文件类型：{name}", name=os.path.basename(path)))
             return None
 
         key = os.path.abspath(path)
@@ -36,7 +37,7 @@ class DocumentTabsMixin:
             if doc["path"] == key:
                 return i
 
-        doc = {"path": key, "kind": kind, "title": os.path.basename(path),
+        doc = {"path": key, "kind": kind, "title": os.path.basename(path), "_opening": True,
                "orbital_win": None, "frame_idx": 0, "vib_offsets": {}}
         for window in getattr(self, "_child_windows", ()):
             remote = getattr(window, "remote", None)
@@ -50,11 +51,9 @@ class DocumentTabsMixin:
         return self._add_chrome_tab(doc["title"], key)
 
     def open_file(self, path: str):
-        # 编辑模式下打开新文件：先退出编辑（编辑结果已回写当前文档），再打开
-        if getattr(self, "_editing", False):
-            self._exit_edit_mode()
+        # Do not tear down the current editor until a supported tab exists.
         idx = self._add_file_tab(path)
-        if idx is None:
+        if idx is None or not 0 <= idx < len(self._docs):
             return
         self._refresh_document_tab_names()
         self._tab_strip.show()
@@ -333,7 +332,20 @@ class DocumentTabsMixin:
         if doc is not None and doc.get("_load_token") and self._doc_is_busy(doc):
             self._close_doc(self._active)
 
-    def _close_doc(self, idx: int):
+    def _file_open_failed(self, doc: dict, message: str) -> None:
+        """Discard only a newly opened, unusable tab, never an edited or reloaded document."""
+        idx = next((i for i, item in enumerate(self._docs) if item is doc), None)
+        if idx is None:
+            return
+        active = self._active == idx
+        if (doc.get("_opening") and not doc.get("loaded") and not doc.get("edited")
+                and not doc.get("preview_loaded") and not doc.get("orbital_win")):
+            self._close_doc(idx, failed_open=True)
+        self._sync_v2_progress_visibility()
+        if active:
+            self.lbl_status.setText(message)
+
+    def _close_doc(self, idx: int, *, failed_open: bool = False):
         if not self._confirm_unsaved(doc_idx=idx):
             return
         if idx == getattr(self, "_active", -1) and getattr(self, "_editing", False):
@@ -357,12 +369,16 @@ class DocumentTabsMixin:
         if self._docs:
             new_idx = (min(idx, len(self._docs) - 1) if closing_active else
                        next(i for i, item in enumerate(self._docs) if item is active))
+            if closing_active and failed_open:
+                # A failed drop can be to the right of other open, inactive documents.
+                new_idx = max(range(len(self._docs)),
+                              key=lambda i: self._docs[i].get("_last_active_seq", -1))
             self._tabbar.setCurrentIndex(new_idx)
             self._tabbar.blockSignals(False)
             self._active = new_idx
             if closing_active:
                 self._activate_doc(new_idx)
-            elif not self._editing:
+            elif not failed_open and not self._editing:
                 self._refresh_v2_priority_panel(self._meta)
         else:
             self._tabbar.blockSignals(False)

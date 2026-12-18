@@ -1532,6 +1532,33 @@ class MainWindow(
             return list(canvas.symbols), np.array(canvas.coords, dtype=np.float64, copy=True)
         return [], np.zeros((0, 3), dtype=np.float64)
 
+    def _edit_recovered_input(self, doc, text: str) -> None:
+        # A detached result panel can belong to a different document.
+        idx = next((i for i, item in enumerate(self._docs) if item is doc), None)
+        if idx is None or not text.strip():
+            return
+        if idx != self._active:
+            self._tabbar.setCurrentIndex(idx)
+        if self._doc_by_path(None) is not doc:
+            return
+        symbols, coords = self._extract_last_step_geometry(doc)
+        # Inline Cartesian input should keep its original geometry, even after an optimization.
+        # Never follow an external xyzfile reference just to open this editor.
+        import re
+        first = re.search(r"(?im)^[ \t]*\*[ \t]*(xyzfile|xyz)\b", text)
+        if first and first[1].lower() == "xyz":
+            from modules.structure_viewer.io import read_orca_inp
+            try:
+                original = read_orca_inp(text)
+            except (ValueError, IndexError):
+                pass
+            else:
+                if original.atoms:
+                    symbols = [atom.symbol for atom in original.atoms]
+                    coords = [[atom.x, atom.y, atom.z] for atom in original.atoms]
+        if symbols:
+            self._generate_input(symbols, coords, restored_input=text)
+
     def _open_job_submit(self, *, initial_tab: str | None = None,
                          queue_mode: str | None = None,
                          preset_calc: str | None = None) -> None:
@@ -1556,7 +1583,8 @@ class MainWindow(
 
     def _generate_input(self, symbols, coords, *, initial_tab: str | None = None,
                         queue_mode: str | None = None,
-                        preset_calc: str | None = None):
+                        preset_calc: str | None = None,
+                        restored_input: str | None = None):
         from pathlib import Path
         from modules.job_submit import build_dialog
 
@@ -1586,6 +1614,7 @@ class MainWindow(
             "selected_atoms": selected_atoms,
             "source_path": str(source) if source else "",
             "saved_job_state": (doc or {}).get("job_submit_state"),
+            "restored_input": restored_input,
         }
         if source:
             structure["suggested_input"] = (

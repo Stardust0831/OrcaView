@@ -36,8 +36,8 @@ from .render_queue import OrbitalRenderQueue  # noqa: E402
 from display.progress_overlay import LoadingProgressOverlay  # noqa: E402
 from display.ui_kit import draw_line_icon  # noqa: E402
 from display.workspace_docks import LightDirectionPad  # noqa: E402
-from modules.orbital_viewer.basis import (GRID_QUALITY, MOEvaluator,  # noqa: E402
-                                          make_grid)
+from modules.orbital_viewer.basis import MOEvaluator, make_grid  # noqa: E402
+from vendor.orcaview.grid import orbital_quality  # noqa: E402
 from modules.orbital_viewer.cache import (  # noqa: E402
     OrbitalDiskCache, frontier_indices, frontier_window,
 )
@@ -358,6 +358,31 @@ class _StyleChipButton(QPushButton):
 
 ISO_DEFAULT = 0.05
 ISO_MIN, ISO_MAX = 0.001, 0.5
+_ISO_STEPS = 2000
+_ISO_LOG_RANGE = math.log(ISO_MAX / ISO_MIN)
+
+
+def _iso_from_slider(position: int) -> float:
+    fraction = min(1., max(0., position / _ISO_STEPS))
+    # The numeric control and surface cache both resolve four decimal places.
+    return round(ISO_MIN * math.exp(fraction * _ISO_LOG_RANGE), 4)
+
+
+def _slider_from_iso(value: float) -> int:
+    bounded = min(ISO_MAX, max(ISO_MIN, value))
+    return round(_ISO_STEPS * math.log(bounded / ISO_MIN) / _ISO_LOG_RANGE)
+
+
+def _configure_iso_slider(slider, spin):
+    slider.setRange(0, _ISO_STEPS)
+    slider.setSingleStep(4)
+    slider.setPageStep(40)
+    slider.setValue(_slider_from_iso(ISO_DEFAULT))
+    spin.setDecimals(4)
+    spin.setSingleStep(0.001)
+    spin.setRange(ISO_MIN, ISO_MAX)
+    spin.setValue(ISO_DEFAULT)
+
 
 
 # ---------------------------------------------------------------------------
@@ -1013,11 +1038,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
         self._precomputed_mol_meshes = precomputed_mol_meshes
         self.edit_requested = None  # 「编辑结构…」回调（app 壳注入）
         self.evaluator = MOEvaluator(self.molden)
-        q = settings.get("orbital_quality", "medium")
-        # 兼容旧配置键映射到新四档（原极致降为中）
-        legacy_map = {"standard": "low", "fine": "low", "ultra": "medium", "extreme": "medium"}
-        q = legacy_map.get(q, q)
-        self._quality = q if q in ("low", "medium", "high", "ultra_high") else "medium"
+        self._quality = orbital_quality(str(settings.get("orbital_quality", "medium")))
         self.grid = make_grid(self.molden.coords, padding=3.0,
                               quality=self._quality)
         self._cache: OrderedDict[int, np.ndarray] = OrderedDict()
@@ -1213,18 +1234,13 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
         lab.setStyleSheet(f"font-size: 11px; color: {DIM};")
         iso_row.addWidget(lab)
         self.slider = QSlider(Qt.Horizontal)
-        self.slider.setRange(1, 500)
-        self.slider.setValue(int(ISO_DEFAULT * 1000))
-        self.slider.valueChanged.connect(self._on_slider)
-        self.slider.sliderReleased.connect(self._on_iso_slider_released)
         iso_row.addWidget(self.slider, 1)
         self.spin = QDoubleSpinBox()
-        self.spin.setDecimals(3)
-        self.spin.setSingleStep(0.005)
-        self.spin.setRange(ISO_MIN, ISO_MAX)
-        self.spin.setValue(ISO_DEFAULT)
+        _configure_iso_slider(self.slider, self.spin)
+        self.slider.valueChanged.connect(self._on_slider)
+        self.slider.sliderReleased.connect(self._on_iso_slider_released)
         self.spin.setSuffix(" a.u.")
-        self.spin.setFixedWidth(92)
+        self.spin.setFixedWidth(max(110, self.spin.sizeHint().width() + 4))
         self.spin.setFixedHeight(26)
         self.spin.valueChanged.connect(self._on_iso_changed)
         iso_row.addWidget(self.spin)
@@ -1256,14 +1272,14 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
         self.combo_quality.setFixedHeight(26)
         self.combo_quality.setFixedWidth(76)
         self.combo_quality.setStyleSheet("QComboBox { padding: 1px 6px; }")
-        self.combo_quality.setToolTip("网格物理步长精度：低 0.20 Å / 中 0.12 Å / 高 0.08 Å / 极细 0.055 Å")
+        self.combo_quality.setToolTip(tr("网格物理步长精度：低 0.16 Å / 中 0.08 Å / 高 0.05 Å / 极细 0.035 Å"))
         for text, key in (
             ("低", "low"),
             ("中", "medium"),
             ("高", "high"),
             ("极细", "ultra_high"),
         ):
-            self.combo_quality.addItem(text, key)
+            self.combo_quality.addItem(tr(text), key)
         self.combo_quality.setCurrentIndex(max(0, self.combo_quality.findData(self._quality)))
         self.combo_quality.currentIndexChanged.connect(self._on_quality_changed)
         orow.addWidget(self.combo_quality)
@@ -1592,7 +1608,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
         self._show_orbital(idx)
 
     def _on_slider(self, value: int):
-        iso = value / 1000.0
+        iso = _iso_from_slider(value)
         if abs(iso - self.spin.value()) < 1e-9:
             return
         self.spin.blockSignals(True)
@@ -1615,7 +1631,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
     def _on_iso_changed(self, value: float):
         self._iso = float(value)
         self.slider.blockSignals(True)
-        self.slider.setValue(max(1, int(round(value * 1000))))
+        self.slider.setValue(_slider_from_iso(value))
         self.slider.blockSignals(False)
         self._iso_timer.stop()
         self._refresh_surface(interactive=False)
@@ -1663,7 +1679,7 @@ class OrbitalPanel(
     OrbitalRenderQueue,
     QWidget,
 ):
-    """可嵌入主窗口右侧标签栏的分子轨道控制面板（默认精度为「中」0.12 Å）。"""
+    """可嵌入主窗口右侧标签栏的分子轨道控制面板（默认精度为「中」0.08 Å）。"""
 
     surfacesReady = Signal(list, object, object, float)
     opacityChanged = Signal(float)
@@ -1690,9 +1706,7 @@ class OrbitalPanel(
         self.path = str(path)
         self.molden = molden or parse_molden(path)
         self.evaluator = MOEvaluator(self.molden)
-        # 默认精度为「中」(0.12 Å)，兼容设置中保存的默认轨道网格精度
-        saved_q = str(settings.get("orbital_quality", "medium") or "medium")
-        self._quality = saved_q if saved_q in GRID_QUALITY else "medium"
+        self._quality = orbital_quality(str(settings.get("orbital_quality", "medium")))
         self.grid = make_grid(self.molden.coords, padding=3.0, quality=self._quality)
         self._cache: OrderedDict[int, np.ndarray] = OrderedDict()
         self._surf_cache: OrderedDict[tuple[int, int], list[Surface]] = OrderedDict()
@@ -1916,18 +1930,13 @@ class OrbitalPanel(
         lab.setStyleSheet(f"font-size: 11px; color: {DIM};")
         iso_row.addWidget(lab)
         self.slider = QSlider(Qt.Horizontal)
-        self.slider.setRange(1, 500)
-        self.slider.setValue(int(ISO_DEFAULT * 1000))
-        self.slider.valueChanged.connect(self._on_slider)
-        self.slider.sliderReleased.connect(self._on_iso_slider_released)
         iso_row.addWidget(self.slider, 1)
         self.spin = QDoubleSpinBox()
-        self.spin.setDecimals(3)
-        self.spin.setSingleStep(0.005)
-        self.spin.setRange(ISO_MIN, ISO_MAX)
-        self.spin.setValue(ISO_DEFAULT)
+        _configure_iso_slider(self.slider, self.spin)
+        self.slider.valueChanged.connect(self._on_slider)
+        self.slider.sliderReleased.connect(self._on_iso_slider_released)
         self.spin.setSuffix(" a.u.")
-        self.spin.setFixedWidth(92)
+        self.spin.setFixedWidth(max(110, self.spin.sizeHint().width() + 4))
         self.spin.setFixedHeight(26)
         self.spin.valueChanged.connect(self._on_iso_changed)
         iso_row.addWidget(self.spin)
@@ -2106,12 +2115,12 @@ class OrbitalPanel(
         qrow.addWidget(_make_lbl(tr("等值面网格"), 64))
         self.combo_quality = QComboBox()
         self.combo_quality.setFixedHeight(25)
-        self.combo_quality.setToolTip(tr("网格物理步长精度：低 0.20 Å / 中 0.12 Å / 高 0.08 Å / 极细 0.055 Å"))
+        self.combo_quality.setToolTip(tr("网格物理步长精度：低 0.16 Å / 中 0.08 Å / 高 0.05 Å / 极细 0.035 Å"))
         for text_zh, key in (
-            (tr("低 (0.20 Å)"), "low"),
-            (tr("中 (0.12 Å)"), "medium"),
-            (tr("高 (0.08 Å)"), "high"),
-            (tr("极细 (0.055 Å)"), "ultra_high"),
+            (tr("低 (0.16 Å)"), "low"),
+            (tr("中 (0.08 Å)"), "medium"),
+            (tr("高 (0.05 Å)"), "high"),
+            (tr("极细 (0.035 Å)"), "ultra_high"),
         ):
             self.combo_quality.addItem(text_zh, key)
         self.combo_quality.setCurrentIndex(max(0, self.combo_quality.findData(self._quality)))
@@ -2515,7 +2524,7 @@ class OrbitalPanel(
         self.opacityChanged.emit(self._opacity)
 
     def _on_slider(self, value: int):
-        iso = value / 1000.0
+        iso = _iso_from_slider(value)
         if abs(iso - self.spin.value()) < 1e-9:
             return
         self.spin.blockSignals(True)
@@ -2538,7 +2547,7 @@ class OrbitalPanel(
     def _on_iso_changed(self, value: float):
         self._iso = float(value)
         self.slider.blockSignals(True)
-        self.slider.setValue(max(1, int(round(value * 1000))))
+        self.slider.setValue(_slider_from_iso(value))
         self.slider.blockSignals(False)
         self._iso_timer.stop()
         self._refresh_surface(interactive=False)

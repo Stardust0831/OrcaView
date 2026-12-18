@@ -118,8 +118,17 @@ def _input_echo_from_text(text_head: str) -> str | None:
     ``INPUT FILE`` 段。去掉行号前缀后拼回完整 .inp；没有回显则返回 None。
     """
     lines: list[str] = []
-    for m in re.finditer(r"^\s*\|\s*\d+>\s?(.*)$", text_head, re.M):
-        lines.append(m.group(1).rstrip())
+    for m in re.finditer(r"^[ \t]*\|[ \t]*\d+>[ \t]?(.*)$", text_head, re.M):
+        line = m.group(1).rstrip()
+        # ORCA can append its banner to the last coordinate terminator,
+        # or print a numbered empty line before it. Never consume the next line.
+        end = re.search(r"\*{4}END OF INPUT\*{4}$", line, re.I)
+        if end:
+            last = line[:end.start()].rstrip()
+            if last:
+                lines.append("*" if last.strip() == "**" else last)
+            break
+        lines.append(line)
     if lines:
         return "\n".join(lines) + "\n"
     i = text_head.find("INPUT FILE")

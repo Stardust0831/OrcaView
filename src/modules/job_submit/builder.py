@@ -683,7 +683,30 @@ def build_geometry(s: dict, structure: dict) -> list[str]:
 # ---------------------------------------------------------------- 汇总 / 完整
 
 
-def build_summary(s: dict, n_atoms: int = 0) -> str:
+_SIMPLE_PAL = re.compile(
+    r"(?im)^[ \t]*%pal[ \t\n]+nprocs[ \t]+(\d+)[ \t\n]+end[ \t]*$"
+)
+
+
+def format_input_layout(text: str, *, compact: bool = False) -> str:
+    """Space top-level ORCA directives without reflowing data inside blocks."""
+    text = text.replace("\r\n", "\n")
+    pal = r"%pal nprocs \1 end" if compact else r"%pal\n  nprocs \1\nend"
+    text = _SIMPLE_PAL.sub(pal, text)
+    # Limit whitespace changes to directive boundaries, including manually
+    # supplied % blocks. Preserve notes, nested basis sections and coordinates.
+    out: list[str] = []
+    for line in text.split("\n"):
+        if line.lstrip().startswith("%") and out:
+            while out and not out[-1].strip():
+                out.pop()
+            if out and (not compact or out[-1].lstrip().startswith(("!", "*", "$"))):
+                out.append("")
+        out.append(line)
+    return "\n".join(out)
+
+
+def build_summary(s: dict, n_atoms: int = 0, *, compact: bool = False) -> str:
     """关键词总结文本框内容 = 可选标题注释 + `!` 行 + `%` 块（不含几何块）。"""
     lines: list[str] = []
     title = (s.get("title") or "").strip()
@@ -694,7 +717,7 @@ def build_summary(s: dict, n_atoms: int = 0) -> str:
     if blocks:
         lines.append("")
         lines.extend(blocks)
-    return "\n".join(lines) + "\n"
+    return format_input_layout("\n".join(lines) + "\n", compact=compact)
 
 
 _EPRNMR_BLOCK_RE = re.compile(r"(?ims)^\s*%eprnmr\b.*?^\s*end\b")
@@ -709,7 +732,7 @@ def split_post_geometry_blocks(text: str) -> tuple[str, str]:
     return pre, "\n\n".join(found)
 
 
-def build_input(s: dict, structure: dict) -> str:
+def build_input(s: dict, structure: dict, *, compact: bool = False) -> str:
     """完整 .inp 文本 = 标题注释 + 关键词 + %块 + 几何块（%eprnmr 自动置于几何块之后）。"""
     n_atoms = len(structure.get("symbols") or [])
     lines: list[str] = []
@@ -730,7 +753,7 @@ def build_input(s: dict, structure: dict) -> str:
     for pb in post_blocks:
         lines.append("")
         lines.append(pb)
-    return "\n".join(lines) + "\n"
+    return format_input_layout("\n".join(lines) + "\n", compact=compact)
 
 
 def job_needs_geometry(idx: int, jobs: list[dict]) -> bool:
@@ -765,12 +788,12 @@ def _geom_placeholder_line(idx: int, s: dict, n_atoms: int) -> str:
     return f"# <<< GEOMETRY_JOB_{idx + 1}: * {mode} {q} {m} ({n_atoms} atoms) >>>"
 
 
-def build_multi_job_summary(jobs: list[dict], n_atoms: int = 0) -> str:
+def build_multi_job_summary(jobs: list[dict], n_atoms: int = 0, *, compact: bool = False) -> str:
     """多任务串联预览文本（1 个任务时与 `build_summary` 完全等价）。"""
     if not jobs:
         return ""
     if len(jobs) == 1:
-        return build_summary(jobs[0], n_atoms=n_atoms)
+        return build_summary(jobs[0], n_atoms=n_atoms, compact=compact)
     sections: list[str] = []
     for idx, job in enumerate(jobs):
         lines: list[str] = []
@@ -789,15 +812,15 @@ def build_multi_job_summary(jobs: list[dict], n_atoms: int = 0) -> str:
         else:
             lines.append("# (Inherits final geometry, charge, and multiplicity from previous job)")
         sections.append("\n".join(lines))
-    return "\n\n".join(sections) + "\n"
+    return format_input_layout("\n\n".join(sections) + "\n", compact=compact)
 
 
-def build_multi_job_input(jobs: list[dict], structure: dict) -> str:
+def build_multi_job_input(jobs: list[dict], structure: dict, *, compact: bool = False) -> str:
     """完整多任务 `$new_job` .inp 文本（1 个任务时与 `build_input` 完全等价）。"""
     if not jobs:
         return ""
     if len(jobs) == 1:
-        return build_input(jobs[0], structure)
+        return build_input(jobs[0], structure, compact=compact)
     n_atoms = len(structure.get("symbols") or [])
     sections: list[str] = []
     for idx, job in enumerate(jobs):
@@ -825,4 +848,4 @@ def build_multi_job_input(jobs: list[dict], structure: dict) -> str:
             lines.append("")
             lines.append(pb)
         sections.append("\n".join(lines))
-    return "\n\n".join(sections) + "\n"
+    return format_input_layout("\n\n".join(sections) + "\n", compact=compact)

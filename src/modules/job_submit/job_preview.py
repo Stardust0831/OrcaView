@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from core import ui_tokens as T
 from core.i18n import tr
-from .builder import build_multi_job_summary
+from .builder import build_multi_job_summary, format_input_layout
 from modules.job_submit.form_rules import TASK_KEYWORDS
 
 
@@ -20,7 +20,24 @@ class JobPreviewMixin:
         )
         self._btn_resync.setEnabled(True)
 
+    def _on_compact_changed(self, checked: bool) -> None:
+        if not self._summary_user_edited:
+            self._refresh_summary()
+            return
+        # A style switch must not resync over hand edits or a restored input.
+        self._user_modified_any = True
+        text = self.summary_edit.toPlainText()
+        formatted = format_input_layout(text, compact=checked)
+        if text != formatted:
+            cursor = self.summary_edit.textCursor()
+            cursor.select(cursor.SelectionType.Document)
+            cursor.insertText(formatted)
+            self.summary_edit.moveCursor(cursor.MoveOperation.Start)
+
     def _force_refresh(self) -> None:
+        self._verbatim_input = False
+        self._geom_card.show()
+        self._sync_badge.setToolTip("")
         self._active_raw_template = None
         self._summary_user_edited = False
         self._sync_badge.setText(tr("实时同步"))
@@ -41,7 +58,8 @@ class JobPreviewMixin:
         if self._summary_user_edited:
             return
         self._updating_summary = True
-        self.summary_edit.setPlainText(build_multi_job_summary(self._jobs, self.n_atoms))
+        self.summary_edit.setPlainText(build_multi_job_summary(
+            self._jobs, self.n_atoms, compact=self.chk_compact.isChecked()))
         self._updating_summary = False
 
     # ------------------------------------------------------------ 多任务串联（$new_job）

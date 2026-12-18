@@ -105,6 +105,7 @@ class DocumentLoadingMixin:
             self.setWindowTitle(f"{APP_NAME} — {doc['title']}")
             self.canvas.load_structure([], np.zeros((0, 3)), self._quality)
             self._set_header("")
+            doc.pop("_opening", None)
             doc["loaded"] = True
             doc["has_spectra"] = False
             doc["has_opt"] = False
@@ -164,13 +165,12 @@ class DocumentLoadingMixin:
                 if not any(item is doc for item in self._docs):
                     self._sync_v2_progress_visibility()
                     return
+                if err is not None or res is None:
+                    self._file_open_failed(doc, tr("轨道文件解析失败：{err}", err=err))
+                    return
                 if self._doc_by_path(None) is not doc:
                     doc["molden_result"] = (_molden_done, res, err)
                     self._sync_v2_progress_visibility()
-                    return
-                if err is not None or res is None:
-                    self._sync_v2_progress_visibility()
-                    self.lbl_status.setText(f"轨道文件解析失败：{err}")
                     return
                 parsed, pre = res
                 settings.set("last_dir", os.path.dirname(path))
@@ -206,6 +206,7 @@ class DocumentLoadingMixin:
                     f"{doc['title']} · {len(parsed.atoms)} 原子 · {len(parsed.orbitals)} 条分子轨道"
                 )
                 self._attach_orbital_panel(doc, path, parsed, select_tab=False)
+                doc.pop("_opening", None)
                 doc["loaded"] = True
                 self._save_active_state()
 
@@ -245,9 +246,10 @@ class DocumentLoadingMixin:
                     if not any(item is doc for item in self._docs):
                         return   # 标签已关闭：不再弹出孤立的 ESP 窗口
                     if err is not None or cube_obj is None:
-                        self.lbl_status.setText(f"cube 解析失败：{err}")
+                        self._file_open_failed(doc, tr("cube 解析失败：{err}", err=err))
                         return
                     w = open_cube(path, parent=None, cube=cube_obj)
+                    doc.pop("_opening", None)
                     doc["orbital_win"] = w
                     doc["_file_sig"] = cube_sig
                     self._track_child_window(w, delete_on_close=True)
@@ -285,7 +287,7 @@ class DocumentLoadingMixin:
                 require_2mkl=True, reason=f"转换波函数文件 {doc['title']}"
             )
             if not orca_dir:
-                self.lbl_status.setText("已取消 GBW 转换：未指定 ORCA 安装目录")
+                self._file_open_failed(doc, tr("已取消 GBW 转换：未指定 ORCA 安装目录"))
                 return
 
             doc["loading"] = True
@@ -302,11 +304,8 @@ class DocumentLoadingMixin:
                     return
                 active = self._doc_by_path(None) is doc
                 if err is not None or not molden_path or not os.path.isfile(molden_path):
-                    self._sync_v2_progress_visibility()
-                    if active:
-                        self.lbl_status.setText(
-                            f"GBW 转换 Molden 失败：{err or 'orca_2mkl 未生成输出文件，请检查 .gbw 是否完整'}"
-                        )
+                    self._file_open_failed(doc, tr("GBW 转换 Molden 失败：{err}",
+                                                   err=err or tr("orca_2mkl 未生成输出文件，请检查 .gbw 是否完整")))
                     return
                 doc["kind"] = sniff.KIND_MOLDEN
                 doc["molden_path"] = os.path.abspath(molden_path)
@@ -415,6 +414,9 @@ class DocumentLoadingMixin:
                 if not any(item is doc for item in self._docs):
                     self._sync_v2_progress_visibility()
                     return
+                if (error is not None or not (result or {}).get("geometry")) and not doc.get("preview_loaded"):
+                    self._file_open_failed(doc, tr("解析失败：{err}", err=error or tr("输出文件中没有几何块")))
+                    return
                 if self._doc_by_path(None) is doc:
                     self._out_ready(path, result, error)
                 else:
@@ -519,6 +521,9 @@ class DocumentLoadingMixin:
             doc["loading"] = False
             if not any(item is doc for item in self._docs):
                 self._sync_v2_progress_visibility()
+                return
+            if error is not None or result is None:
+                self._file_open_failed(doc, tr("解析失败：{err}", err=error or tr("未找到有效的分子结构")))
                 return
             if self._doc_by_path(None) is doc:
                 ready(path, result, error)
@@ -705,6 +710,7 @@ class DocumentLoadingMixin:
         # 该文档若被编辑过，用编辑结果覆盖刚重载的原始几何（切标签回来不丢编辑）
         self._apply_edited_doc(path)
         if doc is not None:
+            doc.pop("_opening", None)
             doc["loaded"] = True
             self._save_active_state()
         self._check_composite_thermo_pairs()
@@ -744,6 +750,7 @@ class DocumentLoadingMixin:
         self.lbl_status.setText(f"{os.path.basename(path)} · ORCA 输入")
         doc = self._doc_by_path(path)
         if doc is not None:
+            doc.pop("_opening", None)
             doc["loaded"] = True
             self._save_active_state()
         self._refresh_v2_priority_panel(self._meta)
@@ -813,6 +820,7 @@ class DocumentLoadingMixin:
         # 该文档若被编辑过，用编辑结果覆盖刚重载的原始几何
         self._apply_edited_doc(path)
         if doc is not None:
+            doc.pop("_opening", None)
             doc["loaded"] = True
             self._save_active_state()
         self._refresh_v2_priority_panel(self._meta)

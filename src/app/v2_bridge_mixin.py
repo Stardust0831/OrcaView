@@ -218,9 +218,6 @@ class V2BridgeMixin:
         if len(clean) == 1:
             self.open_file(clean[0])
             return
-        if getattr(self, "_editing", False):
-            self._exit_edit_mode()
-        self._save_active_state()
         target_idx = None
         self._tabbar.blockSignals(True)
         try:
@@ -232,6 +229,9 @@ class V2BridgeMixin:
             self._tabbar.blockSignals(False)
         if target_idx is None:
             return
+        if getattr(self, "_editing", False):
+            self._exit_edit_mode()
+        self._save_active_state()
         self._refresh_document_tab_names()
         self._tab_strip.show()
         self._tabbar.blockSignals(True)
@@ -761,7 +761,10 @@ class V2BridgeMixin:
         # 10. 输入文件还原（还原提交时的 .inp；默认放右侧最后一位）
         from modules.input_viewer import build_widget as build_inp, reconstruct_input
         if reconstruct_input(d):
-            w_inp = build_inp(d)
+            source_path = (doc or {}).get("path") or self._current_path
+            w_inp = build_inp(dict(d, source_path=source_path))
+            w_inp.edit_requested.connect(
+                lambda text, owner=doc: self._edit_recovered_input(owner, text))
             w_inp.setProperty("_ephemeral_tab", True)
             tabs.append(("input", "输入文件还原", w_inp))
 

@@ -20,7 +20,7 @@ from typing import Any
 
 from core.settings import cache_dir, source_cache_key
 
-CACHE_REVISION = 5
+CACHE_REVISION = 6
 
 
 def _write_json_atomic(path: Path, data: Any) -> None:

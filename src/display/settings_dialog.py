@@ -474,10 +474,10 @@ class SettingsDialog(QDialog):
 
         self.combo_orb_quality = QComboBox(page)
         for lbl_txt, key in (
-            (tr("低 (0.20 Å)"), "low"),
-            (tr("中 (0.12 Å · 默认)"), "medium"),
-            (tr("高 (0.08 Å)"), "high"),
-            (tr("极细 (0.055 Å)"), "ultra_high"),
+            (tr("低 (0.16 Å)"), "low"),
+            (tr("中 (0.08 Å · 默认)"), "medium"),
+            (tr("高 (0.05 Å)"), "high"),
+            (tr("极细 (0.035 Å)"), "ultra_high"),
         ):
             self.combo_orb_quality.addItem(lbl_txt, key)
         ofg.add_row(tr("默认轨道网格精度"), self.combo_orb_quality)
@@ -1392,10 +1392,8 @@ class SettingsDialog(QDialog):
         self.chk_nonbonded.setChecked(bool(settings.get("show_nonbonded", False)))
         self.chk_table_coloring.setChecked(bool(settings.get("table_value_coloring", True)))
         self._select_combo(self.combo_orb_preset, str(settings.get("orbital_classic_preset", "semi_red_blue")))
-        raw_oq = str(settings.get("orbital_quality", "medium") or "medium")
-        if raw_oq == "ultra":
-            raw_oq = "ultra_high"
-        self._select_combo(self.combo_orb_quality, raw_oq)
+        from vendor.orcaview.grid import orbital_quality
+        self._select_combo(self.combo_orb_quality, orbital_quality(str(settings.get("orbital_quality"))))
         self.chk_orb_gpu.setChecked(settings.get("orbital_gpu", False) is True)
         for key, switch in self._view_options.items():
             switch.setChecked(settings.get(key, False) is True)

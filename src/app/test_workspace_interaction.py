@@ -48,6 +48,50 @@ class WorkspaceInteractionTest(unittest.TestCase):
                 return
         self.fail(f"识别 {pg} 超时，显示 {panel.lbl_detected.text()} / {panel.lbl_status.text()}")
 
+    def test_rejected_drops_preserve_previous_document(self):
+        from PySide6.QtCore import QMimeData, QPointF, QUrl
+        from PySide6.QtGui import QDropEvent
+        w = self.window
+        original = self.open_file("water.xyz")
+        canvas = original["canvas"]
+        self.open_file("orca6/h2o_opt_freq_b3lyp.out")
+        w._tabbar.setCurrentIndex(0)
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name, content in (("unknown.bin", b"\0\1"), ("bad.xyz", b"not a structure"),
+                              ("bad.cube", b"incomplete"), ("bad.molden", b"[Molden Format]\n"),
+                              ("bad.inp", b"# missing geometry"), ("empty.out", b"ORCA Program Version 6")):
+            path = folder / name
+            path.write_bytes(content)
+            mime = QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(str(path))])
+            event = QDropEvent(QPointF(36, 40), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+            w.dropEvent(event)
+            QTest.qWait(40)
+            deadline = time.monotonic() + 5
+            while w._tabbar.count() > 2 and time.monotonic() < deadline:
+                QTest.qWait(15)
+            self.assertTrue(event.isAccepted())
+            self.assertEqual(w._tabbar.count(), 2, name)
+            self.assertIs(w._doc_by_path(None), original)
+            self.assertIs(w.canvas, canvas)
+            self.assertEqual(w._current_path, original["path"])
+
+    def test_open_restored_input_from_detached_owner(self):
+        w = self.window
+        doc = self.open_file("orca6/h2o_opt_freq_b3lyp.out")
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline and "input" not in w._v2_priority_panel.available_tab_ids():
+            QTest.qWait(25)
+        text = doc["meta"]["input_echo"].strip()
+        self.open_file("water.xyz")
+        with patch.object(w, "_generate_input") as opened:
+            w._edit_recovered_input(doc, text)
+        self.assertIs(w._doc_by_path(None), doc)
+        args = opened.call_args
+        self.assertEqual(args.kwargs["restored_input"], text)
+        self.assertEqual(args.args[0], ["O", "H", "H"])
+        self.assertAlmostEqual(args.args[1][1][0], .957)
+
     def test_result_tab_priority_and_resize(self):
         from app.v2_bridge_mixin import _preferred_result
         for task, expected in [("opt", "opt"), ("irc", "opt"), ("scan", "opt"), ("neb", "opt"),

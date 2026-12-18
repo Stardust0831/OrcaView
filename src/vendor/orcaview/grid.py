@@ -44,19 +44,22 @@ class Grid:
         return delta / self.step
 
 
-# 按固定物理距离（Å）定义精细度：大分子与小分子在同档位下保持严格一致的物理分辨率；
-# 配合原生 C++20 块跳等值面引擎（ov_iso.dll），即便是 500 万+ 格点也能 ~12 ms 实时响应。
+# Orbital spacing in Å. Bound the number of voxels before allocating a field.
 GRID_QUALITY = {
-    "low": {"step": 0.20, "min_step": 0.20, "max_points": 3_000_000, "target_axis": 0},
-    "medium": {"step": 0.12, "min_step": 0.12, "max_points": 8_000_000, "target_axis": 0},
-    "high": {"step": 0.08, "min_step": 0.08, "max_points": 20_000_000, "target_axis": 0},
-    "ultra_high": {"step": 0.055, "min_step": 0.055, "max_points": 45_000_000, "target_axis": 0},
-    # 向后兼容旧键名
-    "standard": {"step": 0.20, "min_step": 0.20, "max_points": 3_000_000, "target_axis": 0},
-    "fine": {"step": 0.12, "min_step": 0.12, "max_points": 8_000_000, "target_axis": 0},
-    "ultra": {"step": 0.08, "min_step": 0.08, "max_points": 20_000_000, "target_axis": 0},
-    "extreme": {"step": 0.055, "min_step": 0.055, "max_points": 45_000_000, "target_axis": 0},
+    key: dict(step=step, min_step=step, max_points=limit, target_axis=0)
+    for key, step, limit in (
+        ("low", 0.16, 4_000_000),
+        ("medium", 0.08, 18_000_000),
+        ("high", 0.05, 36_000_000),
+        ("ultra_high", 0.035, 64_000_000),
+    )
 }
+_LEGACY_QUALITY = {"standard": "low", "fine": "medium", "ultra": "high", "extreme": "ultra_high"}
+
+
+def orbital_quality(key: str) -> str:
+    key = _LEGACY_QUALITY.get(key, key)
+    return key if key in GRID_QUALITY else "medium"
 
 
 def make_grid(atoms_xyz: np.ndarray, padding: float = 3.0,
@@ -64,8 +67,8 @@ def make_grid(atoms_xyz: np.ndarray, padding: float = 3.0,
               target_axis: int = 0, quality: str | None = None,
               step: float | None = None) -> Grid:
     """按固定物理步长（Å）为分子包围盒 + 边距建网格；超体素软上限时按立方根平滑放大步长。"""
-    if quality in GRID_QUALITY:
-        q = GRID_QUALITY[quality]
+    if quality in GRID_QUALITY or quality in _LEGACY_QUALITY:
+        q = GRID_QUALITY[orbital_quality(quality)]
         if step is None:
             step = float(q["step"])
         if max_points is None:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from .builder import build_geometry, build_multi_job_input, parity_ok, split_post_geometry_blocks
 from .data import basis_covers, method_is_composite
 from .memory import save_file_job_memory
@@ -12,6 +13,8 @@ from modules.job_submit.form_rules import _GEOM_PLACEHOLDER_RE
 class SubmissionMixin:
     def _final_text(self) -> str:
         self._sync_active_job()
+        if self._verbatim_input and self._summary_user_edited:
+            return self.summary_edit.toPlainText().rstrip("\n") + "\n"
         if self._active_raw_template is not None and self._summary_user_edited:
             return render_raw_template(
                 self.summary_edit.toPlainText(), self._jobs[0], self.structure
@@ -27,7 +30,7 @@ class SubmissionMixin:
                 assembled += "\n\n" + post_s
             return assembled + "\n"
         if not self._summary_user_edited:
-            return build_multi_job_input(self._jobs, self.structure)
+            return build_multi_job_input(self._jobs, self.structure, compact=self.chk_compact.isChecked())
         text = self.summary_edit.toPlainText()
         replaced = False
 
@@ -87,6 +90,7 @@ class SubmissionMixin:
             "orca_version": self.current_orca_version(),
             "jobs": copy.deepcopy(self._jobs),
             "active_job_idx": self._active_job_idx,
+            "compact": self.chk_compact.isChecked(),
             "summary_user_edited": bool(self._summary_user_edited),
             "raw_summary": (
                 strip_geometry_from_inp(self.summary_edit.toPlainText())
