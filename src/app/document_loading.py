@@ -689,8 +689,11 @@ class DocumentLoadingMixin:
 
         # 底部信息条：分子式 / 电荷 / 多重度 / route / E / 收敛 / 原子 / 面（能量放回底栏）
         e = data.get("final_energy")
-        self._set_header(formula, data.get("charge"), data.get("multiplicity"),
-                         n_atoms=len(symbols), energy=e, converged=bool(data.get("converged")))
+        energy_txt = f"最终 E = {e:.8f} Eh" if e is not None else ""
+        conv = "已收敛" if data.get("converged") else ""
+        extra = " · ".join(x for x in [energy_txt, conv] if x)
+        self._set_header(formula, data.get("charge"), data.get("multiplicity"), extra,
+                         n_atoms=len(symbols))
 
         ver = data.get("orca_version") or "?"
         task = data.get("task") or "?"

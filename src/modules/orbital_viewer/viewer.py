@@ -1292,14 +1292,14 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
         w_act = QHBoxLayout()
         w_act.setContentsMargins(0, 0, 0, 0)
         w_act.setSpacing(6)
-        self.cb_atoms = QCheckBox(tr("显示原子"))
+        self.cb_atoms = QCheckBox("显示原子")
         self.cb_atoms.setChecked(True)
         self.cb_atoms.setStyleSheet(f"font-size: 11.5px; color: {TXT};")
         self.cb_atoms.toggled.connect(lambda on: self.canvas.show_atoms(on))
         w_act.addWidget(self.cb_atoms)
         w_act.addStretch(1)
-        self.btn_win_export = QPushButton(tr("导出图像"))
-        self.btn_win_export.setToolTip(tr("导出高清出版级图像（可在选项中选择格式、分辨率与透明背景）"))
+        self.btn_win_export = QPushButton("导出图像")
+        self.btn_win_export.setToolTip("导出高清出版级图像（可在选项中选择格式、分辨率与透明背景）")
         self.btn_win_export.setCursor(Qt.PointingHandCursor)
         self.btn_win_export.setStyleSheet(
             f"QPushButton {{ background: {ACCENT}; color: #FFFFFF; border: 1px solid {ACCENT};"

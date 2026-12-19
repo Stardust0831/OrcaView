@@ -13,8 +13,6 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
-from core.i18n import attach_retranslator, tr
-
 
 class _TransportButton(QPushButton):
     """矢量自绘播放/暂停与单步切换按钮（抗锯齿几何图标，告别字体字形错乱）。"""
@@ -214,7 +212,7 @@ class _DotTrack(QWidget):
             self._hover = idx
             if idx is not None:
                 extra = f" · {self.labels[idx]}" if idx < len(self.labels) and self.labels[idx] else ""
-                self.setToolTip(tr("帧 {i} / {n}{extra}", i=idx + 1, n=self.n_frames, extra=extra))
+                self.setToolTip(f"帧 {idx + 1} / {self.n_frames}{extra}")
             else:
                 self.setToolTip("")
             self.update()
@@ -250,7 +248,7 @@ class FrameDotStrip(QWidget):
         lay.addWidget(self.btn_play)
 
         self.btn_prev = _TransportButton("prev", self)
-        self.btn_prev.setToolTip(tr("上一帧"))
+        self.btn_prev.setToolTip("上一帧")
         self.btn_prev.clicked.connect(self._prev)
         lay.addWidget(self.btn_prev)
 
@@ -259,19 +257,14 @@ class FrameDotStrip(QWidget):
         lay.addWidget(self.track, 1)
 
         self.btn_next = _TransportButton("next", self)
-        self.btn_next.setToolTip(tr("下一帧"))
+        self.btn_next.setToolTip("下一帧")
         self.btn_next.clicked.connect(self._next)
         lay.addWidget(self.btn_next)
 
-        self.lbl_info = QLabel(tr("帧 0 / 0"))
+        self.lbl_info = QLabel("帧 0 / 0")
         self.lbl_info.setStyleSheet("color: #475569; font-size: 9pt;")
         lay.addWidget(self.lbl_info)
         self._refresh_label()
-        attach_retranslator(self)
-
-    def on_language_changed(self) -> None:
-        """Recompute the frame caption after a live language switch."""
-        self.set_labels(self.track.labels)
 
     def configure(self, n_frames: int, current: int = 0, *,
                   ts_index: int | None = None, labels: list[str] | None = None):
@@ -289,7 +282,7 @@ class FrameDotStrip(QWidget):
         self.track.setToolTip("")
         metrics = self.lbl_info.fontMetrics()
         n = self.track.n_frames
-        base = tr("帧 {i} / {n}", i=n, n=n) if n else tr("帧 0 / 0")
+        base = f"结构帧 {n} / {n}" if n else "0 / 0"
         extra = max((metrics.horizontalAdvance(f"  {label}") for label in labels if label),
                     default=0)
         self.lbl_info.setFixedWidth(metrics.horizontalAdvance(base) + extra + 2)
@@ -331,12 +324,12 @@ class FrameDotStrip(QWidget):
             self.lbl_info.setText("0 / 0")
         else:
             extra = f"  {self.track.labels[c]}" if c < len(self.track.labels) and self.track.labels[c] else ""
-            self.lbl_info.setText(tr("结构帧 {i} / {n}{extra}", i=c + 1, n=n, extra=extra))
+            self.lbl_info.setText(f"结构帧 {c + 1} / {n}{extra}")
         self.btn_prev.setEnabled(n > 1 and c > 0)
         self.btn_next.setEnabled(n > 1 and c < n - 1)
         self.btn_play.setEnabled(n > 1)
         self.btn_play.set_playing(self.is_playing())
-        action = tr("暂停轨迹") if self.is_playing() else tr("播放轨迹")
+        action = "暂停轨迹" if self.is_playing() else "播放轨迹"
         self.btn_play.setToolTip(action)
         self.btn_play.setAccessibleName(action)
 

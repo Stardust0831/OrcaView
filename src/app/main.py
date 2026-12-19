@@ -918,12 +918,6 @@ class MainWindow(
             self.lbl_status.setText(tr("编辑模式"))
         elif cur_status in ("已退出编辑模式", "Exited Edit Mode"):
             self.lbl_status.setText(tr("已退出编辑模式"))
-        i18n.retranslate_tree(self)
-        state = getattr(self, "_header_state", None)
-        if state:
-            formula, charge, mult, extra, n_atoms, n_faces, energy, converged = state
-            self._set_header(formula, charge, mult, extra, n_atoms=n_atoms, n_faces=n_faces,
-                            energy=energy, converged=converged)
 
     # ---------------------------------------------------------------- ORCA 工具
 
@@ -2215,28 +2209,19 @@ class MainWindow(
 
 
     def _set_header(self, formula: str, charge=None, multiplicity=None, extra: str = "",
-                    n_atoms: int | None = None, n_faces: int | None = None, *,
-                    energy: float | None = None, converged: bool | None = None) -> None:
+                    n_atoms: int | None = None, n_faces: int | None = None) -> None:
         """底部信息条（原顶栏粗体信息已移除，全放底栏）：分子式/电荷/多重度/route/E/收敛 + 原子/面。"""
-        if energy is not None or converged is not None:
-            pieces = []
-            if energy is not None:
-                pieces.append(tr("最终 E = {e:.8f} Eh", e=energy))
-            if converged:
-                pieces.append(tr("已收敛"))
-            extra = " · ".join(pieces)
-        self._header_state = (formula, charge, multiplicity, extra, n_atoms, n_faces, energy, converged)
         parts = [formula] if formula else []
         if charge is not None:
-            parts.append(tr("电荷 {charge}", charge=charge))
+            parts.append(f"电荷 {charge}")
         if multiplicity is not None:
-            parts.append(tr("多重度 {multiplicity}", multiplicity=multiplicity))
+            parts.append(f"多重度 {multiplicity}")
         if extra:
             parts.append(extra)
         if n_atoms is not None:
-            parts.append(tr("{n_atoms} 原子", n_atoms=n_atoms))
+            parts.append(f"{n_atoms} 原子")
         if n_faces is not None:
-            parts.append(tr("{n_faces:,} 面", n_faces=n_faces))
+            parts.append(f"{n_faces:,} 面")
         self.lbl_stats.setText("  ·  ".join(parts))
 
     def _set_canvas_selection_mode(self, mode):

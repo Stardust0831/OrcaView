@@ -245,7 +245,7 @@ class AnalysisMixin:
         self._last_charge_color_args = ("kind", kind)
         self.canvas.set_attribute_colors(map_diverging(values, vmax=vmax, lut=lut))
         self._show_colorbar(lut, -vmax, vmax, title, unit)
-        self.lbl_status.setText(tr("原子着色：{title}（{neg}=负 / {pos}=正，范围 ±{vmax:.3f} {unit}）", title=title, neg=neg_lbl, pos=pos_lbl, vmax=vmax, unit=unit))
+        self.lbl_status.setText(f"原子着色：{title}（{neg_lbl}=负 / {pos_lbl}=正，范围 ±{vmax:.3f} {unit}）")
 
     def _clear_color(self) -> None:
         """恢复元素配色（同时清除属性着色与 ESP 表面着色）。"""
@@ -254,7 +254,7 @@ class AnalysisMixin:
             if getattr(self.canvas, "_surface_kind", None) == "esp":
                 self.canvas.set_surface(None)
         self._hide_colorbar()
-        self.lbl_status.setText(tr("已取消着色并恢复默认元素配色"))
+        self.lbl_status.setText("已取消着色并恢复默认元素配色")
 
     def _show_colorbar(self, lut, vmin: float, vmax: float,
                        title: str, unit: str, *, ticks=None) -> None:
@@ -442,14 +442,14 @@ class AnalysisMixin:
         nmr_bar = QHBoxLayout()
         nmr_bar.setContentsMargins(0, 0, 0, 0)
         nmr_bar.setSpacing(5)
-        nmr_bar.addWidget(QLabel(tr("核素")))
+        nmr_bar.addWidget(QLabel("核素"))
         nmr_combo = QComboBox()
         nmr_combo.setFixedHeight(23)
         nmr_combo.setFixedWidth(64)
-        nmr_combo.addItem(tr("全部"), "ALL")
+        nmr_combo.addItem("全部", "ALL")
         nmr_bar.addWidget(nmr_combo)
         lbl_ref = QLabel("σ_ref")
-        lbl_ref.setToolTip(tr("参考标准各向同性屏蔽值（如 TMS），δ = σ_ref − σ_iso (ppm)"))
+        lbl_ref.setToolTip("参考标准各向同性屏蔽值（如 TMS），δ = σ_ref − σ_iso (ppm)")
         nmr_bar.addWidget(lbl_ref)
         nmr_ref_spin = QDoubleSpinBox()
         nmr_ref_spin.setRange(-2000.0, 5000.0)
@@ -465,19 +465,19 @@ class AnalysisMixin:
         nmr_bar2 = QHBoxLayout()
         nmr_bar2.setContentsMargins(0, 0, 0, 0)
         nmr_bar2.setSpacing(8)
-        nmr_chk_3d = QCheckBox(tr("3D 标 δ"))
-        nmr_chk_3d.setToolTip(tr("在三维视图中于对应核上直接标注化学位移 δ (ppm)"))
+        nmr_chk_3d = QCheckBox("3D 标 δ")
+        nmr_chk_3d.setToolTip("在三维视图中于对应核上直接标注化学位移 δ (ppm)")
         nmr_bar2.addWidget(nmr_chk_3d)
         nmr_chk_pin = QCheckBox(tr("叠加显示"))
         nmr_chk_pin.setChecked(False)
-        nmr_chk_pin.setToolTip(tr("切换分析页时保留 NMR 化学位移三维标注"))
+        nmr_chk_pin.setToolTip("切换分析页时保留 NMR 化学位移三维标注")
         nmr_chk_pin.setStyleSheet("font-size: 10.5px; color: #64748B;")
         nmr_bar2.addWidget(nmr_chk_pin)
         nmr_bar2.addStretch(1)
         nmr_v.addLayout(nmr_bar2)
 
         nmr_table = QTableWidget(0, 4)
-        nmr_table.setHorizontalHeaderLabels([tr("原子"), tr("元素"), "σ /ppm", "δ /ppm"])
+        nmr_table.setHorizontalHeaderLabels(["原子", "元素", "σ /ppm", "δ /ppm"])
         self._setup_table(nmr_table)
         nmr_table.cellClicked.connect(lambda row, _col: self._select_nmr_atom(nmr_table, row))
         nmr_v.addWidget(nmr_table, 1)
@@ -510,13 +510,13 @@ class AnalysisMixin:
 
         raman_table = QTableWidget(0, 4)
         raman_table.setHorizontalHeaderLabels(
-            [tr("模式"), tr("频率 /cm⁻¹"), tr("活性"), tr("去偏振")])
+            ["模式", "频率 /cm⁻¹", "活性", "去偏振"])
         self._setup_table(raman_table)
         raman_table.cellClicked.connect(self._on_raman_clicked)
 
         uv_table = QTableWidget(0, 6)
         uv_table.setHorizontalHeaderLabels(
-            [tr("跃迁"), "λ /nm", "E /eV", "fosc", "R (CD)", tr("主轨道跃迁")])
+            ["跃迁", "λ /nm", "E /eV", "fosc", "R (CD)", "主轨道跃迁"])
         self._setup_table(uv_table)
         for col in range(1, 5):
             uv_table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeToContents)
@@ -524,7 +524,7 @@ class AnalysisMixin:
         uv_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.Stretch)
 
         tabs.addTab(nmr_panel, "NMR")
-        tabs.addTab(vib_panel, tr("振动"))
+        tabs.addTab(vib_panel, "振动")
         tabs.addTab(raman_table, "Raman")
         tabs.addTab(uv_table, "UV-Vis")
         v.addWidget(tabs)
@@ -599,7 +599,7 @@ class AnalysisMixin:
             combo = st["combo"]
             combo.blockSignals(True)
             combo.clear()
-            combo.addItem(tr("全部"), "ALL")
+            combo.addItem("全部", "ALL")
             seen_el: list[str] = []
             for s in nmr:
                 el = str(s.get("element", ""))
@@ -1056,9 +1056,9 @@ class AnalysisMixin:
                         self._goto_frame(init_idx)
                         self._save_active_state()
                     widget.frame_selected.connect(lambda num: self._goto_frame(num - 1))
-                    widget.hint.setText(tr("点击曲线可定位对应结构帧"))
+                    widget.hint.setText("点击曲线可定位对应结构帧")
                 else:
-                    widget.hint.setText(tr("点击曲线可查看能量 · 未找到与路径点逐一对应的结构帧"))
+                    widget.hint.setText("点击曲线可查看能量 · 未找到与路径点逐一对应的结构帧")
             if doc is not None:
                 doc["opt_widget"] = widget
                 doc["has_opt"] = True

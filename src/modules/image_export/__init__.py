@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
 )
 
 import file_output
-from core.i18n import attach_retranslator, tr
 
 __version__ = "0.1.0"
 
@@ -48,7 +47,7 @@ class ImageExportDialog(QDialog):
                  suggested_stem: str = "molecule",
                  scene_dict: dict | None = None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle(tr("导出分子 / 表面图像"))
+        self.setWindowTitle("导出分子 / 表面图像")
         self.resize(380, 190)
         self._target = target_widget
         self._scene_dict = scene_dict
@@ -57,22 +56,22 @@ class ImageExportDialog(QDialog):
 
         lay = QVBoxLayout(self)
         r1 = QHBoxLayout()
-        r1.addWidget(QLabel(tr("输出格式")))
+        r1.addWidget(QLabel("输出格式"))
         self.combo_fmt = QComboBox()
         for label, key in (
-            (tr("PNG 位图（支持透明/高分）"), "png"),
-            (tr("PDF 矢量图"), "pdf"),
-            (tr("SVG 矢量图"), "svg"),
-            (tr("TIFF 无损位图"), "tiff"),
-            (tr("BMP 位图"), "bmp"),
-            (tr("JPG 位图"), "jpg"),
+            ("PNG 位图（支持透明/高分）", "png"),
+            ("PDF 矢量图", "pdf"),
+            ("SVG 矢量图", "svg"),
+            ("TIFF 无损位图", "tiff"),
+            ("BMP 位图", "bmp"),
+            ("JPG 位图", "jpg"),
         ):
             self.combo_fmt.addItem(label, key)
         r1.addWidget(self.combo_fmt, 1)
         lay.addLayout(r1)
 
         r2 = QHBoxLayout()
-        r2.addWidget(QLabel(tr("渲染倍率")))
+        r2.addWidget(QLabel("渲染倍率"))
         self.spin_scale = QDoubleSpinBox()
         self.spin_scale.setRange(1.0, 4.0)
         self.spin_scale.setSingleStep(0.5)
@@ -84,20 +83,19 @@ class ImageExportDialog(QDialog):
 
         btns = QHBoxLayout()
         btns.addStretch(1)
-        b_cancel = QPushButton(tr("取消"))
+        b_cancel = QPushButton("取消")
         b_cancel.clicked.connect(self.reject)
-        b_ok = QPushButton(tr("选择路径并导出…"))
+        b_ok = QPushButton("选择路径并导出…")
         b_ok.clicked.connect(self._do_export)
         btns.addWidget(b_cancel)
         btns.addWidget(b_ok)
         lay.addLayout(btns)
-        attach_retranslator(self)
 
     def _do_export(self):
         fmt = str(self.combo_fmt.currentData() or "png")
         path, _ = QFileDialog.getSaveFileName(
-            self, tr("导出图像"), f"{self._suggested}.{fmt}",
-            f"{fmt.upper()} (*.{fmt});;" + tr("所有文件 (*)"))
+            self, "导出图像", f"{self._suggested}.{fmt}",
+            f"{fmt.upper()} (*.{fmt});;所有文件 (*)")
         if not path:
             return
         if not path.lower().endswith(f".{fmt}"):
@@ -108,7 +106,7 @@ class ImageExportDialog(QDialog):
         )
         self.last_result = res
         if not res.ok:
-            QMessageBox.warning(self, tr("导出失败"), res.message)
+            QMessageBox.warning(self, "导出失败", res.message)
             return
         self.accept()
 
