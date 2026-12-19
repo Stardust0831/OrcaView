@@ -909,6 +909,28 @@ class MainWindow(
             self._sidebar.retranslate_ui()
         if getattr(self, "_v2_priority_panel", None) is not None and hasattr(self._v2_priority_panel, "retranslate_ui"):
             self._v2_priority_panel.retranslate_ui()
+        for idx, doc in enumerate(self._docs):
+            if "_paste_no" not in doc or doc.get("saved_path"):
+                continue
+            old = doc["title"]
+            title = tr("粘贴结构 {n}", n=doc["_paste_no"])
+            if old == title:
+                continue
+            doc["title"] = title
+            self._tabbar.setTabText(idx, title)
+            self._tabbar.setTabToolTip(idx, title)
+            if doc.get("window_title") == f"{APP_NAME} — {old}":
+                doc["window_title"] = f"{APP_NAME} — {title}"
+                if idx == self._active and not self._editing:
+                    self.setWindowTitle(doc["window_title"])
+            # Only translate our generated completion message, never a later edit or error.
+            status = doc.get("_paste_status")
+            if status:
+                doc["_paste_status"] = f"{title} · {tr('已从剪贴板导入')}"
+                if doc.get("status_text") == status:
+                    doc["status_text"] = doc["_paste_status"]
+                if idx == self._active and self.lbl_status.text() == status:
+                    self.lbl_status.setText(doc["_paste_status"])
         cur_status = self.lbl_status.text()
         if cur_status in ("就绪", "Ready"):
             self.lbl_status.setText(tr("就绪"))
@@ -2305,11 +2327,18 @@ class MainWindow(
     def _open_pasted_structure(self, kind: str, payload: bytes | str) -> dict:
         """异步转换剪贴板化学结构并在新标签页打开（不覆盖已有计算结果标签页）。"""
         self._blank_seq += 1
-        title = tr("粘贴结构 {n}").format(n=self._blank_seq)
+        title = tr("粘贴结构 {n}", n=self._blank_seq)
+        quality_snap = settings.get("mesh_quality", "high")
+        appearance = settings.get("appearance", {})
+        app_snap = dict(appearance) if isinstance(appearance, dict) else {}
+        token = CancellationToken()
         doc = {
             "path": "",
             "kind": "pasted",
+            "_paste_no": self._blank_seq,
             "title": title,
+            "_opening": True,
+            "_load_token": token,
             "orbital_win": None,
             "frame_idx": 0,
             "vib_offsets": {},
@@ -2324,36 +2353,16 @@ class MainWindow(
         if self._tabbar.currentIndex() == idx and getattr(self, "_active", -1) != idx:
             self._on_tab_changed(idx)
 
-        quality_snap = settings.get("mesh_quality", "high")
-        app_snap = settings.snapshot()
-
         def _convert(k: str, raw: bytes | str):
+            from modules.structure_editor.structure2d import structure_from_clipboard_payload
             self._emit_v2_progress(35, tr("正在生成三维分子构象…"), doc=doc)
-            bonds: list[tuple[int, int, int]] = []
-            charge = 0
-            if k in ("mol3d", "xyz"):
-                from parsing.structure_formats import parse_structure_text
-                ext = ".mol" if k == "mol3d" else ".xyz"
-                parsed = parse_structure_text(str(raw), ext=ext)
-                ats = (parsed.get("frames") or [{}])[-1].get("atoms") or []
-                syms = [a["symbol"] for a in ats]
-                crds = np.array([[a["x"], a["y"], a["z"]] for a in ats], dtype=np.float64)
-                bonds = list(parsed.get("bonds") or [])
-            else:
-                from modules.structure_editor.structure2d import import_2d
-                fname_map = {
-                    "cdx": "clipboard.cdx",
-                    "cdxml": "clipboard.cdxml",
-                    "mdlct": "clipboard.mdlct",
-                    "mol2d": "clipboard.mol",
-                }
-                ed_struct, _mol2d = import_2d(raw, filename=fname_map.get(k))
-                syms = [a.symbol for a in ed_struct.atoms]
-                crds = np.array([[a.x, a.y, a.z] for a in ed_struct.atoms], dtype=np.float64)
-                bonds = [(i, j, o) for (i, j), o in ed_struct.bonds.items()]
-                charge = int(getattr(ed_struct, "net_charge", 0) or 0)
-            if not syms:
+            structure = structure_from_clipboard_payload(k, raw)
+            if not structure.n_atoms:
                 raise ValueError(tr("剪贴板结构未包含有效原子"))
+            syms = [atom.symbol for atom in structure.atoms]
+            crds = np.asarray([atom.position for atom in structure.atoms], dtype=np.float64)
+            bonds = structure.bond_overrides()
+            charge = int(getattr(structure, "net_charge", 0) or 0)
             self._emit_v2_progress(75, tr("正在构建分子三维网格…"), doc=doc)
             from modules.structure_viewer.viewer import precompute_structure_buffers
             pre = precompute_structure_buffers(
@@ -2367,14 +2376,21 @@ class MainWindow(
             if not any(item is doc for item in self._docs):
                 self._sync_v2_progress_visibility()
                 return
+            if err is not None or result is None:
+                detail = tr(str(err)) if err else tr("剪贴板结构未包含有效原子")
+                self._file_open_failed(doc, tr("粘贴结构失败：{err}", err=detail))
+                return
             if self._doc_by_path(None) is not doc:
-                doc["pasted_result"] = (_finish, result, err)
+                doc["pasted_result"] = (_finish, result, None)
                 self._sync_v2_progress_visibility()
                 return
-            self._hide_loading()
-            if err is not None or not result:
-                self.lbl_status.setText(tr("粘贴结构失败：{err}").format(err=err or ""))
-                return
+            try:
+                _show_structure(result)
+            except Exception as exc:  # A failed canvas must not strand a pending tab.
+                swallowed("app.main._open_pasted_structure")
+                self._file_open_failed(doc, tr("粘贴结构失败：{err}", err=tr(str(exc))))
+
+        def _show_structure(result):
             syms, crds, bonds, pre, charge = result
             if self._workspace is None:
                 self._build_view()
@@ -2394,8 +2410,9 @@ class MainWindow(
             self.panel.set_quality(quality)
             self.panel.set_elements(syms)
             self.panel.show_selection("")
+            self._stop_vibration()
+            self._vib_modes = []
             self._set_frames([])
-            self._show_spectra({})
             self._clear_opt_widget()
             counts = {}
             for s in syms:
@@ -2403,16 +2420,26 @@ class MainWindow(
             formula = hill_formula(counts)
             self.setWindowTitle(f"{APP_NAME} — {doc['title']}")
             self._set_header(formula, charge if charge else None, 1 if charge else None, n_atoms=len(syms))
-            self.lbl_status.setText(f"{doc['title']} · {tr('已从剪贴板导入')}")
+            doc["_paste_status"] = f"{doc['title']} · {tr('已从剪贴板导入')}"
+            self.lbl_status.setText(doc["_paste_status"])
             self.lbl_stats.setText("")
+            doc.pop("_opening", None)
             doc["loaded"] = True
             self._save_active_state()
-            self._refresh_v2_priority_panel(self._meta, doc=doc)
-            if self.canvas is not None and getattr(self.canvas, "native", None) is not None:
-                self.canvas.native.update()
-            self._reveal_after_first_frame(self.canvas)
+            # A quick conversion can finish before the delayed overlay is due.
+            # Never let that pending timer cover an already rendered structure.
+            if self._v2_overlay.isHidden():
+                self._hide_loading()
+            self._reveal_after_first_frame(self.canvas, on_ready=_show_overview)
 
-        run_in_background(_convert, (kind, payload), on_done=_finish)
+        def _show_overview():
+            if self._doc_by_path(None) is doc and not self._editing:
+                self._refresh_v2_priority_panel(self._meta, doc=doc)
+
+        try:
+            run_in_background(_convert, (kind, payload), on_done=_finish, token=token)
+        except Exception as exc:
+            _finish(None, exc)
         return doc
 
     def _edit_from(self, symbols, coords):

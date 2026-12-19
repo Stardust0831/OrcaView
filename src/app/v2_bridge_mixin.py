@@ -194,15 +194,22 @@ class V2BridgeMixin:
         if not self._doc_is_busy(active):
             self._hide_v2_progress()
 
-    def _reveal_after_first_frame(self, canvas=None, *, timeout_ms: int = 1500) -> None:
+    def _reveal_after_first_frame(self, canvas=None, *, timeout_ms: int = 1500, on_ready=None) -> None:
         """等新载入画布真正完成首帧绘制后再收起进度遮罩（替代固定延时，杜绝白屏空窗与闪烁）。"""
         canvas = canvas if canvas is not None else getattr(self, "canvas", None)
         token = object()
         self._reveal_token = token
         events = getattr(canvas, "events", None)
         draw_evt = getattr(events, "draw", None) if events is not None else None
+
+        def reveal():
+            if getattr(self, "_reveal_token", None) is token:
+                self._sync_v2_progress_visibility()
+                if on_ready is not None:
+                    on_ready()
+
         if draw_evt is None:
-            QTimer.singleShot(30, self._sync_v2_progress_visibility)
+            QTimer.singleShot(30, reveal)
             return
         state = {"done": False}
 
@@ -214,8 +221,7 @@ class V2BridgeMixin:
                 draw_evt.disconnect(_on_draw)
             except Exception:  # noqa: BLE001
                 pass
-            if getattr(self, "_reveal_token", None) is token:
-                self._sync_v2_progress_visibility()
+            reveal()
 
         def _on_draw(_event=None) -> None:
             # 首帧已提交到画布纹理，下一轮事件循环再撤遮罩即可直接看到分子
@@ -224,7 +230,7 @@ class V2BridgeMixin:
         try:
             draw_evt.connect(_on_draw)
         except Exception:  # noqa: BLE001
-            QTimer.singleShot(30, self._sync_v2_progress_visibility)
+            QTimer.singleShot(30, reveal)
             return
         try:
             canvas.update()

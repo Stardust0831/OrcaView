@@ -123,7 +123,9 @@ class WorkspaceMixin:
             doc["holder"] = holder
             doc["canvas"] = canvas
             doc["colorbar"] = colorbar
-        if doc.get("spectra_bundle") is None:
+        # Clipboard structures have no spectral results to display.
+        bundle = doc.get("spectra_bundle")
+        if bundle is None and doc.get("kind") != "pasted":
             bundle = self._create_spectra_bundle()
             self._spectra_stack.addWidget(bundle["body"])
             doc["spectra_bundle"] = bundle
@@ -133,7 +135,7 @@ class WorkspaceMixin:
         self.colorbar = doc["colorbar"]
         self._canvas_stack.setCurrentWidget(doc["holder"])
         self._refresh_selection_tools()
-        self._bind_spectra_bundle(doc["spectra_bundle"])
+        self._bind_spectra_bundle(bundle)
 
     def _build_frame_bar(self):
         self.frame_bar = QWidget()

@@ -412,10 +412,9 @@ class AnalysisMixin:
         self.spectra_panel.setWidget(self._spectra_stack)
         self.spectra_panel.hide()
 
-        # 先创建默认占位页，确保早期引用 spectra_tabs/vib_panel 不为 None
-        bundle = self._create_spectra_bundle()
-        self._spectra_stack.addWidget(bundle["body"])
-        self._bind_spectra_bundle(bundle)
+        # Each document binds its own widgets. A second, unused set is expensive
+        # on the first paste and would stay alive for the entire session.
+        self._bind_spectra_bundle(None)
 
     def _create_spectra_bundle(self) -> dict:
         """为单个标签页创建独立的数据面板组件（切换标签时 QStackedWidget 秒切，零重建）。"""
@@ -538,7 +537,11 @@ class AnalysisMixin:
             "uv_table": uv_table,
         }
 
-    def _bind_spectra_bundle(self, bundle: dict) -> None:
+    def _bind_spectra_bundle(self, bundle: dict | None) -> None:
+        if bundle is None:
+            self.spectra_tabs = self.nmr_panel = self.nmr_table = None
+            self.vib_panel = self.raman_table = self.uv_table = None
+            return
         self._spectra_stack.setCurrentWidget(bundle["body"])
         self.spectra_tabs = bundle["tabs"]
         self.nmr_panel = bundle["nmr_panel"]

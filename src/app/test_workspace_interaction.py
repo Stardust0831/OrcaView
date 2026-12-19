@@ -48,6 +48,93 @@ class WorkspaceInteractionTest(unittest.TestCase):
                 return
         self.fail(f"识别 {pg} 超时，显示 {panel.lbl_detected.text()} / {panel.lbl_status.text()}")
 
+    def test_startup_paste_cdx_opens_view_and_preserves_result_tabs(self):
+        from types import SimpleNamespace
+        from PySide6.QtCore import QMimeData
+        from core import i18n
+        from modules.structure_editor.test_structure2d import _ethanol_cdx
+
+        w = self.window
+        self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)
+        i18n.set_language("en_US", persist=False)
+        mime = QMimeData()
+        mime.setData('application/x-qt-windows-mime;value="ChemDraw Interchange Format"', _ethanol_cdx())
+        clipboard = SimpleNamespace(mimeData=lambda: mime)
+        self.assertIsNone(w._workspace)
+        with patch.object(QApplication, "clipboard", return_value=clipboard), \
+                patch.object(QApplication, "focusWidget", return_value=None):
+            w._paste_from_clipboard()
+        pasted = w._docs[-1]
+        deadline = time.monotonic() + 15
+        while not pasted.get("_overview_widget") and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.01)
+        self.assertTrue(pasted.get("loaded"), w.lbl_status.text())
+        self.assertFalse(pasted["loading"])
+        self.assertFalse(w._editing)
+        self.assertTrue(w._v2_overlay.isHidden())
+        self.assertIsNone(w._v2_overlay._started)
+        self.assertIsNone(pasted.get("spectra_bundle"))
+        self.assertEqual(w._spectra_stack.count(), 0)
+        self.assertIn("Imported from clipboard", w.lbl_status.text())
+        self.assertCountEqual(w.canvas.symbols, list("CCOHHHHHH"))
+        self.assertEqual(len(w.canvas.bond_overrides), 8)
+        self.assertTrue(np.isfinite(w.canvas.coords).all())
+        self.assertIn("overview", w._v2_priority_panel.available_tab_ids())
+        i18n.set_language("zh_CN", persist=False)
+        self.assertEqual(w._tabbar.tabText(0), "粘贴结构 1")
+        self.assertIn("已从剪贴板导入", w.lbl_status.text())
+
+        result = self.open_file("orca6/h2o_opt_freq_b3lyp.out")
+        panel = w.vib_panel
+        self.assertTrue(w._vib_modes)
+        w._tabbar.setCurrentIndex(0)
+        self.assertIs(w.canvas, pasted["canvas"])
+        self.assertIsNone(w.vib_panel)
+        self.assertFalse(w._vib_modes)
+        w._tabbar.setCurrentIndex(1)
+        self.assertIs(w.canvas, result["canvas"])
+        self.assertIs(w.vib_panel, panel)
+        self.assertTrue(w._vib_modes)
+
+    def test_failed_cancelled_and_background_pastes_keep_the_active_document(self):
+        from core import i18n
+        from modules.structure_editor.test_structure2d import _ethanol_cdx
+
+        w = self.window
+        original = self.open_file("water.xyz")
+        self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)
+        i18n.set_language("en_US", persist=False)
+        with patch("app.main.run_in_background") as worker:
+            bad = w._open_pasted_structure("cdx", b"VjCD0100bad")
+            fn, args = worker.call_args.args
+            with self.assertRaises(ValueError) as error:
+                fn(*args)
+            worker.call_args.kwargs["on_done"](None, error.exception)
+            self.assertNotIn(bad, w._docs)
+            self.assertIn("Could not read the ChemDraw CDX data", w.lbl_status.text())
+            self.assertIs(w._doc_by_path(None), original)
+            self.assertTrue(w._v2_overlay.isHidden())
+
+            w._open_pasted_structure("cdx", _ethanol_cdx())
+            token = worker.call_args.kwargs["token"]
+            w._cancel_active_load()
+            self.assertTrue(token.cancelled())
+            self.assertEqual(w._docs, [original])
+            self.assertIs(w.canvas, original["canvas"])
+
+            pending = w._open_pasted_structure("cdx", _ethanol_cdx())
+            fn, args = worker.call_args.args
+            done = worker.call_args.kwargs["on_done"]
+            w._tabbar.setCurrentIndex(0)
+            done(fn(*args), None)
+            self.assertIn("pasted_result", pending)
+            self.assertIs(w.canvas, original["canvas"])
+            w._tabbar.setCurrentIndex(1)
+            self.assertTrue(pending["loaded"])
+            self.assertEqual(len(w.canvas.symbols), 9)
+            self.assertNotIn("pasted_result", pending)
+
     def test_rejected_drops_preserve_previous_document(self):
         from PySide6.QtCore import QMimeData, QPointF, QUrl
         from PySide6.QtGui import QDropEvent

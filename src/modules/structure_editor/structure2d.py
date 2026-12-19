@@ -840,6 +840,11 @@ def _is_plausible_clipboard_smiles(text: str) -> str | None:
     return tok
 
 
+def _is_cdx_payload(fmt: str, raw: bytes) -> bool:
+    return ("chemdraw interchange format" in fmt or fmt in ("cdx", "application/x-cdx")
+            or raw.startswith(_CDX_MAGIC))
+
+
 def parse_clipboard_payloads(
     payloads: dict[str, bytes] | None,
     text: str = "",
@@ -856,7 +861,7 @@ def parse_clipboard_payloads(
 
     # 1. 原生 ChemDraw CDX
     for k, raw in norm.items():
-        if "chemdraw interchange format" in k or k in ("cdx", "application/x-cdx") or raw.startswith(b"VjCD0100"):
+        if _is_cdx_payload(k, raw):
             return ("cdx", raw)
 
     # 2. CDXML XML
@@ -919,6 +924,24 @@ def parse_clipboard_payloads(
     return None
 
 
+def structure_from_clipboard_payload(kind: str, payload: bytes | str) -> Structure:
+    """Convert clipboard data once, using the same chemistry in both paste targets."""
+    if kind in ("mol3d", "xyz"):
+        from parsing.structure_formats import parse_structure_text
+        parsed = parse_structure_text(str(payload), ext=".mol" if kind == "mol3d" else ".xyz")
+        atoms = (parsed.get("frames") or [{}])[-1].get("atoms") or []
+        structure = Structure([Atom(a["symbol"], float(a["x"]), float(a["y"]), float(a["z"]))
+                               for a in atoms])
+        for i, j, order in parsed.get("bonds") or ():
+            structure.set_bond_order(i, j, order)
+        return structure
+
+    filename = {"cdx": "clipboard.cdx", "cdxml": "clipboard.cdxml",
+                "mdlct": "clipboard.mdlct", "mol2d": "clipboard.mol"}.get(kind)
+    structure, _ = import_2d(payload, filename=filename)
+    return structure
+
+
 def read_clipboard_structure(clipboard) -> tuple[str, bytes | str] | None:
     """从 Qt QClipboard 读取可识别的化学结构（支持 ChemDraw / Molfile / CDXML / SMILES / XYZ）。"""
     if clipboard is None:
@@ -935,6 +958,10 @@ def read_clipboard_structure(clipboard) -> tuple[str, bytes | str] | None:
             except Exception:  # noqa: BLE001
                 raw = b""
             if raw:
+                # CDX has first priority. Requesting any other clipboard format
+                # may ask the source application to generate it synchronously.
+                if _is_cdx_payload(fl, raw):
+                    return "cdx", raw
                 payloads[str(fmt)] = raw
     text = ""
     try:

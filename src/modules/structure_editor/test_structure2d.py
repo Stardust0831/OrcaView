@@ -470,6 +470,31 @@ M  END
             volumes.append(_volume(result))
         self.assertLess(volumes[0] * volumes[1], -0.01)
 
+    def test_native_cdx_does_not_request_delayed_clipboard_formats(self):
+        from unittest.mock import Mock
+        from .structure2d import read_clipboard_structure
+        clip = Mock()
+        mime = clip.mimeData.return_value
+        native = 'application/x-qt-windows-mime;value="ChemDraw Interchange Format"'
+        mime.formats.return_value = [native, "MDLCT", "text/plain"]
+        mime.data.return_value = _ethanol_cdx()
+        self.assertEqual(read_clipboard_structure(clip), ("cdx", _ethanol_cdx()))
+        mime.data.assert_called_once_with(native)
+        mime.text.assert_not_called()
+
+    def test_clipboard_conversion_keeps_explicit_bonds_charge_and_xyz(self):
+        from .structure2d import structure_from_clipboard_payload as convert
+
+        fragment = convert("cdxml", _anisole_cdxml().encode())
+        self.assert_formula(fragment, {"C": 7, "H": 8, "O": 1})
+        self.assertEqual(sum(order == 2 for _, _, order in fragment.bond_overrides()), 3)
+        self.assertEqual(convert("mol2d", _V3000).net_charge, -1)
+        self.assertEqual(convert("smiles", "C=C").bond_order(0, 1), 2)
+        xyz = convert("xyz", "2\nCO\nC 0 0 0\nO 0.1 0.2 1.2\n")
+        self.assertEqual(xyz.n_atoms, 2)
+        self.assertEqual(xyz.atoms[1].position, (.1, .2, 1.2))
+        self.assertFalse(xyz.bond_overrides())
+
     def test_clipboard_payload_detection_and_prose_rejection(self):
         from modules.structure_editor.structure2d import (
             detect_3d_molfile, parse_clipboard_payloads,

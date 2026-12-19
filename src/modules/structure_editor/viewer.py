@@ -2631,26 +2631,8 @@ class ViewerCanvas(
 
     def _paste_external_structure(self, kind: str, payload: bytes | str) -> bool:
         """将系统剪贴板中的 ChemDraw / Molfile / CDXML / SMILES / XYZ 粘贴到画布。"""
-        if kind in ("mol3d", "xyz"):
-            from .model import Atom, Structure
-            from parsing.structure_formats import parse_structure_text
-            ext = ".mol" if kind == "mol3d" else ".xyz"
-            parsed = parse_structure_text(str(payload), ext=ext)
-            ats = (parsed.get("frames") or [{}])[-1].get("atoms") or []
-            if not ats:
-                return False
-            frag = Structure([Atom(a["symbol"], float(a["x"]), float(a["y"]), float(a["z"])) for a in ats])
-            for a1, a2, bo in (parsed.get("bonds") or ()):
-                frag.set_bond_order(a1, a2, bo)
-        else:
-            from .structure2d import import_2d
-            fname_map = {
-                "cdx": "clipboard.cdx",
-                "cdxml": "clipboard.cdxml",
-                "mdlct": "clipboard.mdlct",
-                "mol2d": "clipboard.mol",
-            }
-            frag, _mol2d = import_2d(payload, filename=fname_map.get(kind))
+        from .structure2d import structure_from_clipboard_payload
+        frag = structure_from_clipboard_payload(kind, payload)
         if frag is None or frag.n_atoms == 0:
             return False
         self._apply_imported_smiles(frag, kind, replace=False)
@@ -2673,7 +2655,7 @@ class ViewerCanvas(
                     if self._paste_external_structure(kind, payload):
                         return
                 except Exception as exc:  # noqa: BLE001
-                    self._status(tr("粘贴结构失败：{err}").format(err=exc))
+                    self._status(tr("粘贴结构失败：{err}", err=tr(str(exc))))
                     return
         if clip is None or clip.n_atoms == 0:
             self._status(tr("剪贴板为空"))
