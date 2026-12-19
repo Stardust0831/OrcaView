@@ -1021,6 +1021,13 @@ except ImportError:  # pragma: no cover
     _EN_MODULES = {}
 _EN_CATALOG.update({k: v for k, v in _EN_MODULES.items() if k not in _EN_CATALOG})
 
+# 安装向导/工具窗/化学名称与残差界面词条（临时协作文档配套，见 docs/LANGUAGE_PACK_CHANGES.zh-CN.md）
+try:
+    from core.i18n_terms import EN_TERMS as _EN_TERMS
+except ImportError:  # pragma: no cover
+    _EN_TERMS = {}
+_EN_CATALOG.update({k: v for k, v in _EN_TERMS.items() if k not in _EN_CATALOG})
+
 # ------------------------------------------------------------------ 已打开界面的即时重译
 _REVERSE: dict[str, str] | None = None
 

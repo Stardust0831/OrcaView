@@ -29,6 +29,7 @@ from vendor.orcaview.grid import Grid  # noqa: E402
 from vendor.orcaview.isosurface import extract_surface, trilinear  # noqa: E402
 from vendor.orcaview.lighting import apply_glass_surface, apply_matcap  # noqa: E402
 from core import settings  # noqa: E402
+from core.i18n import tr  # noqa: E402
 from vendor.orcaview.molecule import (  # noqa: E402
     SKELETON_PRESETS, build_ball_stick_meshes, preset_material, resolve_preset_appearance,
 )
@@ -334,7 +335,7 @@ class EspWindow(QMainWindow):
     # ------------------------------------------------------------ UI
     def _build_ui(self):
         import os
-        self.setWindowTitle(f"ESP 表面 — {os.path.basename(self.path)}")
+        self.setWindowTitle(tr("ESP 表面 — {name}", name=os.path.basename(self.path)))
         self.resize(1100, 760)
 
         central = QWidget()
@@ -360,17 +361,17 @@ class EspWindow(QMainWindow):
         lv.addWidget(title)
 
         n_atoms = self.cube.n_atoms
-        info = (f"{n_atoms} 原子 · 网格 {self.cube.shape[0]}×"
-                f"{self.cube.shape[1]}×{self.cube.shape[2]} · "
-                f"{self.cube.n_datasets} 个数据集")
+        info = tr("{n} 原子 · 网格 {a}×{b}×{c} · {k} 个数据集",
+                   n=n_atoms, a=self.cube.shape[0], b=self.cube.shape[1],
+                   c=self.cube.shape[2], k=self.cube.n_datasets)
         self.lbl_info = QLabel(info)
         self.lbl_info.setStyleSheet(f"font-size: 11px; color: {DIM};")
         self.lbl_info.setWordWrap(True)
         lv.addWidget(self.lbl_info)
 
-        mode = ("密度表面 + ESP 着色" if self.cube.n_datasets >= 2
-                else ("前分子密度表面 + ESP 着色" if self._is_esp_only
-                      else ("等值面自着色" if self.cube.n_datasets == 1 else "")))
+        mode = (tr("密度表面 + ESP 着色") if self.cube.n_datasets >= 2
+                else (tr("前分子密度表面 + ESP 着色") if self._is_esp_only
+                      else (tr("等值面自着色") if self.cube.n_datasets == 1 else "")))
         self.lbl_mode = QLabel(mode)
         self.lbl_mode.setStyleSheet(f"font-size: 11px; color: {DIM};")
         self.lbl_mode.setWordWrap(True)
@@ -392,11 +393,11 @@ class EspWindow(QMainWindow):
         self.slider.valueChanged.connect(self._on_slider)
         lv.addWidget(self.slider)
 
-        hint = QLabel("红 = 负电势（亲电）· 蓝 = 正电势（亲核）")
+        hint = QLabel(tr("红 = 负电势（亲电）· 蓝 = 正电势（亲核）"))
         hint.setStyleSheet(f"font-size: 10px; color: {DIM};")
         hint.setWordWrap(True)
         if self._is_density_only:
-            hint.setText("冰蓝玻璃等值面 · 电子密度分布")
+            hint.setText(tr("冰蓝玻璃等值面 · 电子密度分布"))
         lv.addWidget(hint)
 
         # color bar
@@ -463,8 +464,9 @@ class EspWindow(QMainWindow):
             colors = np.tile(np.array([0.36, 0.66, 0.94], dtype=np.float32), (len(verts), 1))
             self.canvas.set_surface(verts, faces, colors, opacity=0.56)
             self.colorbar.hide()
-            self.lbl_status.setText(
-                f"{len(faces)} 面 · 电子密度 ρ = {self._level:.4f} e/Å³ · {dt * 1000:.0f} ms")
+            self.lbl_status.setText(tr(
+                "{n} 面 · 电子密度 ρ = {level:.4f} e/Å³ · {ms:.0f} ms",
+                n=len(faces), level=self._level, ms=dt * 1000))
         else:
             vmax = float(np.percentile(np.abs(esp), 98)) if len(esp) else 0.05
             vmax = max(vmax, 0.015)
@@ -472,8 +474,9 @@ class EspWindow(QMainWindow):
             self.canvas.set_surface(verts, faces, colors)
             self.colorbar.show()
             self.colorbar.set_data(ESP_RWB, -vmax, vmax, title="ESP", unit="a.u.")
-            self.lbl_status.setText(
-                f"{len(faces)} 面 · ESP ±{vmax:.4f} a.u. · {dt * 1000:.0f} ms")
+            self.lbl_status.setText(tr(
+                "{n} 面 · ESP ±{vmax:.4f} a.u. · {ms:.0f} ms",
+                n=len(faces), vmax=vmax, ms=dt * 1000))
         self.canvas.fit_camera()
 
     def _on_level(self, value: float):

@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import ui_tokens as T
-from core.i18n import tr
+from core.i18n import attach_retranslator, tr
 
 __version__ = "0.1.0"
 
@@ -232,7 +232,7 @@ def list_orca_processes() -> list[OrcaProcess]:
 def kill_process(pid: int) -> tuple[bool, str]:
     """结束指定 PID 进程树（无黑框）。"""
     if pid <= 0:
-        return False, "无效 PID"
+        return False, tr("无效 PID")
     try:
         if os.name == "nt":
             cp = subprocess.run(
@@ -241,7 +241,7 @@ def kill_process(pid: int) -> tuple[bool, str]:
             )
             return cp.returncode == 0, (cp.stdout or cp.stderr).strip()
         os.kill(pid, 9)
-        return True, f"已终止 PID {pid}"
+        return True, tr("已终止 PID {pid}", pid=pid)
     except Exception as exc:  # noqa: BLE001
         return False, str(exc)
 
@@ -422,7 +422,7 @@ class ProcessManagerDialog(QDialog):
 
     def __init__(self, parent=None, *, refresh_ms: int = 2000):
         super().__init__(parent)
-        self.setWindowTitle("ORCA 进程监控与任务终止（动态刷新）")
+        self.setWindowTitle(tr("ORCA 进程监控与任务终止（动态刷新）"))
         self.resize(1160, 560)
         self._procs: list[OrcaProcess] = []
         self._prev_cpu: dict[int, tuple[float, float]] = {}  # pid -> (ts, cpu_s)
@@ -433,19 +433,19 @@ class ProcessManagerDialog(QDialog):
 
         lay = QVBoxLayout(self)
         top = QHBoxLayout()
-        self.lbl_stat = QLabel("正在扫描 ORCA 进程…")
+        self.lbl_stat = QLabel(tr("正在扫描 ORCA 进程…"))
         self.lbl_stat.setStyleSheet(f"font-weight: 600; color: {T.TEXT};")
         top.addWidget(self.lbl_stat, 1)
 
-        btn_ref = QPushButton("立即刷新")
+        btn_ref = QPushButton(tr("立即刷新"))
         btn_ref.clicked.connect(self.refresh)
         top.addWidget(btn_ref)
 
-        btn_kill = QPushButton("终止选中进程")
+        btn_kill = QPushButton(tr("终止选中进程"))
         btn_kill.clicked.connect(self._kill_selected)
         top.addWidget(btn_kill)
 
-        btn_kill_all = QPushButton("终止全部 ORCA")
+        btn_kill_all = QPushButton(tr("终止全部 ORCA"))
         btn_kill_all.setStyleSheet(f"color: {T.DANGER};")
         btn_kill_all.clicked.connect(self._kill_all)
         top.addWidget(btn_kill_all)
@@ -464,10 +464,10 @@ class ProcessManagerDialog(QDialog):
 
         self.table = QTableWidget(0, 12)
         self.table.setHorizontalHeaderLabels([
-            "PID", "进程名", "线程 / 分配核", "CPU %", "实际内存 (MB)",
+            "PID", tr("进程名"), tr("线程 / 分配核"), "CPU %", tr("实际内存 (MB)"),
             tr("读速 (MB/s)"), tr("写速 (MB/s)"),
             tr("累计读 (MB)"), tr("累计写 (MB)"),
-            "分配 MaxCore", "CPU 累计 (s)", "命令行 / 作业",
+            tr("分配 MaxCore"), tr("CPU 累计 (s)"), tr("命令行 / 作业"),
         ])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
@@ -482,6 +482,7 @@ class ProcessManagerDialog(QDialog):
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
         self.refresh()
+        attach_retranslator(self)
 
     def refresh(self):
         import time as _t
@@ -543,7 +544,7 @@ class ProcessManagerDialog(QDialog):
         self.table.setRowCount(len(self._procs))
         for r, proc in enumerate(self._procs):
             thr_txt = (
-                f"{proc.threads} / {proc.declared_nprocs}核"
+                tr("{threads} / {cores} 核", threads=proc.threads, cores=proc.declared_nprocs)
                 if proc.declared_nprocs else str(proc.threads)
             )
             mc_txt = f"{proc.declared_maxcore_mb} MB" if proc.declared_maxcore_mb else "—"

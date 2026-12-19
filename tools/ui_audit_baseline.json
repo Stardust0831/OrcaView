@@ -1,7 +1,7 @@
 {
  "app": {
   "hex_colors": 43,
-  "untranslated_cjk": 256
+  "untranslated_cjk": 227
  },
  "core": {
   "hex_colors": 1,
@@ -9,7 +9,7 @@
  },
  "display": {
   "hex_colors": 106,
-  "untranslated_cjk": 123
+  "untranslated_cjk": 115
  },
  "file_output": {
   "hex_colors": 1,
@@ -29,7 +29,7 @@
  },
  "modules/density_viewer": {
   "hex_colors": 6,
-  "untranslated_cjk": 11
+  "untranslated_cjk": 1
  },
  "modules/em_properties": {
   "hex_colors": 0,
@@ -41,7 +41,7 @@
  },
  "modules/image_export": {
   "hex_colors": 0,
-  "untranslated_cjk": 14
+  "untranslated_cjk": 1
  },
  "modules/input_viewer": {
   "hex_colors": 0,
@@ -73,11 +73,11 @@
  },
  "modules/orbital_viewer": {
   "hex_colors": 63,
-  "untranslated_cjk": 113
+  "untranslated_cjk": 110
  },
  "modules/process_manager": {
   "hex_colors": 0,
-  "untranslated_cjk": 18
+  "untranslated_cjk": 4
  },
  "modules/results_table": {
   "hex_colors": 0,
@@ -117,6 +117,6 @@
  },
  "vendor": {
   "hex_colors": 0,
-  "untranslated_cjk": 69
+  "untranslated_cjk": 67
  }
 }

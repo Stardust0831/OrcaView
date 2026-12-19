@@ -758,7 +758,7 @@ class V2BridgeMixin:
 
         # 3. 振动频率与动画面板
         if getattr(self, "_vib_modes", None) and getattr(self, "vib_panel", None) is not None:
-            tabs.append(("vib", "振动", self.vib_panel))
+            tabs.append(("vib", tr("振动"), self.vib_panel))
 
         # 4. 分子动力学轨迹
         if d.get("md_steps") or (d.get("is_md") and d.get("frames")):

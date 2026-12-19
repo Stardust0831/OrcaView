@@ -10,7 +10,7 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import QPushButton, QWidget
 
-from core.i18n import tr
+from core.i18n import attach_retranslator, tr
 from vendor.orcaview.colormap import lookup
 
 _TXT = "#0F172A"
@@ -35,9 +35,9 @@ class ColorBar(QWidget):
         self.setMinimumSize(82, 150)
         self.setMaximumWidth(100)
 
-        self.btn_clear = QPushButton("取消着色", self)
+        self.btn_clear = QPushButton(tr("取消着色"), self)
         self.btn_clear.setCursor(Qt.PointingHandCursor)
-        self.btn_clear.setToolTip("清除分子着色并恢复默认元素配色")
+        self.btn_clear.setToolTip(tr("清除分子着色并恢复默认元素配色"))
         self.btn_clear.setStyleSheet(
             "QPushButton { background: #FFFFFF; color: #334155; border: 1px solid #CBD5E1;"
             " border-radius: 4px; font-size: 10px; padding: 2px 4px; }"
@@ -46,6 +46,7 @@ class ColorBar(QWidget):
         self.btn_clear.clicked.connect(self.clearRequested.emit)
         self.setToolTip(tr("双击编辑色标样式与正负颜色翻转"))
         self._place_clear_btn()
+        attach_retranslator(self)
 
     def mouseDoubleClickEvent(self, event) -> None:
         if event.button() == Qt.LeftButton and not self.btn_clear.geometry().contains(event.position().toPoint()):
