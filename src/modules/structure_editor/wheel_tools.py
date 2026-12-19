@@ -412,6 +412,22 @@ def main_choices(vc, group, lib):
     return out
 
 
+def shortcut_choices(symbol, lib):
+    """Use the shortcut picker's order, including explicit empty fragment lists."""
+    from .element_bar import shortcut_shapes
+    from .fragment_icons import fragment_icon
+
+    choices = [Choice(key, shape_name(key), fragment_icon(symbol, key))
+               for key in shortcut_shapes(symbol)]
+    for entry in shortcut_fragments(symbol, lib):
+        if len(choices) >= 10:
+            # Avoid colliding targets on long user-configured lists.
+            choices[9:] = [Choice(("more", symbol), tr("更多片段"), draw_line_icon("more", 20))]
+            break
+        choices.append(Choice(("fragment", entry.key), fragment_name(entry), entry_icon(entry, lib)))
+    return choices
+
+
 def detail_choices(group, key, lib, preferred=None):
     from .fragment_icons import fragment_icon
     from .fragment_picker import render_fragment_icon, site_caption

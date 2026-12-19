@@ -84,6 +84,7 @@ class DocumentLoadingMixin:
                 self.canvas.set_frozen_atoms(
                     frozen_atom_indices(doc.get("atom_groups"), len(self.canvas.symbols))
                 )
+            self._attach_companions(doc)
             if doc["kind"] == "blank" and not (self.canvas and len(self.canvas.symbols)):
                 self._enter_edit_mode()
             return

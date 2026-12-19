@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import json
-from core.i18n import tr
+from core.i18n import attach_retranslator, get_language, tr
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
@@ -49,10 +49,10 @@ def parse_tags(text: str, size: int) -> list[int]:
     for tag in text.replace("，", ",").replace(",", " ").split():
         bounds = tag.split("-")
         if len(bounds) > 2 or not all(part.isdecimal() for part in bounds):
-            raise ValueError("原子序号应为整数或范围，例如 1-4, 7。")
+            raise ValueError(tr("原子序号应为整数或范围，例如 1-4, 7。"))
         first, last = int(bounds[0]), int(bounds[-1])
         if not 1 <= first <= last <= size:
-            raise ValueError(f"原子序号必须在 1 到 {size} 之间。")
+            raise ValueError(tr("原子序号必须在 1 到 {size} 之间。", size=size))
         indices.update(range(first - 1, last))
     return sorted(indices)
 
@@ -92,6 +92,7 @@ class _SelectionStrip(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(3, 2, 6, 2)
         row.setSpacing(2)
+        self._tips = {}
         self.tools: dict[str, QToolButton] = {}
         for mode, icon_name, tip in (
             ("rotate", "cursor", "点选 / 旋转"),
@@ -103,13 +104,15 @@ class _SelectionStrip(QFrame):
             btn.setIcon(draw_line_icon(icon_name, 14, T.TEXT_2))
             btn.setIconSize(QSize(14, 14))
             btn.setFixedSize(24, 22)
-            btn.setToolTip(tip)
+            self._tips[mode] = tip
+            btn.setToolTip(tr(tip))
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _=False, m=mode: on_mode(m))
             row.addWidget(btn)
             self.tools[mode] = btn
 
-        self.count = QLabel("已选 0", self)
+        self._count = 0
+        self.count = QLabel(tr("已选 {n}", n=0), self)
         self.count.setFont(make_font(T.FONT_CAPTION, 500))
         self.count.setStyleSheet(f"color: {T.TEXT_2}; background: transparent; border: none; padding-left: 4px;")
         row.addWidget(self.count)
@@ -117,13 +120,20 @@ class _SelectionStrip(QFrame):
     def sync(self, mode: str, count: int) -> None:
         for key, btn in self.tools.items():
             btn.setChecked(key == mode)
-        self.count.setText(f"已选 {count}")
+        self._count = count
+        self.count.setText(tr("已选 {n}", n=count))
+
+    def retranslate(self):
+        for key, btn in self.tools.items():
+            btn.setToolTip(tr(self._tips[key]))
+        self.count.setText(tr("已选 {n}", n=self._count))
 
 
 def _mini_btn(text: str, tip: str, parent: QWidget, *, width: int = 22, danger: bool = False) -> QToolButton:
     btn = QToolButton(parent)
     btn.setText(text)
-    btn.setToolTip(tip)
+    btn.setProperty("groupTip", tip)
+    btn.setToolTip(tr(tip))
     btn.setFixedSize(width, 22)
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
     hover_bg = "#FEF2F2" if danger else "#EBF2FF"
@@ -193,7 +203,7 @@ class AtomGroupPanel(QWidget):
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(8)
 
-        lbl_cls = QLabel("类别", self)
+        lbl_cls = self._class_label = QLabel(tr("类别"), self)
         lbl_cls.setFont(make_font(T.FONT_CAPTION, 500))
         lbl_cls.setStyleSheet(f"color: {T.TEXT_2}; background: transparent;")
         top.addWidget(lbl_cls)
@@ -269,6 +279,7 @@ class AtomGroupPanel(QWidget):
         self._empty_lbl = QLabel("在三维画布中框选或点选原子，点击右上角「＋ 新建群」创建命名原子群", self)
         self._empty_lbl.setFont(make_font(T.FONT_CAPTION))
         self._empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_lbl.setWordWrap(True)
         self._empty_lbl.setFixedHeight(74)
         self._empty_lbl.setStyleSheet(
             f"background: {T.SURFACE_SUNKEN}; color: {T.TEXT_3};"
@@ -317,7 +328,56 @@ class AtomGroupPanel(QWidget):
 
         self._header_menu: QMenu | None = None
         self._menu_actions: dict[str, object] = {}
+        self._empty_text = self._empty_lbl.text()
         self.reload()
+        attach_retranslator(self, static=False)
+        self.on_language_changed()
+
+    def on_language_changed(self):
+        from PySide6.QtCore import QSignalBlocker
+        # Translate only fixed UI. Combo entries in names are user data.
+        self._class_label.setText(tr("类别"))
+        self.names.setAccessibleName(tr("原子群"))
+        self.selection_tools.retranslate()
+        self._empty_lbl.setText(tr(self._empty_text))
+        self.exclusive.setText(tr("排他分配"))
+        self.exclusive.setToolTip(tr("分配成员时自动从同用途其他原子群移除该原子"))
+        self.retain_highlight.setText(tr("关闭后保留高亮"))
+        for key, btn in self.actions.items():
+            btn.setText(tr("＋ 新建群" if key == "新建群" else key))
+        for combo in (self.filter_kind, self.kind):
+            with QSignalBlocker(combo):
+                for i in range(combo.count()):
+                    combo.setItemText(i, tr(GROUP_KINDS.get(combo.itemData(i), "全部类别")))
+        en = get_language() == "en_US"
+        self._table.setHorizontalHeaderLabels(
+            ["Group", "Mark", "Show", "Members", "IDs", "Atoms", "e⁻", "Charge", "Mult.", "Type"] if en else
+            ["群名称", "高亮", "显示", "成员操作", "原子序号", "原子", "电子", "电荷", "多重度", "用途"])
+        for col, width in ((2, 56 if en else 44), (5, 60 if en else 44),
+                           (7, 69 if en else 48), (9, 122 if en else 94)):
+            self._table.setColumnWidth(col, width)
+        if self._header_menu is not None:
+            self._more_button.setToolTip(tr("更多原子群操作"))
+            for key, label in self._menu_labels.items():
+                self._menu_actions[key].setText(tr(label))
+        # Do not recreate editors, close an in-place edit or translate user names.
+        with QSignalBlocker(self._table):
+            for row, name in enumerate(self._visible_keys):
+                combo = self._table.cellWidget(row, self._COL_KIND)
+                if combo is None:
+                    continue
+                with QSignalBlocker(combo):
+                    for i in range(combo.count()):
+                        combo.setItemText(i, tr(GROUP_KINDS[combo.itemData(i)]))
+                hl = self._table.cellWidget(row, self._COL_HL).findChild(QCheckBox)
+                hl.setToolTip(tr("在三维画布高亮显示该群成员"))
+                eye = self._table.cellWidget(row, self._COL_VIS).findChild(QToolButton)
+                hidden = self._group_hidden(self.groups.get(name, {}).get("atoms", ()))
+                eye.setToolTip(tr("显示该群成员" if hidden else "隐藏该群成员"))
+                for btn in self._table.cellWidget(row, self._COL_OPS).findChildren(QToolButton):
+                    btn.setToolTip(tr(btn.property("groupTip")))
+                self._table.item(row, self._COL_TAGS).setToolTip(tr("原子序号范围（从 1 开始，如 1-4, 7）"))
+        self.refresh()
 
     def _request_selection_mode(self, mode: str) -> None:
         if callable(self._selection_mode_setter):
@@ -330,8 +390,8 @@ class AtomGroupPanel(QWidget):
 
     def attach_header(self, header) -> None:
         """向悬浮卡片页眉挂载 ⋯ 更多菜单（重命名 / 取消选择 / 导入 / 导出 / 删除）。"""
-        btn_more = IconButton(
-            draw_line_icon("more", 14, T.TEXT_2), "更多原子群操作", header, size=22
+        btn_more = self._more_button = IconButton(
+            draw_line_icon("more", 14, T.TEXT_2), tr("更多原子群操作"), header, size=22
         )
         menu = QMenu(btn_more)
         act_rename = menu.addAction(tr("重命名当前群…"), self.rename)
@@ -345,6 +405,8 @@ class AtomGroupPanel(QWidget):
         btn_more.setPopupMode(IconButton.ToolButtonPopupMode.InstantPopup)
         header.add_action(btn_more)
         self._header_menu = menu
+        self._menu_labels = {"重命名": "重命名当前群…", "取消选择成员": "取消选择当前群成员",
+                             "导入分组": "导入分组…", "导出分组": "导出分组…", "删除群": "删除当前群"}
         self._menu_actions = {
             "重命名": act_rename,
             "取消选择成员": act_desel,
@@ -452,7 +514,7 @@ class AtomGroupPanel(QWidget):
         chk = QCheckBox(hl_cell)
         chk.setFixedSize(20, 20)
         chk.setChecked(key in self.highlighted_groups)
-        chk.setToolTip("在三维画布高亮显示该群成员")
+        chk.setToolTip(tr("在三维画布高亮显示该群成员"))
         chk.toggled.connect(lambda checked, k=key: self._set_group_highlight(k, checked))
         hl_lay.addWidget(swatch)
         hl_lay.addWidget(chk)
@@ -471,7 +533,7 @@ class AtomGroupPanel(QWidget):
         btn_eye.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_eye.setIcon(draw_line_icon("eye_off" if is_hidden else "eye", 14, T.TEXT_3 if is_hidden else T.TEXT_2))
         btn_eye.setIconSize(QSize(14, 14))
-        btn_eye.setToolTip("显示该群成员" if is_hidden else "隐藏该群成员")
+        btn_eye.setToolTip(tr("显示该群成员" if is_hidden else "隐藏该群成员"))
         btn_eye.setStyleSheet(
             "QToolButton { background: transparent; border: none; border-radius: 5px; }"
             "QToolButton:hover { background: #F1F5F9; }"
@@ -501,7 +563,7 @@ class AtomGroupPanel(QWidget):
 
         # 4: 原子序号（1-based 压缩范围，可双击编辑）
         it_tags = QTableWidgetItem(format_tags(atoms))
-        it_tags.setToolTip("原子序号范围（从 1 开始，如 1-4, 7）")
+        it_tags.setToolTip(tr("原子序号范围（从 1 开始，如 1-4, 7）"))
         self._table.setItem(row, self._COL_TAGS, it_tags)
 
         # 5 & 6: 原子数与电子数（只读）
@@ -536,7 +598,7 @@ class AtomGroupPanel(QWidget):
             f"QComboBox:hover {{ border-color: {T.LINE}; background: {T.SURFACE}; }}"
         )
         for k_id, k_lbl in GROUP_KINDS.items():
-            cb_kind.addItem(k_lbl, k_id)
+            cb_kind.addItem(tr(k_lbl), k_id)
         cb_kind.setCurrentIndex(max(0, cb_kind.findData(kind_val)))
         cb_kind.currentIndexChanged.connect(
             lambda _i, k=key, cb=cb_kind: self._row_kind_changed(k, cb.currentData())
@@ -560,14 +622,14 @@ class AtomGroupPanel(QWidget):
                 self.reload(key)
                 return
             if text in self.groups:
-                self.details.setText(f"名称「{text}」已被使用。")
+                self.details.setText(tr("名称「{name}」已被使用。", name=text))
                 self.reload(key)
                 return
             new_groups = {text if k == key else k: v for k, v in self.groups.items()}
             if key in self.highlighted_groups:
                 self.highlighted_groups.discard(key)
                 self.highlighted_groups.add(text)
-            self.editor._set_atom_groups(new_groups, "已重命名原子群", text)
+            self.editor._set_atom_groups(new_groups, tr("已重命名原子群"), text)
             return
         if col == self._COL_TAGS:
             try:
@@ -576,16 +638,16 @@ class AtomGroupPanel(QWidget):
                 self.details.setText(str(exc))
                 self.reload(key)
                 return
-            self.assign(key, dict(g, atoms=atoms, kind=g.get("kind", DEFAULT_KIND)), "已更新原子序号")
+            self.assign(key, dict(g, atoms=atoms, kind=g.get("kind", DEFAULT_KIND)), tr("已更新原子序号"))
             return
         if col == self._COL_CHARGE:
             try:
                 val = int(text) if text else None
             except ValueError:
-                self.details.setText("片段电荷应为整数。")
+                self.details.setText(tr("片段电荷应为整数。"))
                 self.reload(key)
                 return
-            self.assign(key, dict(g, charge=val, kind=g.get("kind", DEFAULT_KIND)), "已更新片段电荷")
+            self.assign(key, dict(g, charge=val, kind=g.get("kind", DEFAULT_KIND)), tr("已更新片段电荷"))
             return
         if col == self._COL_MULT:
             try:
@@ -593,10 +655,10 @@ class AtomGroupPanel(QWidget):
                 if val is not None and val < 1:
                     raise ValueError
             except ValueError:
-                self.details.setText("多重度应为正整数。")
+                self.details.setText(tr("多重度应为正整数。"))
                 self.reload(key)
                 return
-            self.assign(key, dict(g, mult=val, kind=g.get("kind", DEFAULT_KIND)), "已更新多重度")
+            self.assign(key, dict(g, mult=val, kind=g.get("kind", DEFAULT_KIND)), tr("已更新多重度"))
 
     def _row_kind_changed(self, key: str, kind_val: str) -> None:
         if self._syncing_table or key not in self.groups:
@@ -604,7 +666,7 @@ class AtomGroupPanel(QWidget):
         g = self.groups[key]
         if g.get("kind", DEFAULT_KIND) == kind_val:
             return
-        self.assign(key, dict(g, kind=kind_val), "已修改原子群用途")
+        self.assign(key, dict(g, kind=kind_val), tr("已修改原子群用途"))
 
     def _set_group_highlight(self, key: str, enabled: bool) -> None:
         if enabled:
@@ -658,11 +720,11 @@ class AtomGroupPanel(QWidget):
             field.setText("" if value is None else str(value))
         self.tags.setText(format_tags(g["atoms"]) if g else "")
         if not self.groups:
-            self.details.setText("暂无原子群")
+            self.details.setText(tr("暂无原子群"))
         elif g:
-            self.details.setText(f"共 {len(self.groups)} 组 · 当前「{name}」含 {len(g['atoms'])} 原子")
+            self.details.setText(tr("共 {n} 组 · 当前「{name}」含 {count} 原子", n=len(self.groups), name=name, count=len(g["atoms"])))
         else:
-            self.details.setText(f"共 {len(self.groups)} 组")
+            self.details.setText(tr("共 {n} 组", n=len(self.groups)))
 
     def set_dock_visible(self, visible: bool) -> None:
         self._dock_visible = visible
@@ -697,13 +759,13 @@ class AtomGroupPanel(QWidget):
                     chk.blockSignals(False)
 
     def _name(self, current: str = "") -> str | None:
-        default_name = current or f"原子群 {len(self.groups) + 1}"
-        value, ok = QInputDialog.getText(self, "原子群名称", "名称", text=default_name)
+        default_name = current or tr("原子群 {n}", n=len(self.groups)+1)
+        value, ok = QInputDialog.getText(self, tr("原子群名称"), tr("名称"), text=default_name)
         value = value.strip()
         if not ok or not value or value == current:
             return None
         if value in self.groups:
-            self.details.setText("名称已被使用。")
+            self.details.setText(tr("名称已被使用。"))
             return None
         return value
 
@@ -714,7 +776,7 @@ class AtomGroupPanel(QWidget):
                 self.names.currentText(), {}
             ).get("kind", DEFAULT_KIND)
             group = dict(atoms=sorted(set(self.editor._selected)), charge=None, mult=None, kind=kind)
-            self.assign(name, group, "已新建原子群")
+            self.assign(name, group, tr("已新建原子群"))
 
     def rename(self) -> None:
         old = self.names.currentText()
@@ -726,7 +788,7 @@ class AtomGroupPanel(QWidget):
             if old in self.highlighted_groups:
                 self.highlighted_groups.remove(old)
                 self.highlighted_groups.add(name)
-            self.editor._set_atom_groups(groups, "已重命名原子群", name)
+            self.editor._set_atom_groups(groups, tr("已重命名原子群"), name)
 
     def remove(self) -> None:
         name = self.names.currentText()
@@ -734,7 +796,7 @@ class AtomGroupPanel(QWidget):
             return
         groups = {key: group for key, group in self.groups.items() if key != name}
         self.highlighted_groups.discard(name)
-        self.editor._set_atom_groups(groups, "已删除原子群")
+        self.editor._set_atom_groups(groups, tr("已删除原子群"))
 
     def assign(self, name: str, group: dict, message: str) -> None:
         groups = self.groups.copy()
@@ -755,16 +817,16 @@ class AtomGroupPanel(QWidget):
             try:
                 charge, mult = (int(f.text()) if f.text().strip() else None for f in (self.charge, self.mult))
             except ValueError as exc:
-                raise ValueError("片段电荷与多重度应为整数。") from exc
+                raise ValueError(tr("片段电荷与多重度应为整数。")) from exc
             if mult is not None and mult < 1:
-                raise ValueError("多重度必须为正整数。")
+                raise ValueError(tr("多重度必须为正整数。"))
         except ValueError as exc:
             self.details.setText(str(exc))
             return
         self.assign(
             name,
             dict(atoms=atoms, charge=charge, mult=mult, kind=self.kind.currentData()),
-            "已修改原子群",
+            tr("已修改原子群"),
         )
 
     def change(self, add: bool) -> None:
@@ -778,7 +840,7 @@ class AtomGroupPanel(QWidget):
         self.assign(
             name,
             dict(group, atoms=sorted(members), kind=group.get("kind", DEFAULT_KIND)),
-            "已更新原子群成员",
+            tr("已更新原子群成员"),
         )
 
     def select(self, on: bool) -> None:
@@ -804,7 +866,7 @@ class AtomGroupPanel(QWidget):
         vc._rebuild()
 
     def export_groups(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "导出原子群", "", "原子群 (*.json)")
+        path, _ = QFileDialog.getSaveFileName(self, tr("导出原子群"), "", tr("原子群 (*.json)"))
         if path:
             dest = Path(path)
             if not dest.suffix:
@@ -820,32 +882,32 @@ class AtomGroupPanel(QWidget):
             self.details.setText(result.message)
 
     def import_groups(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "导入原子群", "", "原子群 (*.json)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("导入原子群"), "", tr("原子群 (*.json)"))
         if not path:
             return
         try:
             data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
             if data["symbols"] != list(self.editor._symbols):
-                raise ValueError("元素或原子顺序与当前结构不同。")
+                raise ValueError(tr("元素或原子顺序与当前结构不同。"))
             loaded = {}
             for name, group in data["groups"].items():
                 if not name.strip() or name != name.strip() or name in self.groups:
-                    raise ValueError(f"群名无效或已存在：{name}")
+                    raise ValueError(tr("群名无效或已存在：{name}", name=name))
                 tags = group["atoms"]
                 if not isinstance(tags, list) or not all(type(i) is int for i in tags):
-                    raise ValueError("原子序号格式有误。")
+                    raise ValueError(tr("原子序号格式有误。"))
                 charge, mult = group.get("charge"), group.get("mult")
                 if (charge is not None and type(charge) is not int) or (
                     mult is not None and (type(mult) is not int or mult < 1)
                 ):
-                    raise ValueError("片段电荷或多重度格式有误。")
+                    raise ValueError(tr("片段电荷或多重度格式有误。"))
                 kind = group.get("kind", DEFAULT_KIND)
                 if not isinstance(kind, str) or kind not in GROUP_KINDS:
-                    raise ValueError("原子群用途无效。")
+                    raise ValueError(tr("原子群用途无效。"))
                 atoms = parse_tags(" ".join(map(str, tags)), len(self.editor._symbols))
                 loaded[name] = dict(atoms=atoms, charge=charge, mult=mult, kind=kind)
             self.editor._set_atom_groups(
-                {**self.groups, **loaded}, "已导入原子群", next(iter(loaded), None)
+                {**self.groups, **loaded}, tr("已导入原子群"), next(iter(loaded), None)
             )
         except (ValueError, KeyError, AttributeError, TypeError, OSError) as exc:
-            self.details.setText(f"导入失败：{exc}")
+            self.details.setText(tr("导入失败：{error}", error=str(exc)))

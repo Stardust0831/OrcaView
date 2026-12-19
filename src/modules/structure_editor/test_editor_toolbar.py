@@ -174,6 +174,8 @@ class EditorToolbarTests(unittest.TestCase):
         settings.set(LAYOUT_KEY, {"quick_fragments": dlg.quick_fragments})
         _, items = tools.detail_choices("element", "C", lib)
         self.assertEqual(items[-1].key, ("fragment", custom))
+        self.assertEqual(tools.shortcut_choices("C", lib)[-1].key, ("fragment", custom))
+        self.assertEqual([item.key for item in tools.shortcut_choices("N", lib)], list(shortcut_shapes("N")))
         with patch.object(self.vc, "_select_fragment_template") as select:
             tools.commit(self.vc, "element", "C", items[-1].key, None)
             select.assert_called_once_with("自定义乙基", custom, None, [1, 6])
@@ -415,6 +417,38 @@ class EditorToolbarTests(unittest.TestCase):
         QTest.mousePress(btn, Qt.LeftButton)
         self.assertFalse(self.ctrl.timer.isActive())
         QTest.mouseRelease(btn, Qt.LeftButton)
+
+    def test_quick_element_wheel_matches_picker_and_commits_once(self):
+        from .fragment_catalog import ELEMENT_GROUPS
+        self.vc._enter_place_mode("element")
+        quick = self.pal.parameters.quick
+        original = self.vc._active_element
+        for index, symbol in enumerate(("C", "H", "O", "N", "S", "Cl")):
+            wheel = self.start_tab(quick.buttons[index])
+            self.assertEqual(wheel.title, symbol)
+            self.assertEqual([item.key for item in wheel.choices],
+                             list(shortcut_shapes(symbol)) +
+                             [("fragment", e.key) for e in ELEMENT_GROUPS.get(symbol, ())])
+            self.assertTrue(all(not item.icon.isNull() for item in wheel.choices))
+            self.release_tab()
+            self.assertEqual(self.vc._active_element, original)
+        b = quick.buttons[2]
+        QTest.mousePress(b, Qt.LeftButton)
+        QTest.qWait(410)
+        wheel = self.ctrl.wheel
+        self.assertEqual(wheel.shortcut, "O")
+        self.assertEqual(self.vc._active_element, original)
+        pos = wheel.center + polar(wheel._angles[1], 81).toPoint()
+        QTest.mouseRelease(wheel, Qt.LeftButton, pos=wheel.mapFromGlobal(pos))
+        self.assertEqual(self.vc._active_element, "O")
+        self.assertEqual(self.vc._active_fragment, shortcut_shapes("O")[1])
+        wheel = self.start_tab(quick.buttons[3])
+        wheel.track(wheel.center + polar(wheel._angles[-1], 81).toPoint())
+        with patch.object(self.vc, "_select_fragment_template") as select:
+            self.release_tab()
+            self.assertEqual(select.call_count, 1)
+            self.assertEqual(select.call_args.args[1], ELEMENT_GROUPS["N"][-1].smiles)
+        self.assertFalse(self.vc._history)
 
     def test_hold_release_only_confirms_once_and_never_fires_short_press(self):
         btn = self.pal.tools["ring"]

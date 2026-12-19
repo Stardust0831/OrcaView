@@ -2611,6 +2611,7 @@ class MainWindow(
         palette.show()
         # Enter placement without simulating a click or updating recent elements.
         vc._enter_place_mode("element")
+        self._attach_companions(doc_cur)
         self._sync_rail_active()
         self._offer_editor_toolbar(vc)
 
@@ -2692,7 +2693,7 @@ class MainWindow(
             self._toolbar_chooser.reject()
         vc.builder_dock().cancel_gesture()
         vc._finish_gimbal_interaction()
-        self._close_structure_panels()
+        self._close_structure_panels(keep_companions=True)
         vc._live_end()
         vc.status_changed = None
         vc.selection_tools_changed = None
@@ -2728,10 +2729,6 @@ class MainWindow(
             self._set_frames([])
 
         # 换回当前标签的查看画布（先将悬浮工具卡从编辑画布摘离防止随容器销毁）
-        for d in self._docs:
-            gd = d.get("group_dock")
-            if gd is not None and hasattr(gd, "detach") and getattr(gd, "_host", None) is vc.canvas.native:
-                gd.detach(self._workspace)
         for w_ed in (getattr(vc, "_builder_dock", None), getattr(vc, "_measure_panel", None)):
             if w_ed is not None:
                 if hasattr(w_ed, "detach"):
@@ -2830,6 +2827,7 @@ class MainWindow(
         self._editing = False
         self._editor_vc = None
         vc._group_dock = None
+        self._attach_companions(doc)
         if self.canvas is not None:
             from core.atom_groups import frozen_atom_indices
             self.canvas.selected = list(vc._selected)
@@ -2882,8 +2880,11 @@ class MainWindow(
         if not vc.struct.n_atoms:
             self.lbl_status.setText(tr("请先创建分子结构"))
             return
-        self._generate_input([atom.symbol for atom in vc.struct.atoms],
-                             [atom.position for atom in vc.struct.atoms])
+        symbols = [atom.symbol for atom in vc.struct.atoms]
+        coords = [atom.position for atom in vc.struct.atoms]
+        if self._editor_vc is vc:
+            self._exit_edit_mode()
+        self._generate_input(symbols, coords)
 
     def _attach_orbital_panel(self, doc: dict, path: str, parsed, *, select_tab: bool = True):
         """将分子轨道控制面板挂载至当前文档的右侧统一标签页，并直接在主 3D 画布渲染轨道。"""

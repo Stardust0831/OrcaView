@@ -26,7 +26,7 @@ from shiboken6 import isValid
 
 from core import ui_tokens as T
 from core.elements import atomic_mass
-from core.i18n import attach_retranslator, tr
+from core.i18n import attach_retranslator, get_language, tr
 from core.tasks import run_in_background
 
 __version__ = "0.1.0"
@@ -909,8 +909,16 @@ class SymmetryAnalyzerWidget(QWidget):
         self._sync_enabled_widgets()
         self.analyze()
         attach_retranslator(self)
+        self._fit_language()
+
+    def _fit_language(self):
+        english = get_language() == "en_US"
+        self.setMinimumWidth(372 if english else 276)
+        self.btn_constrain.setMinimumWidth(108 if english else 82)
+        self.combo_constrain.setMinimumWidth(126 if english else 100)
 
     def on_language_changed(self):
+        self._fit_language()
         # Keep the selected target, the active constraint and any preview intact.
         if self._last is None:
             return

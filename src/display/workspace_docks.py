@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import ui_tokens as T
-from core.i18n import tr
+from core.i18n import attach_retranslator, tr
 from .ui_kit import IconButton, PanelHeader, apply_shadow, draw_line_icon, make_font
 
 
@@ -109,12 +109,14 @@ class FloatingToolCard(QFrame):
         self.setObjectName("floatingToolCard")
         self.setProperty("floatingCard", True)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._source_title = title
         self._preferred_width = int(width)
         self._anchor = anchor if anchor in ("left", "bottom") else "left"
         self._external = bool(external)
         if self._external:
             self.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
-            self.setWindowTitle(title)
+            self.setAttribute(Qt.WA_ShowWithoutActivating)
+            self.setWindowTitle(tr(title))
             self.setMinimumWidth(min(520, self._preferred_width))
             self.setMinimumHeight(220)
             self.resize(self._preferred_width, 276)
@@ -193,7 +195,17 @@ class FloatingToolCard(QFrame):
             outer.addLayout(grip_row)
 
         self._header.installEventFilter(self)
+        attach_retranslator(self, static=False)
+        self.on_language_changed()
         self.hide()
+
+    def on_language_changed(self):
+        title = tr(self._source_title)
+        self._title_lbl.setText(title)
+        self.close_button.setToolTip(tr("关闭"))
+        self.close_button.setAccessibleName(tr("关闭"))
+        if self._external:
+            self.setWindowTitle(title)
 
     def add_action(self, widget: QWidget) -> None:
         self._actions_box.addWidget(widget)
@@ -223,7 +235,7 @@ class FloatingToolCard(QFrame):
                 self.setParent(owner, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
                 if was_vis:
                     self.show()
-            if self._user_pos is None:
+            if self._user_pos is None and self.isHidden():
                 self.reposition()
             return
         if self._host is not None and self._host is not host:
@@ -257,6 +269,22 @@ class FloatingToolCard(QFrame):
             owner = (self._host.window() if self._host is not None else None) or self.parentWidget()
             screen = (owner.screen() if owner is not None else None) or QApplication.primaryScreen()
             avail = screen.availableGeometry() if screen is not None else None
+            if self._anchor == "left" and owner is not None and avail is not None:
+                # A symmetry inspector is taller than the horizontal group table.
+                # Prefer space outside the viewport and keep its header accessible.
+                fg = owner.frameGeometry()
+                w = min(max(self._preferred_width, self.minimumSizeHint().width()), avail.width() - 16)
+                h = min(max(268, self.sizeHint().height()), avail.height() - 16)
+                self.resize(w, h)
+                x = fg.left() - w - 10
+                if x < avail.left() + 4:
+                    x = fg.right() + 10
+                if x + w > avail.right() - 4:
+                    x = self._host.mapToGlobal(QPoint(12, 0)).x()
+                y = fg.center().y() - h // 2
+                self.move(max(avail.left() + 8, min(x, avail.right() - w - 8)),
+                          max(avail.top() + 8, min(y, avail.bottom() - h - 8)))
+                return
             w = self._preferred_width
             h = max(268, min(330, self.sizeHint().height() + 14))
             if avail is not None:
@@ -264,7 +292,7 @@ class FloatingToolCard(QFrame):
             self.resize(w, h)
             if owner is not None and avail is not None:
                 fg = owner.frameGeometry()
-                # 优先摆在主窗口正下方或右侧外部，尽量完全不遮挡主窗口中央分子
+                # Prefer free screen space outside the main window.
                 below_y = fg.bottom() + 10
                 right_x = fg.right() + 10
                 if below_y + h <= avail.bottom() - 4:
@@ -273,10 +301,14 @@ class FloatingToolCard(QFrame):
                 elif right_x + w <= avail.right() - 4:
                     x = right_x
                     y = max(avail.top() + 8, min(fg.center().y() - h // 2, avail.bottom() - h - 8))
-                else:
-                    # 屏幕空间较紧时贴屏幕底沿放置，且仍可随时自由拖到窗口外任意位置
+                elif fg.top() - h - 10 >= avail.top():
                     x = max(avail.left() + 8, min(fg.center().x() - w // 2, avail.right() - w - 8))
-                    y = max(avail.top() + 8, avail.bottom() - h - 12)
+                    y = fg.top() - h - 10
+                else:
+                    # Leave the editor's bottom toolbar and left rail accessible.
+                    x = min(fg.right() - w - 12, avail.right() - w - 8)
+                    x = max(avail.left() + 8, x)
+                    y = max(avail.top() + 8, min(fg.top() + 92, avail.bottom() - h - 8))
                 self.move(x, y)
             if not self.isHidden():
                 self.raise_()
@@ -307,10 +339,40 @@ class FloatingToolCard(QFrame):
         if not self.isHidden():
             self.raise_()
 
+    def _avoid_companions(self):
+        """Leave visible companion windows in place and move only a newly opened tool."""
+        if self._host is None or self._user_pos is not None:
+            return
+        owner = self._host.window()
+        if owner is None or owner.screen() is None:
+            return
+        from PySide6.QtCore import QRect
+        area = (owner.screen().availableGeometry() if self._external else
+                QRect(self._host.mapToGlobal(QPoint()), self._host.size())).adjusted(6, 6, -6, -6)
+        # During showEvent on Windows, mapToGlobal can still describe the
+        # previous native window position after reopening a hidden tool.
+        initial = self.frameGeometry() if self._external else QRect(self.mapToGlobal(QPoint()), self.size())
+        obstacles = [card.frameGeometry().adjusted(-8, -8, 8, 8)
+                     for card in owner.findChildren(FloatingToolCard)
+                     if card is not self and card._external and card.isVisible()]
+        candidates = []
+        for rect in obstacles:
+            if initial.intersects(rect):
+                candidates.extend((QPoint(rect.right()+1, initial.y()),
+                                   QPoint(rect.left()-initial.width(), initial.y()),
+                                   QPoint(initial.x(), rect.top()-initial.height()),
+                                   QPoint(initial.x(), rect.bottom()+1)))
+        for pos in candidates:
+            target = QRect(pos, initial.size())
+            if area.contains(target) and not any(target.intersects(r) for r in obstacles):
+                self.move(pos if self._external else self._host.mapFromGlobal(pos))
+                return
+
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if not self._external or self._user_pos is None:
             self.reposition()
+            self._avoid_companions()
         self.raise_()
         self.visibilityChanged.emit(True)
 

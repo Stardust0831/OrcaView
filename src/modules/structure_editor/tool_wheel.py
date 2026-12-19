@@ -48,16 +48,18 @@ class ToolWheel(QWidget):
         self.setAttribute(Qt.WA_NoMousePropagation)
         self.setMouseTracking(True)
         self.origin = QPoint(origin)
-        self.group = group
+        self.shortcut = group[1] if isinstance(group, tuple) else None
+        self.group = "shortcut" if self.shortcut else group
         self.library = FragmentLibrary()
-        self.choices = tools.main_choices(palette.owner, group, self.library)
+        self.choices = (tools.shortcut_choices(self.shortcut, self.library) if self.shortcut else
+                        tools.main_choices(palette.owner, group, self.library))
         self.step = math.tau / len(self.choices)
         self.index = self.detail = self.default = None
         self.expanded = False
         self.cache = {}
         self.details = []
         self.base = 0
-        self.title = tools.group_titles()[group]
+        self.title = self.shortcut or tools.group_titles()[group]
         screen = (QApplication.screenAt(origin) or palette.screen()).availableGeometry()
         self._screen = screen
         self.factor = min(1., min(screen.width(), screen.height()) / 452)
@@ -161,6 +163,8 @@ class ToolWheel(QWidget):
         item = self.choices[self.index]
         if not item.active or (self.expanded and self.detail is None):
             return None
+        if self.shortcut:
+            return self.shortcut, item.key
         value = (self.default or item.value) if self.detail is None else self.details[self.detail].key
         if value is None and self.group == "element":
             value = tools.element_default(item.key)
@@ -208,6 +212,8 @@ class ToolWheel(QWidget):
         p.translate(point)
         if not choice.active:
             p.setOpacity(.38)
+        if self.shortcut and len(self.choices) > 8:
+            p.scale(.82, .82)
         if detail and self._detail_step != self.STEP:
             scale = min(1., self._outer_r * self._detail_step / 58)
             p.scale(scale, scale)
@@ -227,8 +233,8 @@ class ToolWheel(QWidget):
         font.setBold(active)
         p.setFont(font)
         p.setPen(QColor(T.ACCENT if active else T.TEXT))
-        self._caption(p, choice.title, QRectF(-width / 2, 7 if detail else 10, width, 29 if detail else 18),
-                      wrap=detail)
+        self._caption(p, choice.title, QRectF(-width / 2, 7 if detail else 10, width, 29 if detail or self.shortcut else 18),
+                      wrap=bool(detail or self.shortcut))
         p.restore()
 
     def paintEvent(self, event):
@@ -331,7 +337,8 @@ class WheelController(QObject):
         params = self.palette.parameters
         if params is not None and isinstance(widget, QAbstractButton) and widget.property("elementKey"):
             if params.quick.isAncestorOf(widget):
-                return "element"
+                # Snapshot the button under the pointer, not the active atom.
+                return ("element", widget.symbol) if widget.symbol else None
         for name, btn in self.palette.tools.items():
             if widget is btn:
                 return tools.group_for(name)
@@ -398,7 +405,8 @@ class WheelController(QObject):
         self.cancel()
         self.eat_release = None
         if choice is not None and self._state() == self.state and self._allowed():
-            tools.commit(self.vc, self.group, *choice, self.anchor)
+            group = self.group[0] if isinstance(self.group, tuple) else self.group
+            tools.commit(self.vc, group, *choice, self.anchor)
 
     _INPUT = frozenset((QEvent.MouseMove, QEvent.MouseButtonPress, QEvent.MouseButtonDblClick,
                         QEvent.MouseButtonRelease, QEvent.KeyPress, QEvent.KeyRelease, QEvent.ShortcutOverride,

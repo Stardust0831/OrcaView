@@ -229,6 +229,10 @@ class DocumentTabsMixin:
                 orb_p.deleteLater()
             except Exception:  # noqa: BLE001
                 swallowed("app.main._dispose_doc_widgets")
+        symmetry_dock = doc.pop("symmetry_dock", None)
+        if symmetry_dock is not None:
+            symmetry_dock.detach(None)
+            symmetry_dock.deleteLater()
         group_dock = doc.pop("group_dock", None)
         if group_dock is not None:
             doc.pop("view_groups")._closed = True

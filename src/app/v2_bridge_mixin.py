@@ -428,19 +428,8 @@ class V2BridgeMixin:
         return self._workspace
 
     def _hide_left_floating_cards(self, *, except_widget=None) -> None:
-        """互斥隐藏左侧其他悬浮工具卡，保证视口始终清爽整洁。"""
-        if getattr(self, "_editing", False) and getattr(self, "_editor_vc", None) is not None:
-            pal = getattr(self._editor_vc, "_builder_dock", None)
-            if pal is not None and pal is not except_widget and not pal.isHidden():
-                pal.hide()
-                mp = getattr(self._editor_vc, "_measure_panel", None)
-                if mp is not None and mp.isVisible():
-                    mp.set_mode(None)
-        for doc in getattr(self, "_docs", ()):
-            gd = doc.get("group_dock")
-            if gd is not None and gd is not except_widget and not gd.isHidden():
-                gd.hide()
-        for key in ("symmetry", "surfaces", "internals"):
+        """Only temporary tools share a slot. Companion windows have their own toggles."""
+        for key in ("surfaces", "internals"):
             card = self._structure_panels.get(key)
             if card is not None and card is not except_widget and not card.isHidden():
                 card.hide()
@@ -450,24 +439,20 @@ class V2BridgeMixin:
         sb = getattr(self, "_sidebar", None)
         if sb is None:
             return
-        active_left = None
-        if getattr(self, "_editing", False) and self._editor_vc is not None:
-            bd = getattr(self._editor_vc, "_builder_dock", None)
-            if bd is not None and not bd.isHidden():
-                active_left = "editor"
         doc = self._doc_by_path(None) if hasattr(self, "_doc_by_path") else None
-        gd = doc.get("group_dock") if doc else None
-        if active_left is None and gd is not None and not gd.isHidden():
-            active_left = "atom_groups"
-        if active_left is None:
-            for key, rail_id in (("symmetry", "symmetry"), ("surfaces", "surfaces")):
-                d = self._structure_panels.get(key)
-                if d is not None and not d.isHidden():
-                    active_left = rail_id
-                    break
-        if active_left is None and getattr(sb, "_result_menu", None) is not None and sb._result_menu.isVisible():
+        groups = doc.get("group_dock") if doc else None
+        symmetry = self._structure_panels.get("symmetry")
+        surfaces = self._structure_panels.get("surfaces")
+        active_left = None
+        if getattr(self, "_editing", False):
+            active_left = "editor"
+        elif surfaces is not None and not surfaces.isHidden():
+            active_left = "surfaces"
+        elif getattr(sb, "_result_menu", None) is not None and sb._result_menu.isVisible():
             active_left = "results"
         sb.set_active(active_left)
+        sb.set_item_active("atom_groups", groups is not None and not groups.isHidden())
+        sb.set_item_active("symmetry", symmetry is not None and not symmetry.isHidden())
 
         inspector_open = (
             self._v2_priority_dock is not None
@@ -1043,6 +1028,11 @@ class V2BridgeMixin:
     # ------------------------------------------------------------ 左侧 ChemDraw 式工具栏调度
 
     def _on_sidebar_action(self, action_id: str) -> None:
+        # Finish the editing transaction before a different workspace tool
+        # snapshots the geometry. Editor commands keep the current canvas.
+        if (self._editing and action_id not in {"editor", "atom_groups", "symmetry"}
+                and not action_id.startswith(("ed_", "result_"))):
+            self._exit_edit_mode()
         if action_id == "open":
             self._pick_file()
         elif action_id == "save":
@@ -1090,8 +1080,6 @@ class V2BridgeMixin:
             if not self._show_result_tab("charges"):
                 self._v2_open_widget_dialog("电荷显示", self._make_charge_widget())
         elif action_id == "surfaces":
-            if self._editing:
-                self._exit_edit_mode()
             self._v2_open_surfaces_menu()
         elif action_id == "orbitals":
             self._show_result_tab("orbitals")
@@ -1293,7 +1281,7 @@ class V2BridgeMixin:
     def _open_atom_groups(self):
         doc = self._doc_by_path(None)
         if doc is None or self.canvas is None:
-            self.lbl_status.setText("请先打开分子结构")
+            self.lbl_status.setText(tr("请先打开分子结构"))
             return
         card = doc.get("group_dock")
         if card is not None and not card.isHidden():
@@ -1323,7 +1311,6 @@ class V2BridgeMixin:
         host = self._active_canvas_host()
         if host is not None:
             card.attach_to(host)
-        self._hide_left_floating_cards(except_widget=card)
         card.show()
         self._activate_group_selection(doc)
         self._refresh_selection_tools()
@@ -1351,12 +1338,34 @@ class V2BridgeMixin:
             widget.group_source = lambda: doc.get("atom_groups", {})
         widget.reload()
 
-    def _close_structure_panels(self):
+    def _attach_companions(self, doc):
+        """Keep tool ownership on the main window when the canvas is replaced."""
+        if not doc:
+            return
+        host = self._active_canvas_host()
+        for name in ("group_dock", "symmetry_dock"):
+            card = doc.get(name)
+            if card is None:
+                continue
+            if name == "symmetry_dock":
+                self._structure_panels["symmetry"] = card
+            card.attach_to(host)
+            if doc.pop("_resume_" + name, False):
+                card.show()
+        self._sync_rail_active()
+
+    def _close_structure_panels(self, *, keep_companions=False):
         self._overview_timer.stop()
-        for doc in self._docs:
-            group_dock = doc.get("group_dock")
-            if group_dock is not None and not group_dock.isHidden():
-                group_dock.hide()
+        symmetry = self._structure_panels.pop("symmetry", None)
+        if not keep_companions:
+            # A tab owns its tools and selection. Suspend windows while the
+            # document is inactive, then restore the same controls and position.
+            for doc in self._docs:
+                for name in ("group_dock", "symmetry_dock"):
+                    card = doc.get(name)
+                    if card is not None and not card.isHidden():
+                        doc["_resume_" + name] = True
+                        card.hide()
         pop = getattr(self, "_results_popover", None)
         if pop is not None and pop.isVisible():
             pop.close()
@@ -1366,6 +1375,8 @@ class V2BridgeMixin:
             dock.close()
             dock.deleteLater()
         self._structure_panels.clear()
+        if keep_companions and symmetry is not None:
+            self._structure_panels["symmetry"] = symmetry
         if getattr(self, "_v2_priority_panel", None) is not None:
             self._v2_priority_panel.remove_tab("overview")
         self._overview_widget = None
@@ -1386,7 +1397,8 @@ class V2BridgeMixin:
             host = self._active_canvas_host()
             if host is not None:
                 dock.attach_to(host)
-            self._hide_left_floating_cards(except_widget=dock)
+            if key != "symmetry":
+                self._hide_left_floating_cards(except_widget=dock)
             dock.show()
         else:
             activate_dock(self._workspace, dock, area)
@@ -1403,7 +1415,7 @@ class V2BridgeMixin:
 
         if area == Qt.LeftDockWidgetArea:
             card_w = 296 if key == "symmetry" else (276 if key == "surfaces" else 320)
-            card = FloatingToolCard(title, width=card_w)
+            card = FloatingToolCard(title, width=card_w, external=key == "symmetry")
             card.setObjectName(key + "Dock")
             card.geometry_source = geometry
             card.setWidget(widget)
@@ -1414,7 +1426,10 @@ class V2BridgeMixin:
             host = self._active_canvas_host()
             if host is not None:
                 card.attach_to(host)
-            self._hide_left_floating_cards(except_widget=card)
+            if key == "symmetry":
+                self._doc_by_path(None)["symmetry_dock"] = card
+            else:
+                self._hide_left_floating_cards(except_widget=card)
             card.show()
             self._sync_rail_active()
             return
@@ -1500,9 +1515,13 @@ class V2BridgeMixin:
         run_in_background(detect_point_group, (syms, pts, sess.tolerance), on_done=done)
 
     def _v2_open_symmetry(self) -> None:
+        current = self._structure_panels.get("symmetry")
+        if current is not None and not current.isHidden():
+            current.hide()
+            return
         symbols, coords = self._current_geometry()
         if not symbols:
-            self.lbl_status.setText("请先打开分子结构")
+            self.lbl_status.setText(tr("请先打开分子结构"))
             return
         if self._raise_structure_panel("symmetry", symbols, coords, Qt.LeftDockWidgetArea):
             return
@@ -1523,7 +1542,7 @@ class V2BridgeMixin:
             if self._doc_by_path(None) is not doc:
                 return False
             apply = self._geometry_update_handler(source_symbols, source_coords)
-            return apply(positions, f"已对称化至 {pg}", rebond=widget.rebond_after_symmetrize())
+            return apply(positions, tr("已对称化至 {pg}", pg=pg), rebond=widget.rebond_after_symmetrize())
 
         widget.commit_projection = commit_projection
         widget.constraint_changed.connect(
@@ -1627,6 +1646,8 @@ class V2BridgeMixin:
         return widget
 
     def _open_internals(self):
+        if self._editing:
+            self._exit_edit_mode()
         from modules.molecule_info import MoleculeInfoWidget
         symbols, coords = self._current_geometry()
         if self._raise_structure_panel("internals", symbols, coords, Qt.LeftDockWidgetArea):
@@ -1651,7 +1672,7 @@ class V2BridgeMixin:
         """在右侧检查器首个标签页「基本信息」展示分子基本信息；若已打开则收起检查器。"""
         symbols, coords = self._current_geometry()
         if not symbols:
-            self.lbl_status.setText("请先打开分子结构")
+            self.lbl_status.setText(tr("请先打开分子结构"))
             return
         self._ensure_v2_priority_dock()
         panel = self._v2_priority_panel

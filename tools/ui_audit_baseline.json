@@ -1,7 +1,7 @@
 {
  "app": {
   "hex_colors": 43,
-  "untranslated_cjk": 230
+  "untranslated_cjk": 226
  },
  "core": {
   "hex_colors": 1,
@@ -89,7 +89,7 @@
  },
  "modules/structure_editor": {
   "hex_colors": 122,
-  "untranslated_cjk": 737
+  "untranslated_cjk": 703
  },
  "modules/structure_viewer": {
   "hex_colors": 16,
