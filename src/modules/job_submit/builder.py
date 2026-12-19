@@ -521,7 +521,7 @@ def build_percent_blocks(s: dict, n_atoms: int = 0) -> list[str]:
     if geom:
         blocks.append(geom)
 
-    if s.get("task") in ("freq", "numfreq", "optfreq", "opttsfreq"):
+    if s.get("task") in ("freq", "numfreq", "optfreq", "optnumfreq", "opttsfreq"):
         freq_blk = build_freq_block(s)
         if freq_blk:
             blocks.append(freq_blk)
@@ -849,3 +849,124 @@ def build_multi_job_input(jobs: list[dict], structure: dict, *, compact: bool = 
             lines.append(pb)
         sections.append("\n".join(lines))
     return format_input_layout("\n\n".join(sections) + "\n", compact=compact)
+
+
+_JOB_BOUNDARY = re.compile(r"(?im)(^[ \t]*\$new_job\b[^\n]*\n?)")
+_COORD_HEADER = re.compile(r"(?im)^([ \t]*\*[ \t]*(?:xyzfile|xyz|int|gzmt)[ \t]+)[+-]?\d+[ \t]+\d+\b")
+
+
+def with_current_coordinates(text, structure):
+    """For a new calculation from an output use the visible structure once."""
+    pieces = _JOB_BOUNDARY.split(text)
+    block = re.search(r"(?ims)^([ \t]*\*[ \t]*xyz[ \t]+[+-]?\d+[ \t]+\d+[^\n]*\n)(.*?)(?=^[ \t]*\*)", pieces[0])
+    if not block:
+        return text
+    xyz = structure.get("coords")
+    symbols = structure.get("symbols")
+    row = re.compile(r"(?im)^([ \t]*([a-z]{1,3})(?:\(\d+\))?[ \t]+)([-+.\dEeDd]+)[ \t]+([-+.\dEeDd]+)[ \t]+([-+.\dEeDd]+)")
+    lines = list(row.finditer(block[2]))
+    if len(lines) != len(symbols) or any(m[2].lower() != s.lower() for m,s in zip(lines,symbols)):
+        return None
+    values = iter(xyz)
+    body = row.sub(lambda m: m[1] + "  ".join(f"{x:.8f}" for x in next(values)), block[2])
+    pieces[0] = pieces[0][:block.start(2)] + body + pieces[0][block.end(2):]
+    return "".join(pieces)
+
+
+def patch_restored(text, index, before, after, n_atoms):
+    """Edit only the active step, retaining unsupported directives, comments and other jobs."""
+    from core.orca_scheduler import patch_resources
+    from collections import Counter
+    parts = _JOB_BOUNDARY.split(text)
+    part = parts[index * 2]
+    changes = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
+    if changes & {"inherit_geometry", "coord_mode"}:
+        raise ValueError
+    part = patch_resources(part, after.get("nprocs") if "nprocs" in changes else None,
+                           after.get("maxcore") if "maxcore" in changes else None)
+    if changes & {"charge", "mult"}:
+        part, count = _COORD_HEADER.subn(lambda m: f"{m[1]}{after['charge']} {after['mult']}", part)
+        if count != 1:
+            raise ValueError
+    def tokens(cfg):
+        return re.findall(r"(?:[^\s,()]|\([^()]*\))+", build_bang_line(cfg).lstrip("! "))
+    old, new = tokens(before), tokens(after)
+    remove = Counter(t.casefold() for t in old) - Counter(t.casefold() for t in new)
+    add = Counter(new) - Counter(old)
+    if remove or add:
+        def replace_token(m):
+            key = m[0].casefold()
+            if not remove[key]:
+                return m[0]
+            remove[key] -= 1
+            return ""
+        lines = part.splitlines(keepends=True)
+        first = None
+        for i,line in enumerate(lines):
+            if not line.lstrip().startswith("!"):
+                continue
+            first = i if first is None else first
+            code,sep,comment = line.partition("#")
+            lines[i] = re.sub(r"(?:[^\s,!()]|\([^()]*\))+", replace_token, code) + sep + comment
+        if first is None or +remove:
+            raise ValueError
+        if add:
+            lines[first] = lines[first].replace("!", "! " + " ".join(add.elements()) + " ", 1)
+        part = "".join(lines)
+    def blocks(cfg):
+        return [b for b in build_percent_blocks(cfg, n_atoms=n_atoms)
+                if not re.match(r"(?i)^%(?:pal|maxcore)\b", b)]
+    prev, now = blocks(before), blocks(after)
+    # A form may represent only a subset of %scf. Patch individual fields
+    # without deleting tolerances and nested directives not shown in the form.
+    old_scf = next((b for b in prev if b.lower().startswith("%scf")), "")
+    new_scf = next((b for b in now if b.lower().startswith("%scf")), "")
+    if old_scf != new_scf and re.search(r"(?im)^[ \t]*%scf\b", part):
+        starts = list(re.finditer(r"(?im)^[ \t]*%scf\b", part))
+        if len(starts) != 1:
+            raise ValueError
+        start = starts[0].end()
+        masked = re.sub(r"#[^\n]*", lambda m: " " * len(m[0]), part[start:])
+        end = re.search(r"(?im)\bend\b|^[ \t]*[%*!$]", masked)
+        if not end or end[0].lower() != "end":
+            raise ValueError
+        body = part[start:start+end.start()]
+        def fields(block):
+            return {k.lower(): (k, v) for k,v in
+                    (line.strip().split(None, 1) for line in block.splitlines()[1:-1] if line.strip())}
+        left, right = fields(old_scf), fields(new_scf)
+        for key in sorted(left.keys() | right.keys()):
+            if left.get(key) == right.get(key):
+                continue
+            if key not in {"maxiter", "tole", "tolrmsp", "tolmaxp", "tolg", "convforced", "guess"}:
+                raise ValueError
+            value = " ".join(right[key]) if key in right else ""
+            mask = re.sub(r"#[^\n]*", lambda m: " "*len(m[0]), body)
+            hits = list(re.finditer(r"(?i)\b" + key + r"[ \t]+\S+", mask))
+            if len(hits) > 1:
+                raise ValueError
+            if hits:
+                body = body[:hits[0].start()] + value + body[hits[0].end():]
+            elif value:
+                body += "\n  " + value + "\n"
+        part = part[:start] + body + part[start+end.start():]
+        if old_scf:
+            prev.remove(old_scf)
+        if new_scf:
+            now.remove(new_scf)
+    for block in prev:
+        if block in now:
+            now.remove(block)
+            continue
+        if part.count(block) != 1:
+            raise ValueError
+        part = part.replace(block, "", 1)
+    for block in now:
+        name = block.split()[0]
+        if re.search(r"(?im)^[ \t]*" + re.escape(name) + r"\b", part):
+            raise ValueError
+        header = _COORD_HEADER.search(part)
+        at = header.start() if header else len(part)
+        part = part[:at].rstrip() + "\n\n" + block + "\n\n" + part[at:]
+    parts[2 * index] = part
+    return "".join(parts)

@@ -202,16 +202,11 @@ class JobChainMixin:
             scfi = self.scf_combo.findData(cfg.get("scf") or "none")
             self.scf_combo.setCurrentIndex(max(0, scfi))
             sc = cfg.get("scf_custom") or {}
-            if "etol" in sc:
-                self.scf_etol.setValue(float(sc["etol"]))
-            if "rtol" in sc:
-                self.scf_rtol.setValue(float(sc["rtol"]))
-            if "diis" in sc:
-                self.scf_diis.setValue(float(sc["diis"]))
-            if "maxiter" in sc:
-                self.scf_maxdisk.setValue(int(sc["maxiter"]))
-            if "extra" in sc:
-                self.scf_extra.setValue(float(sc["extra"]))
+            self.scf_etol.setValue(float(sc.get("etol", 1e-6)))
+            self.scf_rtol.setValue(float(sc.get("rtol", 1e-7)))
+            self.scf_diis.setValue(float(sc.get("diis", 1e-5)))
+            self.scf_maxdisk.setValue(int(sc.get("maxiter", cfg.get("scf_maxiter") or 0)))
+            self.scf_extra.setValue(float(sc.get("extra", 0)))
             gi = self.grid_combo.findData(cfg.get("grid") or "")
             self.grid_combo.setCurrentIndex(max(0, gi))
 
@@ -255,6 +250,7 @@ class JobChainMixin:
 
     def _add_chained_job(self) -> None:
         self._sync_active_job()
+        original = self.summary_edit.toPlainText() if self._verbatim_input else None
         prev = copy.deepcopy(self._jobs[-1])
         next_task = "sp" if prev.get("task") in _OPT_TASKS or prev.get("task") in ("freq", "numfreq") else "freq"
         prev["task"] = next_task
@@ -269,17 +265,46 @@ class JobChainMixin:
         self._active_job_idx = len(self._jobs) - 1
         self._rebuild_job_selector()
         self._load_job_into_controls(prev)
-        self._force_refresh()
+        if original:
+            from .builder import build_multi_job_summary
+            extra = build_multi_job_summary(self._jobs, self.n_atoms,
+                                            compact=self.chk_compact.isChecked()).rsplit("$new_job", 1)[-1]
+            self._updating_summary = True
+            self.summary_edit.setPlainText(original.rstrip() + "\n\n$new_job" + extra)
+            self._updating_summary = False
+            self._echo_baseline = self.collect_settings()
+        else:
+            self._force_refresh()
 
     def _remove_current_job(self) -> None:
         if len(self._jobs) <= 1:
             return
+        original = None
+        if self._verbatim_input:
+            from .builder import _JOB_BOUNDARY, _COORD_HEADER
+            parts = _JOB_BOUNDARY.split(self.summary_edit.toPlainText())
+            idx = self._active_job_idx
+            if (len(parts) != 2*len(self._jobs)-1
+                    or (idx == 0 and not _COORD_HEADER.search(parts[2]))):
+                QMessageBox.warning(self, tr("请核对原文"), tr("请在原文中调整任务和继承的坐标。"))
+                return
+            if idx:
+                del parts[2*idx-1:2*idx+1]
+            else:
+                del parts[:2]
+            original = "".join(parts)
         self._jobs.pop(self._active_job_idx)
         self._active_job_idx = max(0, min(self._active_job_idx, len(self._jobs) - 1))
         self._jobs[0]["inherit_geometry"] = False
         self._rebuild_job_selector()
         self._load_job_into_controls(self._jobs[self._active_job_idx])
-        self._force_refresh()
+        if original:
+            self._updating_summary = True
+            self.summary_edit.setPlainText(original)
+            self._updating_summary = False
+            self._echo_baseline = self.collect_settings()
+        else:
+            self._force_refresh()
 
     def _on_chain_preset_changed(self, _idx: int) -> None:
         preset_jobs = self.chain_preset_combo.currentData()

@@ -205,6 +205,35 @@ class BuilderTests(unittest.TestCase):
 
 
 class DialogTests(unittest.TestCase):
+    def test_restored_resource_patch_is_local(self):
+        _get_app()
+        head = "! B3LYP def2-SVP Opt NumFreq\n%scf\n  TolE 1e-9\n  TolRMSP 1e-8\nend\n"
+        geom = "* xyz 0 1\nO 0 0 0\nH 0 0 1\nH 0 1 0\n*\n"
+        two = "! HF STO-3G\n" + geom.replace("H 0 0 1", "H 0 0 1.85")
+        d = build_dialog(None, dict(STRUCT, restored_input=head + geom + "$new_job\n" + two))
+        self.addCleanup(d.close)
+        self.assertEqual(d.task_combo.currentData(), "optnumfreq")
+        d.nprocs_spin.setValue(7)
+        self.assertIn("nprocs 7", d._final_text())
+        self.assertIn("Opt NumFreq", d._final_text())
+        self.assertIn("TolRMSP 1e-8", d._final_text())
+        self.assertTrue(d._final_text().endswith(two))
+        d.job_selector.setCurrentIndex(1)
+        d.nprocs_spin.setValue(3)
+        self.assertIn("nprocs 3", d._final_text().split("$new_job")[1])
+        self.assertIn("1.85", d._final_text())
+        reopened = build_dialog(None, dict(STRUCT, saved_job_state=d.export_memory_state()))
+        self.addCleanup(reopened.close)
+        self.assertEqual(d._final_text(), reopened._final_text())
+
+    def test_xyzfile_no_inline_append(self):
+        _get_app()
+        d = build_dialog(None, dict(STRUCT, restored_input='! HF STO-3G\n* xyzfile 0 1 "water.xyz"\n'))
+        self.addCleanup(d.close)
+        d.nprocs_spin.setValue(7)
+        self.assertIn("xyzfile", d._final_text())
+        self.assertNotIn("* xyz ", d._final_text())
+
     @classmethod
     def tearDownClass(cls):
         app = QApplication.instance()

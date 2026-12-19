@@ -13,6 +13,7 @@ class JobPreviewMixin:
             return
         self._user_modified_any = True
         self._memory_cleared_by_reset = False
+        self._echo_conflict = False
         self._echo_baseline = None
         self._summary_user_edited = True
         self._sync_badge.setText(tr("已手动编辑"))
@@ -31,15 +32,18 @@ class JobPreviewMixin:
         formatted = format_input_layout(text, compact=checked)
         if text != formatted:
             baseline = self._echo_baseline
+            conflict = getattr(self, "_echo_conflict", False)
             cursor = self.summary_edit.textCursor()
             cursor.select(cursor.SelectionType.Document)
             cursor.insertText(formatted)
             self.summary_edit.moveCursor(cursor.MoveOperation.Start)
+            self._echo_conflict = conflict
             if baseline is not None:
                 self._echo_baseline = baseline
                 self._sync_badge.setText(tr("还原原文"))
 
     def _force_refresh(self) -> None:
+        self._echo_conflict = False
         self._echo_baseline = None
         self._verbatim_input = False
         self._geom_card.show()
@@ -64,7 +68,21 @@ class JobPreviewMixin:
         if self._summary_user_edited:
             baseline = getattr(self, "_echo_baseline", None)
             if baseline is not None and settings != baseline:
-                self._force_refresh()
+                from .builder import patch_restored
+                try:
+                    patched = patch_restored(self.summary_edit.toPlainText(), self._active_job_idx,
+                                             baseline, settings, self.n_atoms)
+                except (ValueError, IndexError, KeyError, TypeError):
+                    self._echo_conflict = True
+                    self._sync_badge.setText(tr("请核对原文"))
+                    self._sync_badge.setToolTip(tr("无法无损同步。请手动编辑原文，或重新同步以按表单生成。"))
+                    return
+                self._updating_summary = True
+                self.summary_edit.setPlainText(patched)
+                self._updating_summary = False
+                self._echo_baseline = settings
+                if not getattr(self, "_echo_conflict", False):
+                    self._sync_badge.setText(tr("已同步"))
             return
         self._updating_summary = True
         self.summary_edit.setPlainText(build_multi_job_summary(

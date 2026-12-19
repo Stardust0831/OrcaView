@@ -376,25 +376,30 @@ class MainWindow(
             return True
         if not self._has_unsaved_changes(doc_idx):
             return True
+        if doc_idx is None:
+            indices = [self._active] + [i for i in range(len(self._docs)) if i != self._active]
+            return all(self._confirm_unsaved(i) for i in indices if i >= 0)
+        doc = self._docs[doc_idx]
         box = QMessageBox(self)
-        box.setWindowTitle("未保存的修改")
-        box.setText("当前结构已修改但尚未保存，退出前是否保存？")
+        box.setWindowTitle(tr("未保存的修改"))
+        box.setTextFormat(Qt.PlainText)
+        box.setText(tr("是否保存对 {name} 的修改？", name=doc.get("path") or doc.get("title") or tr("未命名")))
         box.setIcon(QMessageBox.Question)
-        btn_save = box.addButton("保存 / 另存为…", QMessageBox.AcceptRole)
-        btn_discard = box.addButton("不保存", QMessageBox.DestructiveRole)
-        btn_cancel = box.addButton("取消", QMessageBox.RejectRole)
+        btn_save = box.addButton(tr("保存 / 另存为…"), QMessageBox.AcceptRole)
+        btn_discard = box.addButton(tr("不保存"), QMessageBox.DestructiveRole)
+        box.addButton(tr("取消"), QMessageBox.RejectRole)
         box.setDefaultButton(btn_save)
         box.exec()
         clicked = box.clickedButton()
-        if clicked is btn_cancel:
-            return False
         if clicked is btn_discard:
             return True
-        # 用户选择保存：若在保存对话框里点取消，则中止关闭防止误丢修改
-        if doc_idx is not None and doc_idx != self._active and 0 <= doc_idx < len(self._docs):
+        if clicked is not btn_save:
+            return False
+        if doc_idx != self._active:
             self._tabbar.setCurrentIndex(doc_idx)
-        saved = self._save_current_structure(force_dialog=True)
-        return bool(saved)
+        if self._doc_by_path(None) is not doc:
+            return False
+        return bool(self._save_current_structure(force_dialog=True))
 
     def closeEvent(self, event):
         """关闭主窗口前检测未保存修改，并一并关闭所有子窗口。"""
@@ -910,6 +915,14 @@ class MainWindow(
         if getattr(self, "_v2_priority_panel", None) is not None and hasattr(self._v2_priority_panel, "retranslate_ui"):
             self._v2_priority_panel.retranslate_ui()
         for idx, doc in enumerate(self._docs):
+            if doc.get("_header_fields"):
+                header = self._header_text(*doc["_header_fields"])
+                if doc.get("stats_text"):
+                    doc["stats_text"] = header
+                if idx == self._active and self.lbl_stats.text():
+                    self.lbl_stats.setText(header)
+                if idx == self._active and self._editing and getattr(self, "_view_stats_before_edit", ""):
+                    self._view_stats_before_edit = header
             if "_paste_no" not in doc or doc.get("saved_path"):
                 continue
             old = doc["title"]
@@ -1624,11 +1637,12 @@ class MainWindow(
             if (self._editing and self._editor_vc is not None)
             else (list(self.canvas.selected) if self.canvas is not None else [])
         )
+        electronic = (self._editor_vc._parse_data or {}) if self._editing and self._editor_vc else self._meta
         structure = {
             "symbols": symbols,
             "coords": np.asarray(coords, dtype=np.float64),
-            "charge": self._meta.get("charge") if self._meta.get("charge") is not None else 0,
-            "mult": self._meta.get("multiplicity") or 1,
+            "charge": electronic.get("charge") or 0,
+            "mult": electronic.get("multiplicity") or 1,
             "initial_route": self._meta.get("route") or "",
             "initial_task": self._meta.get("task") or "",
             "orca_version": "" if self._editing else (self._meta.get("orca_version") or ""),
@@ -2158,7 +2172,7 @@ class MainWindow(
         """Ctrl+S / 保存结构：.out 等非直接可写源默认弹保存路径对话框（支持 .inp / .xyz）。"""
         from pathlib import Path as _P
         from PySide6.QtWidgets import QFileDialog
-        from modules.structure_editor.io import write_inp, write_xyz
+        from modules.structure_editor.io import save_structure
         from modules.structure_editor.model import Atom, Structure
 
         doc = self._doc_by_path(self._current_path)
@@ -2168,14 +2182,14 @@ class MainWindow(
             try:
                 out = self._editor_vc._save(force_dialog=force_dialog)
             except OSError as exc:
-                self.lbl_status.setText(f"保存失败：{exc}")
+                self.lbl_status.setText(tr("保存失败：{error}", error=str(exc)))
                 return None
             if out is not None:
                 if doc is not None:
                     doc["dirty"] = False
                     doc["saved_path"] = str(out)
                     self._refresh_watch_baseline(doc, out)
-                self.lbl_status.setText(f"已保存：{out}")
+                self.lbl_status.setText(tr("已保存：{path}", path=str(out)))
             return out
 
         if self.canvas is None or not len(self.canvas.symbols):
@@ -2191,10 +2205,10 @@ class MainWindow(
         if need_dialog:
             if src_ext == ".out" or src is None:
                 default_ext = ".inp"
-                filters = "ORCA 输入文件 (*.inp);;XYZ 结构文件 (*.xyz)"
+                filters = tr("ORCA 输入文件 (*.inp);;XYZ 结构文件 (*.xyz)")
             else:
                 default_ext = ".xyz"
-                filters = "XYZ 结构文件 (*.xyz);;ORCA 输入文件 (*.inp)"
+                filters = tr("XYZ 结构文件 (*.xyz);;ORCA 输入文件 (*.inp)")
             if saved_path is not None:
                 default_name = str(saved_path)
             elif src is not None:
@@ -2202,7 +2216,7 @@ class MainWindow(
             else:
                 default_name = os.path.join(os.path.expanduser("~"), f"structure{default_ext}")
             chosen, selected_filter = QFileDialog.getSaveFileName(
-                self, "保存结构", default_name, filters)
+                self, tr("保存结构"), default_name, filters)
             if not chosen:
                 return None
             out = _P(chosen)
@@ -2214,37 +2228,43 @@ class MainWindow(
         struct = Structure([Atom(s, float(c[0]), float(c[1]), float(c[2]))
                             for s, c in zip(self.canvas.symbols, self.canvas.coords)])
         try:
-            if out.suffix.lower() == ".inp":
-                write_inp(struct, out, parse_data=getattr(self, "_meta", None))
-            else:
-                write_xyz(struct, out)
+            frame = self._frame_idx if self._frames else (doc or {}).get("edited_frame")
+            save_structure(struct, out, src, self._meta, frame)
         except OSError as exc:
-            self.lbl_status.setText(f"保存失败：{exc}")
+            self.lbl_status.setText(tr("保存失败：{error}", error=str(exc)))
             return None
 
         if doc is not None:
             doc["dirty"] = False
             doc["saved_path"] = str(out)
             self._refresh_watch_baseline(doc, out)
-        self.lbl_status.setText(f"已保存：{out}")
+        self.lbl_status.setText(tr("已保存：{path}", path=str(out)))
         return out
 
 
     def _set_header(self, formula: str, charge=None, multiplicity=None, extra: str = "",
                     n_atoms: int | None = None, n_faces: int | None = None) -> None:
         """底部信息条（原顶栏粗体信息已移除，全放底栏）：分子式/电荷/多重度/route/E/收敛 + 原子/面。"""
+        fields = (formula, charge, multiplicity, extra, n_atoms, n_faces)
+        doc = self._doc_by_path(None)
+        if doc is not None:
+            doc["_header_fields"] = fields
+        self.lbl_stats.setText(self._header_text(*fields))
+
+    @staticmethod
+    def _header_text(formula, charge, multiplicity, extra, n_atoms, n_faces):
         parts = [formula] if formula else []
         if charge is not None:
-            parts.append(f"电荷 {charge}")
+            parts.append(tr("电荷 {q}", q=charge))
         if multiplicity is not None:
-            parts.append(f"多重度 {multiplicity}")
+            parts.append(tr("多重度 {m}", m=multiplicity))
         if extra:
-            parts.append(extra)
+            parts.append(" · ".join(tr(item) for item in extra.split(" · ")))
         if n_atoms is not None:
-            parts.append(f"{n_atoms} 原子")
+            parts.append(tr("{n} 原子", n=n_atoms))
         if n_faces is not None:
-            parts.append(f"{n_faces:,} 面")
-        self.lbl_stats.setText("  ·  ".join(parts))
+            parts.append(tr("{n} 面", n=f"{n_faces:,}"))
+        return "  ·  ".join(parts)
 
     def _set_canvas_selection_mode(self, mode):
         if self._editing:
@@ -2399,7 +2419,9 @@ class MainWindow(
             quality = settings.get("mesh_quality", "high")
             self._quality = quality
             self._current_path = None
-            self._meta = {"charge": charge, "multiplicity": 1} if charge else {}
+            from core.elements import lookup
+            electrons = sum(int(lookup(s)["z"]) for s in syms) - charge
+            self._meta = {"charge": charge, "multiplicity": 1 + electrons % 2}
             self._vib_base = None
             self._vib_active = None
             self._update_memory()
@@ -2419,7 +2441,7 @@ class MainWindow(
                 counts[s] = counts.get(s, 0) + 1
             formula = hill_formula(counts)
             self.setWindowTitle(f"{APP_NAME} — {doc['title']}")
-            self._set_header(formula, charge if charge else None, 1 if charge else None, n_atoms=len(syms))
+            self._set_header(formula, charge, self._meta["multiplicity"], n_atoms=len(syms))
             doc["_paste_status"] = f"{doc['title']} · {tr('已从剪贴板导入')}"
             self.lbl_status.setText(doc["_paste_status"])
             self.lbl_stats.setText("")
@@ -2511,6 +2533,7 @@ class MainWindow(
             self._bind_editor_groups(doc, vc)
             vc.atom_groups_changed = lambda groups, d=doc: self._on_editor_atom_groups_changed(d, groups)
         vc._parse_data = getattr(self, "_meta", None)
+        vc._source_frame = self._frame_idx if self._frames else (doc or {}).get("edited_frame")
         vc.job_submit_requested = lambda: self._job_submit_for(vc)
         vc.open_files_requested = self._pick_file
         vc.inspect_internals = self._open_internals
@@ -2612,7 +2635,10 @@ class MainWindow(
             self._toolbar_chooser = None
             if result == QDialog.Accepted and self._editor_vc is vc:
                 options = dlg.options
-                settings.update({CHOSEN: True, LAYOUT_KEY: options.value(), **options.commit_extras()})
+                if settings.update({CHOSEN: True, LAYOUT_KEY: options.value(), **options.commit_extras()}) is False:
+                    QMessageBox.warning(self, tr("设置"), tr("无法保存设置，请检查文件权限和可用空间后重试。"))
+                    dlg.deleteLater()
+                    return
                 vc.builder_dock().configure()
                 other = getattr(self, "_settings_dlg", None)
                 if other is not None and not other.toolbar_options.dirty:
@@ -2792,6 +2818,13 @@ class MainWindow(
                                  "bond_overrides": overrides,
                                  "open_valences": list(vc.struct.bond_sites)}
                 doc["dirty"] = vc._dirty
+                doc["edited_frame"] = vc._source_frame
+                if (doc.get("job_submit_state") or {}).get("session_input"):
+                    doc.pop("job_submit_state", None)
+                for key in ("charge", "multiplicity"):
+                    if key in (vc._parse_data or {}):
+                        self._meta[key] = vc._parse_data[key]
+                doc["meta"] = self._meta
             if getattr(vc, "_saved_path", None) is not None:
                 doc["saved_path"] = str(vc._saved_path)
         self._editing = False
@@ -2874,9 +2907,17 @@ class MainWindow(
         canvas = doc.get("canvas") or self.canvas
         panel = build_panel(path, molden=parsed)
 
+        doc.pop("_frame_orbitals", None)
+
         def _on_surfs(surfs, pos_col, neg_col, opacity, cv=canvas):
-            if cv is not None:
-                cv.set_orbital_surfaces(surfs, pos_color=pos_col, neg_color=neg_col, opacity=opacity)
+            if cv is None or doc.get("orbital_panel") is not panel:
+                return
+            doc.pop("_frame_orbitals", None)
+            if surfs and not self._orbital_geometry_matches(cv.symbols, cv.coords, parsed):
+                doc["_frame_orbitals"] = (surfs, pos_col, neg_col, opacity)
+                cv.clear_orbital_surfaces()
+                return
+            cv.set_orbital_surfaces(surfs, pos_color=pos_col, neg_color=neg_col, opacity=opacity)
 
         def _on_op(opacity, cv=canvas):
             if cv is not None:
@@ -3216,8 +3257,11 @@ def show_boot_preferences_prompt(win, *, force: bool = False):
     def _save_choice(open_settings: bool = False):
         auto_on = bool(rb_show.isChecked())
         chosen_lang = "en_US" if rb_lang_en.isChecked() else "zh_CN"
-        settings.update({"auto_show_results_on_open": auto_on, "startup_preferences_seen": True})
-        i18n.set_language(chosen_lang, persist=True)
+        if settings.update({"auto_show_results_on_open": auto_on, "startup_preferences_seen": True,
+                            "language": chosen_lang}) is False:
+            QMessageBox.warning(dlg, tr("设置"), tr("无法保存设置，请检查文件权限和可用空间后重试。", _lang=chosen_lang))
+            return
+        i18n.set_language(chosen_lang, persist=False)
         if hasattr(win, "_retranslate_ui"):
             win._retranslate_ui()
         dlg.accept()

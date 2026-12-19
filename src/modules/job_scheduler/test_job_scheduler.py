@@ -23,6 +23,13 @@ class _FakeProc:
 
 
 class JobSchedulerTests(unittest.TestCase):
+    def test_resource_end_on_nprocs_line(self):
+        scf = "%scf\n  MaxIter 333\n  TolE 1e-9\nend\n"
+        patched = apply_resource_override("! HF PAL4\n%pal\n nprocs 4 end\n" + scf, 9, 3000)
+        self.assertIn(scf, patched)
+        self.assertNotIn("PAL4", patched)
+        self.assertIn("nprocs 9", patched)
+
     def test_parse_and_override(self):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "a.inp"

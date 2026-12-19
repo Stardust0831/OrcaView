@@ -11,7 +11,7 @@ from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QPushButton, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QLabel, QLineEdit, QPushButton, QStackedWidget, QTableView, QTableWidgetItem,
     QToolTip, QVBoxLayout, QWidget,
 )
 
@@ -313,6 +313,69 @@ def format_orbital_energies_table(
     return "\n".join(lines) + "\n"
 
 
+from PySide6.QtCore import QAbstractTableModel, QModelIndex
+
+
+class _LevelModel(QAbstractTableModel):
+    """Create formatted cells only for visible rows, with a bounded per-view cache."""
+
+    def __init__(self, columns, parent):
+        super().__init__(parent)
+        self.columns, self.count = columns, 0
+        self.labels = []
+
+    def replace(self, count, factory):
+        from functools import lru_cache
+        self.beginResetModel()
+        self.count = count
+        self.cell = lru_cache(512)(factory)
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else self.count
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else self.columns
+
+    def data(self, index, role=Qt.DisplayRole):
+        if index.isValid() and role in (Qt.DisplayRole, Qt.TextAlignmentRole, Qt.FontRole,
+                                        Qt.UserRole, Qt.ToolTipRole, Qt.BackgroundRole, Qt.ForegroundRole):
+            return self.cell(index.row(), index.column()).data(role)
+        return None
+
+    def flags(self, index):
+        return self.cell(index.row(), index.column()).flags() if index.isValid() else Qt.NoItemFlags
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if role == Qt.DisplayRole and orientation == Qt.Horizontal and 0 <= section < len(self.labels):
+            return self.labels[section]
+        return super().headerData(section, orientation, role)
+
+
+class _LevelTable(QTableView):
+    def __init__(self, columns, parent, changed):
+        super().__init__(parent)
+        self.levels = _LevelModel(columns, self)
+        self.setModel(self.levels)
+        self.verticalHeader().setDefaultSectionSize(26)
+        self.selectionModel().currentChanged.connect(
+            lambda i, prev: changed(i.row(), i.column(), prev.row(), prev.column()))
+
+    def rowCount(self):
+        return self.levels.count
+
+    def setHorizontalHeaderLabels(self, labels):
+        self.levels.labels = labels
+        self.levels.headerDataChanged.emit(Qt.Horizontal, 0, len(labels)-1)
+
+    def item(self, row, col):
+        if self.levels.hasIndex(row, col):
+            return self.levels.cell(row, col)
+
+    def setCurrentCell(self, row, col):
+        self.setCurrentIndex(self.levels.index(row, col))
+
+
 class OrbitalLevelListWidget(QWidget):
     """通用分子轨道能级列表组件（自动适配闭壳单列与开壳 α/β 双列）。"""
 
@@ -595,7 +658,7 @@ class OrbitalLevelListWidget(QWidget):
         mono.setFamilies(["Cascadia Mono", "Consolas", "Microsoft YaHei UI"])
         mono.setPointSize(9 if not compact else 8.5)
 
-        self.table_single = QTableWidget(0, 4, self.stack)
+        self.table_single = _LevelTable(4, self.stack, self._on_single_cell_changed)
         self.list_single = self.table_single  # 兼容旧属性引用
         self.table_single.setFont(mono)
         self.table_single.horizontalHeader().setVisible(False)
@@ -605,11 +668,11 @@ class OrbitalLevelListWidget(QWidget):
         self.table_single.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table_single.setShowGrid(False)
         self.table_single.setStyleSheet(
-            f"QTableWidget {{ background: {_SURFACE}; border: none;"
+            f"QTableView {{ background: {_SURFACE}; border: none;"
             " font-family: 'Cascadia Mono', 'Consolas', 'Microsoft YaHei UI'; font-size: 9pt;"
             f" border-bottom-left-radius: 7px; border-bottom-right-radius: 7px; color: {_TXT}; }}"
-            "QTableWidget::item { padding: 3px 4px; border-bottom: 1px solid #F1F5F9; }"
-            f"QTableWidget::item:selected {{ background: {_ACCENT_SOFT}; color: {_TXT}; }}"
+            "QTableView::item { padding: 3px 4px; border-bottom: 1px solid #F1F5F9; }"
+            f"QTableView::item:selected {{ background: {_ACCENT_SOFT}; color: {_TXT}; }}"
         )
         shdr = self.table_single.horizontalHeader()
         shdr.setSectionResizeMode(0, QHeaderView.Fixed)
@@ -619,10 +682,9 @@ class OrbitalLevelListWidget(QWidget):
         self.table_single.setColumnWidth(0, 46)
         self.table_single.setColumnWidth(1, 55)
         self.table_single.setColumnWidth(3, 72)
-        self.table_single.currentCellChanged.connect(self._on_single_cell_changed)
         self.stack.addWidget(self.table_single)
 
-        self.table_dual = QTableWidget(0, 2, self.stack)
+        self.table_dual = _LevelTable(2, self.stack, self._on_dual_cell_changed)
         self.table_dual.setFont(mono)
         self.table_dual.setHorizontalHeaderLabels(["α (eV)", "β (eV)"])
         self.table_dual.horizontalHeader().setVisible(True)
@@ -632,16 +694,15 @@ class OrbitalLevelListWidget(QWidget):
         self.table_dual.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.table_dual.setShowGrid(False)
         self.table_dual.setStyleSheet(
-            f"QTableWidget {{ background: {_SURFACE}; border: none;"
+            f"QTableView {{ background: {_SURFACE}; border: none;"
             " font-family: 'Cascadia Mono', 'Consolas', 'Microsoft YaHei UI'; font-size: 9pt;"
             f" border-bottom-left-radius: 7px; border-bottom-right-radius: 7px; color: {_TXT}; }}"
-            "QTableWidget::item { padding: 3px 6px; border-bottom: 1px solid #F1F5F9; }"
-            f"QTableWidget::item:selected {{ background: #DBEAFE; color: {_TXT}; }}"
+            "QTableView::item { padding: 3px 6px; border-bottom: 1px solid #F1F5F9; }"
+            f"QTableView::item:selected {{ background: #DBEAFE; color: {_TXT}; }}"
         )
         hdr = self.table_dual.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.Stretch)
         hdr.setSectionResizeMode(1, QHeaderView.Stretch)
-        self.table_dual.currentCellChanged.connect(self._on_dual_cell_changed)
         self.stack.addWidget(self.table_dual)
 
         tc_lay.addWidget(self.stack, 1)
@@ -859,9 +920,9 @@ class OrbitalLevelListWidget(QWidget):
                 # inspecting a different part of the spectrum during the solve.
                 table = self.table_dual
                 top = table.rowAt(0)
-                selected = table.currentItem()
-                keep_top = (top >= 0 and selected is not None
-                            and not table.visualItemRect(selected).intersects(table.viewport().rect()))
+                selected = table.currentIndex()
+                keep_top = (top >= 0 and selected.isValid()
+                            and not table.visualRect(selected).intersects(table.viewport().rect()))
                 anchor = None
                 if keep_top:
                     for col in (0, 1):
@@ -873,8 +934,7 @@ class OrbitalLevelListWidget(QWidget):
                 self._update_pairs()
                 self._rebuild_view()
                 if anchor in self._dual_cell_by_idx:
-                    item = table.item(*self._dual_cell_by_idx[anchor])
-                    table.scrollToItem(item, QAbstractItemView.PositionAtTop)
+                    table.scrollTo(table.model().index(*self._dual_cell_by_idx[anchor]), QAbstractItemView.PositionAtTop)
             self._update_gap_card()
 
         run_in_background(match_wavefunction, (wavefunction,), on_done=ready, token=token)
@@ -917,25 +977,11 @@ class OrbitalLevelListWidget(QWidget):
         if e is None or e.cached:
             return
         e.cached = True
-        if self.is_unrestricted:
-            pos = self._dual_cell_by_idx.get(orb_index)
-            if pos is not None:
-                it = self.table_dual.item(pos[0], pos[1])
-                if it is not None and "●" not in it.text():
-                    it.setText(f"{it.text()} ●")
-                    it.setToolTip(self._entry_tooltip(e))
-        else:
-            row = self._single_row_by_idx.get(orb_index)
-            if row is not None:
-                it = self.table_single.item(row, 3)
-                if it is not None and "●" not in it.text():
-                    txt = it.text().strip()
-                    it.setText(f"{txt} ●" if txt else "●")
-                tip = self._entry_tooltip(e)
-                for col_i in range(4):
-                    cell = self.table_single.item(row, col_i)
-                    if cell is not None:
-                        cell.setToolTip(tip)
+        table = self.table_dual if self.is_unrestricted else self.table_single
+        model = table.levels
+        if model.count:
+            model.cell.cache_clear()
+            table.viewport().update()
 
     def current_orbital_index(self) -> int | None:
         return self._selected_index
@@ -963,7 +1009,7 @@ class OrbitalLevelListWidget(QWidget):
                 self.table_dual.setCurrentCell(pos[0], pos[1])
                 it = self.table_dual.item(pos[0], pos[1])
                 if it is not None:
-                    self.table_dual.scrollToItem(it, QAbstractItemView.PositionAtCenter)
+                    self.table_dual.scrollTo(self.table_dual.currentIndex(), QAbstractItemView.PositionAtCenter)
             else:
                 row = self._single_row_by_idx.get(orb_index)
                 if row is None:
@@ -972,7 +1018,7 @@ class OrbitalLevelListWidget(QWidget):
                 self.table_single.setCurrentCell(row, 0)
                 it = self.table_single.item(row, 0)
                 if it is not None:
-                    self.table_single.scrollToItem(it, QAbstractItemView.PositionAtCenter)
+                    self.table_single.scrollTo(self.table_single.currentIndex(), QAbstractItemView.PositionAtCenter)
         finally:
             self._syncing = False
         e_sel = self._entry_by_index.get(orb_index)
@@ -1226,61 +1272,58 @@ class OrbitalLevelListWidget(QWidget):
                     paired = [row for row in paired if any(o and o.index in kept for o in row)]
                     visible = [o for row in paired for o in row if o]
                 self.table_dual.setUpdatesEnabled(False)
-                self.table_dual.clearContents()
-                self.table_dual.setRowCount(len(paired))
                 self.table_dual.setFont(base_font)
                 fm = QFontMetrics(bold_font)
                 self.table_dual.setMinimumWidth(0)
                 unit_lbl = "eV / Eh" if self._unit == "both" else self._unit
                 self.table_dual.setHorizontalHeaderLabels([f"α ({unit_lbl})", f"β ({unit_lbl})"])
                 num_w = max(2, len(str(max((e.label_no for e in visible), default=1))))
-                longest = max((fm.horizontalAdvance(self._fmt_e(e.energy_eh)) for e in visible), default=0)
+                edges = (min(visible, key=lambda e:e.energy_eh, default=None),
+                         max(visible, key=lambda e:e.energy_eh, default=None))
+                longest = max((fm.horizontalAdvance(self._fmt_e(e.energy_eh)) for e in edges if e), default=0)
                 col_width = fm.horizontalAdvance("9" * num_w + "↑  H ●") + longest
                 for e in visible:
                     if e.index in self._summary["somo_indices"] or e.index in self._summary["candidate_indices"]:
                         col_width = max(col_width, fm.horizontalAdvance(
                             f"{e.label_no:>{num_w}d}↑ {self._fmt_e(e.energy_eh)} {_role(e, self._summary)} ●"))
                 self.table_dual.horizontalHeader().setMinimumSectionSize(col_width + 16)
-                for r, (oa, ob) in enumerate(paired):
-                    self.table_dual.setRowHeight(r, 26)
-                    for c, orb in enumerate((oa, ob)):
-                        if orb is None:
-                            it = QTableWidgetItem("")
-                            it.setFlags(Qt.NoItemFlags)
-                            it.setFont(base_font)
-                            self.table_dual.setItem(r, c, it)
-                            continue
-                        arrow = ("↑" if c == 0 else "↓") if orb.occupation > 1e-6 else "·"
-                        mark, col, bold = self._entry_badge_and_color(orb)
-                        tag = {"HOMO": " H", "LUMO": " L", "Frac.": " ~",
-                               "SOMO": " SOMO", "SOMO?": " SOMO?"}.get(mark, "")
-                        dot = " ●" if orb.cached else ""
-                        e_str = self._fmt_e(orb.energy_eh)
-                        txt = f"{orb.label_no:>{num_w}d}{arrow} {e_str}{tag}{dot}"
-                        it = QTableWidgetItem(txt)
-                        it.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-                        it.setFont(bold_font if bold else base_font)
-                        it.setData(Qt.UserRole, orb.index)
-                        it.setToolTip(self._entry_tooltip(orb))
-                        if col is not None:
-                            it.setForeground(QBrush(col))
-                        if mark == "SOMO":
-                            it.setBackground(QBrush(QColor(T.SUCCESS_SOFT)))
-                        elif mark == "HOMO":
-                            it.setBackground(QBrush(QColor(255, 247, 237)))
-                        elif mark.strip() == "LUMO":
-                            it.setBackground(QBrush(QColor(239, 246, 255)))
-                        self.table_dual.setItem(r, c, it)
-                        self._dual_cell_by_idx[orb.index] = (r, c)
+                def dual(r, c):
+                    orb = paired[r][c]
+                    if orb is None:
+                        it = QTableWidgetItem("")
+                        it.setFlags(Qt.NoItemFlags)
+                        return it
+                    arrow = ("↑" if c == 0 else "↓") if orb.occupation > 1e-6 else "·"
+                    mark, col, bold = self._entry_badge_and_color(orb)
+                    tag = {"HOMO": " H", "LUMO": " L", "Frac.": " ~",
+                           "SOMO": " SOMO", "SOMO?": " SOMO?"}.get(mark, "")
+                    dot = " ●" if orb.cached else ""
+                    e_str = self._fmt_e(orb.energy_eh)
+                    txt = f"{orb.label_no:>{num_w}d}{arrow} {e_str}{tag}{dot}"
+                    it = QTableWidgetItem(txt)
+                    it.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+                    it.setFont(bold_font if bold else base_font)
+                    it.setData(Qt.UserRole, orb.index)
+                    it.setToolTip(self._entry_tooltip(orb))
+                    if col is not None:
+                        it.setForeground(QBrush(col))
+                    if mark == "SOMO":
+                        it.setBackground(QBrush(QColor(T.SUCCESS_SOFT)))
+                    elif mark == "HOMO":
+                        it.setBackground(QBrush(QColor(255, 247, 237)))
+                    elif mark.strip() == "LUMO":
+                        it.setBackground(QBrush(QColor(239, 246, 255)))
+                    return it
+                self._dual_cell_by_idx.update((orb.index, (r,c)) for r,pair in enumerate(paired)
+                                              for c,orb in enumerate(pair) if orb is not None)
+                self.table_dual.levels.replace(len(paired), dual)
                 self.table_dual.setUpdatesEnabled(True)
             else:
                 ordered = sorted(visible, key=lambda o: (-o.label_no, -o.index))
                 self.table_single.setUpdatesEnabled(False)
-                self.table_single.clearContents()
-                self.table_single.setRowCount(len(ordered))
                 self.table_single.setFont(base_font)
-                for row, orb in enumerate(ordered):
-                    self.table_single.setRowHeight(row, 26)
+                def single(row, c_idx):
+                    orb = ordered[row]
                     occ = "↑↓" if orb.occupation >= 1.5 else ("↑" if orb.occupation > 1e-6 else "")
                     mark, col, bold = self._entry_badge_and_color(orb)
                     role = mark.strip()
@@ -1305,18 +1348,19 @@ class OrbitalLevelListWidget(QWidget):
                         (e_part, Qt.AlignLeft | Qt.AlignVCenter),
                         (badge_txt, Qt.AlignRight | Qt.AlignVCenter),
                     )
-                    for c_idx, (ctext, calign) in enumerate(cells):
-                        it = QTableWidgetItem(ctext)
-                        it.setTextAlignment(calign)
-                        it.setFont(bold_font if bold else base_font)
-                        it.setData(Qt.UserRole, orb.index)
-                        it.setToolTip(tip)
-                        if col is not None:
-                            it.setForeground(QBrush(col))
-                        if row_bg is not None:
-                            it.setBackground(row_bg)
-                        self.table_single.setItem(row, c_idx, it)
-                    self._single_row_by_idx[orb.index] = row
+                    ctext, calign = cells[c_idx]
+                    it = QTableWidgetItem(ctext)
+                    it.setTextAlignment(calign)
+                    it.setFont(bold_font if bold else base_font)
+                    it.setData(Qt.UserRole, orb.index)
+                    it.setToolTip(tip)
+                    if col is not None:
+                        it.setForeground(QBrush(col))
+                    if row_bg is not None:
+                        it.setBackground(row_bg)
+                    return it
+                self._single_row_by_idx.update((o.index, i) for i,o in enumerate(ordered))
+                self.table_single.levels.replace(len(ordered), single)
                 self.table_single.setUpdatesEnabled(True)
         finally:
             self._syncing = False

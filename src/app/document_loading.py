@@ -258,11 +258,11 @@ class DocumentLoadingMixin:
                     doc["orbital_win"] = w
                     doc["_file_sig"] = cube_sig
                     self._track_child_window(w, delete_on_close=True)
-                    self.lbl_status.setText(f"已打开 ESP 表面：{doc['title']}")
+                    self.lbl_status.setText(tr("已打开 ESP 表面：{name}", name=doc["title"]))
 
                 run_in_background(_load_cube, (path,), on_done=_cube_done, token=token)
                 return
-            self.lbl_status.setText(f"已打开 ESP 表面：{doc['title']}")
+            self.lbl_status.setText(tr("已打开 ESP 表面：{name}", name=doc["title"]))
             return
 
         if doc["kind"] == sniff.KIND_GBW:
@@ -326,7 +326,7 @@ class DocumentLoadingMixin:
         self.lbl_stats.clear()
         self.setWindowTitle(f"{APP_NAME} — {doc['title']}")
         self._body_stack.setCurrentWidget(self._page)
-        self.lbl_status.setText(f"载入中：{doc['title']}")
+        self.lbl_status.setText(tr("载入中：{name}", name=doc["title"]))
         if "load_result" in doc:
             ready, result, error = doc.pop("load_result")
             ready(path, result, error)
@@ -491,9 +491,10 @@ class DocumentLoadingMixin:
                 self._emit_v2_progress(78, f"正在构建分子三维结构网格（{len(struct.atoms)} 原子）…", doc=doc)
                 syms = [a.symbol for a in struct.atoms]
                 crds = np.array([[a.x, a.y, a.z] for a in struct.atoms], dtype=np.float64)
-                pre = precompute_structure_buffers(syms, crds, quality_snap, app_snap)
+                bonds = ed_struct.bond_overrides()
+                pre = precompute_structure_buffers(syms, crds, quality_snap, app_snap, bond_overrides=bonds)
                 self._emit_v2_progress(97, "上传 GPU 渲染…", doc=doc)
-                return struct, pre, []
+                return struct, pre, [], bonds, int(getattr(ed_struct, "net_charge", 0) or 0)
             ready = self._structure_ready
         else:
             def loader(p):
@@ -609,7 +610,7 @@ class DocumentLoadingMixin:
         if err is not None or not data or not data.get("geometry"):
             self._hide_loading()
             self.lbl_status.setText(
-                f"解析失败：{err or '输出文件中没有几何块'}")
+                tr("解析失败：{error}", error=tr(str(err)) if err else tr("输出文件中没有几何块")))
             return
         if not (doc or {}).get("_ssh_mirror"):
             settings.set("last_dir", os.path.dirname(path))
@@ -689,7 +690,7 @@ class DocumentLoadingMixin:
 
         # 底部信息条：分子式 / 电荷 / 多重度 / route / E / 收敛 / 原子 / 面（能量放回底栏）
         e = data.get("final_energy")
-        energy_txt = f"最终 E = {e:.8f} Eh" if e is not None else ""
+        energy_txt = f"E = {e:.8f} Eh" if e is not None else ""
         conv = "已收敛" if data.get("converged") else ""
         extra = " · ".join(x for x in [energy_txt, conv] if x)
         self._set_header(formula, data.get("charge"), data.get("multiplicity"), extra,
@@ -727,7 +728,7 @@ class DocumentLoadingMixin:
         """ORCA .inp 输入文件路线：解析几何 + route/电荷/多重度。"""
         if err is not None or not result:
             self._hide_loading()
-            self.lbl_status.setText(f"解析失败：{err or '无法解析输入文件'}")
+            self.lbl_status.setText(tr("解析失败：{error}", error=tr(str(err)) if err else tr("无法解析输入文件")))
             return
         if len(result) == 3:
             struct, meta, precomputed = result
@@ -747,7 +748,7 @@ class DocumentLoadingMixin:
             self._meta.get("route") or "",
             n_atoms=len(struct.atoms),
         )
-        self.lbl_status.setText(f"{os.path.basename(path)} · ORCA 输入")
+        self.lbl_status.setText(tr("{name} · ORCA 输入", name=os.path.basename(path)))
         doc = self._doc_by_path(path)
         if doc is not None:
             doc.pop("_opening", None)
@@ -761,7 +762,7 @@ class DocumentLoadingMixin:
     def _structure_ready(self, path, struct, err):
         if err is not None:
             self._hide_loading()
-            self.lbl_status.setText(f"解析失败：{err}")
+            self.lbl_status.setText(tr("解析失败：{error}", error=tr(str(err))))
             return
         settings.set("last_dir", os.path.dirname(path))
         self._current_path = path
@@ -771,8 +772,14 @@ class DocumentLoadingMixin:
         self._update_memory()
 
         xyz_frames = []
+        bonds = []
         if isinstance(struct, tuple):
-            if len(struct) == 3:
+            if len(struct) == 5:
+                struct, precomputed, xyz_frames, bonds, charge = struct
+                from core.elements import lookup
+                electrons = sum(int(lookup(a.symbol)["z"]) for a in struct.atoms) - charge
+                self._meta = {"charge": charge, "multiplicity": 1 + (electrons % 2)}
+            elif len(struct) == 3:
                 struct, precomputed, xyz_frames = struct
             elif len(struct) == 2:
                 struct, precomputed = struct
@@ -794,7 +801,7 @@ class DocumentLoadingMixin:
         quality = settings.get("mesh_quality", "high")
         self._quality = quality
         self.canvas.set_surface_context(source_path=path, charges=None)
-        self.canvas.load_structure(symbols, coords, quality, precomputed=precomputed)
+        self.canvas.load_structure(symbols, coords, quality, precomputed=precomputed, bond_overrides=bonds)
         self.panel.set_quality(quality)
         self.panel.set_elements(symbols)
         self.panel.show_selection("")

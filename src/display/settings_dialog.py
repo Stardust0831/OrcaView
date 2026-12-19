@@ -1019,6 +1019,8 @@ class SettingsDialog(QDialog):
         if res.has_update:
             self.lbl_update_status.setStyleSheet(f"color: {T.ACCENT}; font-weight: 600;")
             self.lbl_update_status.setText(
+                tr("发现 {version} 的新构建", version=ver_tag)
+                if res.latest_version == res.current_version else
                 tr("发现新版本 {latest}（当前 v{current}）", latest=ver_tag, current=res.current_version)
             )
             self.btn_download_update.setText(tr("一键下载并更新"))
@@ -1571,6 +1573,12 @@ class SettingsDialog(QDialog):
             changed.update({k: payload[k] for k in options})
         extras = self.toolbar_options.commit_extras()
         changed.update(extras)
+        persisted = dict(payload, **extras)
+        persisted["appearance"] = dict(app_dict)
+        persisted.pop("display_preset", None)
+        if settings.update(persisted) is False:
+            QMessageBox.warning(self, tr("设置"), tr("无法保存设置，请检查文件权限和可用空间后重试。"))
+            return {}
         self._applied = dict(payload)
         payload.update(extras)
         self._loaded_preset = payload["display_preset"]
@@ -1578,7 +1586,6 @@ class SettingsDialog(QDialog):
         payload["appearance"] = dict(app_dict)
 
         prev_lang = i18n.get_language()
-        settings.update({k: v for k, v in payload.items() if k != "display_preset"})
         if payload["language"] != prev_lang:
             i18n.set_language(payload["language"], persist=False)
         self.settings_applied.emit(changed)

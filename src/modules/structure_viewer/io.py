@@ -81,7 +81,7 @@ def read_xyz(text: str) -> Structure:
 
 def write_xyz(struct: Structure, path: str | Path, comment: str = "") -> None:
     import file_output
-    file_output.export_text(path, struct.to_xyz(comment), overwrite=True)
+    file_output.export_text(path, struct.to_xyz(comment), overwrite=True).require_success()
 
 
 # ── ORCA .out 几何 ────────────────────────────────────────────────────

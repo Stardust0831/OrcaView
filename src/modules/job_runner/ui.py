@@ -2387,6 +2387,11 @@ class JobRunnerWindow(
             err_term = err_term or job.state in FAILURES
         if job and job.state in FAILURES:
             dot, txt, fg, bg, bd = (T.DANGER, status_text(job.state), T.DANGER, T.SURFACE, T.DANGER)
+        elif job and job.state in {"PENDING", "RUNNING", "SUSPENDED", "FINISHING"}:
+            label = status_text(job.state)
+            if terminated or err_term:
+                label += tr(" · 待核对输出")
+            dot, txt, fg, bg, bd = (T.ACCENT, label, T.TEXT, T.ACCENT_SOFT, T.ACCENT_BORDER)
         elif job and not err_term and not terminated:
             dot, txt, fg, bg, bd = (T.ACCENT, status_text(job.state), T.TEXT, T.ACCENT_SOFT, T.ACCENT_BORDER)
         elif running:

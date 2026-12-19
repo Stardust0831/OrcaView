@@ -576,4 +576,8 @@ class ThermoDialog(QDialog):
         if not path:
             return
         fmt = file_output.normalize_format("", path)
-        file_output.export_table(path, headers, rows, fmt=fmt, overwrite=True)
+        result = file_output.export_table(path, headers, rows, fmt=fmt, overwrite=True)
+        if not result.ok:
+            from PySide6.QtWidgets import QMessageBox
+            from core.i18n import tr as translate
+            QMessageBox.warning(self, translate("导出失败"), result.message)

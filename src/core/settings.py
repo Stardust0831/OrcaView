@@ -172,12 +172,19 @@ def _quarantine(p: str) -> None:
         pass
 
 
-def _load_data() -> dict:
+_settings_lock = threading.RLock()
+
+
+def _load_data(*, strict=False) -> dict:
     p = _path()
     try:
         st = os.stat(p)
-        key = (p, st.st_mtime_ns, st.st_size)
+        key = (p, st.st_mtime_ns, st.st_size, st.st_ino)
+    except FileNotFoundError:
+        return {}
     except OSError:
+        if strict:
+            raise
         return {}
     if _CACHE["key"] == key and isinstance(_CACHE["data"], dict):
         return dict(_CACHE["data"])
@@ -185,6 +192,8 @@ def _load_data() -> dict:
         with open(p, "r", encoding="utf-8-sig") as fh:
             data = json.load(fh)
     except OSError:
+        if strict:
+            raise
         return {}
     except (ValueError, UnicodeDecodeError):   # JSONDecodeError 是 ValueError 的子类
         _quarantine(p)
@@ -232,19 +241,29 @@ def get(key: str, default=None):
     return _DEFAULTS.get(key, default)
 
 
-def set(key: str, value) -> None:  # noqa: A001 —— 对外 API 就叫 set
-    """写一个设置（立即原子落盘）。"""
-    update({key: value})
+def set(key: str, value) -> bool:  # noqa: A001
+    return update({key: value})
 
 
-def update(values: dict) -> None:
-    """Save one preferences transaction without rewriting the file for each control."""
-    data = _load_data()
-    if all(key in data and data[key] == val for key, val in values.items()):
-        return
-    data.update(values)
-    data["defaults_rev"] = _DEFAULTS_REV
-    _write_data(data)
+def update(values: dict) -> bool:
+    """Serialize read-modify-write across threads and independent application windows."""
+    from PySide6.QtCore import QLockFile
+    with _settings_lock:
+        try:
+            lock = QLockFile(_path() + ".lock")
+            if not lock.tryLock(500):
+                return False
+            try:
+                data = _load_data(strict=True)
+                if all(key in data and data[key] == val for key, val in values.items()):
+                    return True
+                data.update(values)
+                data["defaults_rev"] = _DEFAULTS_REV
+                return _write_data(data)
+            finally:
+                lock.unlock()
+        except OSError:
+            return False
 
 
 def data_root() -> str:

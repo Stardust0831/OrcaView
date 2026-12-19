@@ -408,6 +408,7 @@ TASKS: list[tuple[str, str, str]] = [
     ("激发态 TD-DFT", "", "tddft"),
     ("核磁共振 NMR", "NMR", "nmr"),
     (tr("数值频率 NumFreq"), "NumFreq", "numfreq"),
+    (tr("优化 + 数值频率 Opt NumFreq"), "Opt NumFreq", "optnumfreq"),
     ("过渡态路径 NEB-TS", "NEB-TS", "neb"),
     (tr("爬坡弹性带 NEB-CI"), "NEB-CI", "nebci"),
     (tr("笛卡尔优化 COpt"), "COpt", "copt"),
@@ -704,7 +705,7 @@ TASK_METHOD_TEMPLATES: dict[str, list[tuple[str, dict]]] = {
 }
 
 _TASK_TEMPLATE_FAMILY: dict[str, str] = {
-    "opt": "opt", "optfreq": "opt", "copt": "opt", "lopt": "opt", "lopth": "opt",
+    "opt": "opt", "optfreq": "opt", "optnumfreq": "opt", "copt": "opt", "lopt": "opt", "lopth": "opt",
     "scan": "opt", "optmecp": "opt",
     "sp": "sp",
     "freq": "freq", "numfreq": "freq",

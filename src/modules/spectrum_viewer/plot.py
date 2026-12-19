@@ -77,10 +77,10 @@ def to_transmittance(ys: np.ndarray, ref_max: float | None = None) -> np.ndarray
 def export_xy(xs: np.ndarray, ys: np.ndarray, path: str) -> None:
     import file_output
     rows = [[f"{float(x):.6f}", f"{float(y):.6e}"] for x, y in zip(xs, ys)]
-    file_output.export_table(path, ["x", "y"], rows, fmt="txt", overwrite=True)
+    file_output.export_table(path, ["x", "y"], rows, fmt="txt", overwrite=True).require_success()
 
 
 def export_peaks(peaks: list[tuple[float, float]], path: str) -> None:
     import file_output
     rows = [[f"{float(x):.6f}", f"{float(y):.6e}"] for x, y in peaks]
-    file_output.export_table(path, ["x", "intensity"], rows, fmt="txt", overwrite=True)
+    file_output.export_table(path, ["x", "intensity"], rows, fmt="txt", overwrite=True).require_success()

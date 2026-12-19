@@ -52,6 +52,10 @@ def _read_text(path: str | Path) -> str:
 def parse(path: str | Path) -> dict:
     """文件 -> JSON 合同（唯一入口）。"""
     text = _read_text(path)
+    from core.textio import JOB_MARKER_RE
+    starts = [m.start() for m in JOB_MARKER_RE.finditer(text) if int(m[1]) > 1]
+    if starts:
+        text = text[starts[-1]:]
     return parse_output(text, str(path)).to_dict()
 
 

@@ -8,6 +8,9 @@ ORCA 输出常见三种编码：UTF-8（含 BOM）、Windows PowerShell 重定�
 from __future__ import annotations
 
 from pathlib import Path
+import re
+
+JOB_MARKER_RE = re.compile(r"\${4,}\s*JOB NUMBER\s+(\d+)\s*\${2,}")
 
 __all__ = ["detect_encoding", "decode_bytes", "read_text", "char_width", "encode_needle",
            "file_contains"]

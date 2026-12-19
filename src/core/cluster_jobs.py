@@ -225,7 +225,9 @@ def merge_jobs(previous, current):
                 old, state="UNKNOWN", reason=tr("队列中未找到，等待历史记录"))
     for jid, job in current.items():
         old = previous.get(jid)
-        if old and not job.output and job.name == old.name:
+        if (old and not job.output and job.name == old.name
+                and (not job.directory or job.directory == old.directory)
+                and not (old.state in FINISHED and job.state not in FINISHED)):
             job = replace(job, output=old.output, directory=job.directory or old.directory)
         result[jid] = job
     return result

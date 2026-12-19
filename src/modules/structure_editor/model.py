@@ -166,12 +166,21 @@ class Structure:
         """
         n = self.n_atoms
         pairs: set[tuple[int, int]] = set()
-        for i in range(n):
-            ri = covalent_radius(self.atoms[i].symbol)
-            for j in range(i + 1, n):
-                d = self.distance(i, j)
-                if min_length <= d <= scale * (ri + covalent_radius(self.atoms[j].symbol)):
-                    pairs.add(self._key(i, j))
+        # A cell spans the maximum possible cutoff. Only 26 adjacent cells
+        # and the cell itself can contribute to the next atom's neighbours.
+        from itertools import product
+        from math import floor
+        radii = [covalent_radius(a.symbol) for a in self.atoms]
+        width = max(1e-6, 2 * scale * max(radii, default=0))
+        bins = {}
+        offsets = tuple(product((-1, 0, 1), repeat=3))
+        for j, atom in enumerate(self.atoms):
+            x, y, z = (floor(v / width) for v in atom.position)
+            for dx, dy, dz in offsets:
+                for i in bins.get((x+dx, y+dy, z+dz), ()):
+                    if min_length <= self.distance(i, j) <= scale * (radii[i] + radii[j]):
+                        pairs.add((i, j))
+            bins.setdefault((x, y, z), []).append(j)
         for k, order in self._bond_overrides.items():
             if order > 0:
                 pairs.add(k)
@@ -245,9 +254,21 @@ class Structure:
     def clear_bond_overrides(self) -> None:
         self._bond_overrides.clear()
 
+    def _adjacency(self):
+        # Coordinates are also mutable through Atom. Never rely on edit counters.
+        key = (tuple((a.symbol, a.x, a.y, a.z) for a in self.atoms),
+               tuple(self._bond_overrides.items()))
+        if getattr(self, "_adj_key", None) != key:
+            adj = {i: [] for i in range(self.n_atoms)}
+            for bond in self.bonds():
+                adj[bond.i].append(bond.j)
+                adj[bond.j].append(bond.i)
+            self._adj_key, self._adj = key, adj
+        return self._adj
+
     def neighbors(self, i: int) -> list[int]:
         """原子 i 的成键邻居下标（按有效键）。"""
-        return [b.j if b.i == i else b.i for b in self.bonds() if i in (b.i, b.j)]
+        return list(self._adjacency().get(i, ()))
 
     def copy(self) -> "Structure":
         """深拷贝（撤销/重做用快照）。"""
@@ -311,9 +332,10 @@ class Structure:
         """从 root 出发、不经过 exclude 的连通原子集合（按有效键，二面角旋转用）。"""
         seen: set[int] = {root}
         stack = [root]
+        adj = self._adjacency()
         while stack:
             i = stack.pop()
-            for j in self.neighbors(i):
+            for j in adj.get(i, ()):
                 if j == exclude or j in seen:
                     continue
                 seen.add(j)
@@ -325,7 +347,7 @@ class Structure:
         excl = set(exclude)
         excl.discard(root)
         result: set[int] = {root}
-        adj = {idx: self.neighbors(idx) for idx in range(len(self.atoms))}
+        adj = self._adjacency()
         for nb in adj.get(root, ()):
             if nb in excl or nb in result:
                 continue

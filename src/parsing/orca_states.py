@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+from core.textio import JOB_MARKER_RE
 
 _NUM = r"[-+]?\d+(?:\.\d*)?(?:[EeDd][-+]?\d+)?"
 _EH_KCAL = 627.509474
@@ -190,7 +191,7 @@ JOB_FLAGS: tuple[tuple[str, str], ...] = (
     ("tddft", "ABSORPTION SPECTRUM VIA"), ("nmr", "CHEMICAL SHIELDING SUMMARY"),
     ("casscf", "CASSCF RESULTS"), ("thermo", "THERMOCHEMISTRY"),
 )
-JOB_MARKER_RE = re.compile(r"\${4,}\s*JOB NUMBER\s+(\d+)\s*\${2,}")
+
 _ENERGY_RE = re.compile(rf"FINAL SINGLE POINT ENERGY\s+({_NUM})")
 
 

@@ -21,6 +21,8 @@ class SubmissionMixin:
             )
         if len(self._jobs) <= 1:
             summary = self.summary_edit.toPlainText().rstrip("\n")
+            if re.search(r"(?im)^[ \t]*(?:\*[ \t]*(?:xyzfile|xyz|int|gzmt)\b|%coords\b)", summary):
+                return summary + "\n"
             if "# <<< TEMPLATE_GEOMETRY >>>" in summary:
                 return render_raw_template(summary, self._jobs[0], self.structure)
             geom = build_geometry(self._jobs[0], self.structure)
@@ -52,6 +54,11 @@ class SubmissionMixin:
         return expanded + "\n"
 
     def _validate_all_jobs(self) -> bool:
+        if getattr(self, "_echo_conflict", False):
+            from PySide6.QtWidgets import QMessageBox
+            from core.i18n import tr
+            QMessageBox.warning(self, tr("请核对原文"), tr("无法无损同步。请手动编辑原文，或重新同步以按表单生成。"))
+            return False
         self._sync_active_job()
         for idx, cfg in enumerate(self._jobs):
             from .keyword_parameters import inline_parameters
@@ -86,6 +93,7 @@ class SubmissionMixin:
         """导出当前输入构建器完整配置快照，供同一文件下次打开时原样恢复。"""
         self._sync_active_job()
         return {
+            "session_input": self.summary_edit.toPlainText() if self._verbatim_input else None,
             "n_atoms": self.n_atoms,
             "orca_version": self.current_orca_version(),
             "jobs": copy.deepcopy(self._jobs),
@@ -100,6 +108,10 @@ class SubmissionMixin:
 
     def _persist_job_memory(self, *, extra_paths: list[str] | None = None) -> dict:
         state = self.export_memory_state()
+        if state.pop("session_input", None):
+            # Never restore another structure's literal coordinates from disk.
+            state["raw_summary"] = ""
+            state["summary_user_edited"] = False
         targets: list[str] = []
         if self._memory_source_path:
             targets.append(self._memory_source_path)

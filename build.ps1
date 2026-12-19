@@ -463,6 +463,7 @@ coll = COLLECT(
     if ($isOnedir) {
         # 第一级零风险后置裁剪：移除 PySide6 hook 隐式带入的未用 QML/Quick/PDF/Network/TLS/冷门图像插件与非中文翻译
         $internalDir = Join-Path $package "_internal"
+        [IO.File]::WriteAllText((Join-Path $internalDir "BUILD_ID"), [DateTime]::UtcNow.Ticks.ToString(), [Text.Encoding]::ASCII)
         $qtDir = Join-Path $internalDir "PySide6"
         if (Test-Path $qtDir) {
             $pruneRel = @(

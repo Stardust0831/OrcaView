@@ -161,7 +161,7 @@ def pack_sfx_exe(
     if not chunks:
         raise ValueError("Empty archive stream")
 
-    max_workers = workers if workers is not None else max(1, min(len(chunks), (os.cpu_count() or 4)))
+    max_workers = workers if workers is not None else max(1, min(2, len(chunks), (os.cpu_count() or 1)))
     if max_workers == 1 or len(chunks) == 1:
         comp_chunks = [_compress_chunk_win32(c, alg_id) for c in chunks]
     else:

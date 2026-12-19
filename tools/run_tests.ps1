@@ -47,8 +47,32 @@ Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
 
 if (-not $SkipNative) {
     Write-Host "== unittest src/app (native OpenGL) =="
-    & $Python -m unittest discover -s (Join-Path $src "app") -t $src -p "test_*.py"
-    if ($LASTEXITCODE -ne 0) { $failed += "src/app" }
+    # Qt holds native GL resources until process exit on some drivers.
+    # Discover every test once and release the graphics context between batches.
+    $discover = @"
+import sys, unittest
+def ids(suite):
+    for test in suite:
+        if isinstance(test, unittest.TestSuite):
+            yield from ids(test)
+        else:
+            yield test.id()
+loader = unittest.TestLoader()
+suite = loader.discover('src/app', top_level_dir='src')
+if loader.errors:
+    sys.exit(chr(10).join(loader.errors))
+print(chr(10).join(ids(suite)))
+"@
+    $cases = @(& $Python -c $discover)
+    if ($LASTEXITCODE -ne 0 -or $cases.Count -eq 0) {
+        $failed += "src/app discovery"
+    } else {
+        for ($i = 0; $i -lt $cases.Count; $i += 4) {
+            $batch = @($cases[$i..([Math]::Min($i + 3, $cases.Count - 1))])
+            & $Python -m unittest @batch
+            if ($LASTEXITCODE -ne 0) { $failed += "src/app batch $i" }
+        }
+    }
 }
 
 if ($failed.Count -gt 0) {

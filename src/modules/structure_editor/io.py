@@ -82,9 +82,90 @@ def read_xyz(text: str) -> Structure:
     return Structure(last_atoms)
 
 
+
+def _replace_geometry(text, struct, ext, frame_index):
+    """Replace only plain, unambiguous coordinates. Preserve headers, comments and other frames."""
+    lines = text.splitlines(keepends=True)
+    nl = "\r\n" if "\r\n" in text else "\n"
+    if ext == ".inp":
+        blocks = [i for i, line in enumerate(lines)
+                  if re.match(r"(?i)^\s*\*\s*xyz\s+[-+]?\d+\s+\d+\s*(?:#.*)?$", line)]
+        if len(blocks) != 1 or re.search(r"(?im)^\s*(?:\$new_job|\*\s*(?:xyzfile|int)|%coords\b)", text):
+            raise ValueError
+        start = blocks[0] + 1
+        end = next(i for i in range(start, len(lines)) if lines[i].strip().startswith("*"))
+    elif ext == ".xyz":
+        frames = []
+        i = 0
+        while i < len(lines):
+            if not lines[i].strip():
+                i += 1
+                continue
+            n = int(lines[i].strip())
+            if n <= 0 or i+2+n > len(lines):
+                raise ValueError
+            frames.append(i)
+            i += 2+n
+        idx = frames[frame_index if frame_index is not None else -1]
+        start, end = idx+2, idx+2+int(lines[idx])
+    else:
+        raise ValueError
+    rows = [i for i in range(start, end) if lines[i].strip() and not lines[i].lstrip().startswith("#")]
+    pattern = rf"(\s*[A-Za-z]{{1,3}}(?:\(\d+\))?\s+)({_FLOAT})\s+({_FLOAT})\s+({_FLOAT})([ \t]*(?:#.*)?(?:\r?\n)?)"
+    matches = [re.fullmatch(pattern, lines[i]) for i in rows]
+    if not all(matches):
+        raise ValueError
+    same = len(rows) == struct.n_atoms and all(
+        m[1].strip().split("(")[0].lower() == a.symbol.lower() for m,a in zip(matches, struct.atoms))
+    if same:
+        for i,m,a in zip(rows,matches,struct.atoms):
+            if any(abs(float(m[k+2].replace("D","E").replace("d","e"))-v)>1e-12
+                   for k,v in enumerate(a.position)):
+                lines[i] = m[1] + "  ".join(f"{v:.10f}" for v in a.position) + m[5]
+    else:
+        if len(rows) != end-start or any("(" in m[1] or "#" in m[5] for m in matches):
+            raise ValueError
+        if ext == ".inp" and re.search(r"(?im)^\s*%(?:geom|coords|frag|constraints|plots|basis)\b", text):
+            raise ValueError
+        if ext == ".xyz":
+            if len(frames) > 1:
+                raise ValueError
+            lines[idx] = str(struct.n_atoms)+nl
+        lines[start:end] = [f"{a.symbol}  {a.x:.10f}  {a.y:.10f}  {a.z:.10f}{nl}" for a in struct.atoms]
+    return "".join(lines)
+
+
+def save_structure(struct, target, source, meta=None, frame_index=None):
+    import file_output
+    target = Path(target)
+    ext = target.suffix.lower()
+    original = Path(source) if source else None
+    if original and original.is_file() and ext == original.suffix.lower() and ext in (".inp", ".xyz"):
+        overwrite_source = target.resolve() == original.resolve()
+        try:
+            raw = original.read_bytes()
+            text = raw.decode("utf-8")
+            updated = _replace_geometry(text.removeprefix("\ufeff"), struct, ext, frame_index)
+            if text.startswith("\ufeff"):
+                updated = "\ufeff" + updated
+        except (ValueError, StopIteration, IndexError):
+            if not overwrite_source:
+                if ext == ".inp":
+                    return write_inp(struct, target, parse_data=meta)
+                return write_xyz(struct, target)
+            raise OSError(tr("无法安全替换原文件的坐标，请将当前结构另存为新文件。")) from None
+        if updated != text or not overwrite_source:
+            file_output.export_text(target, updated, overwrite=True).require_success()
+    elif ext == ".inp":
+        write_inp(struct, target, parse_data=meta)
+    elif ext == ".xyz":
+        write_xyz(struct, target)
+    else:
+        raise OSError(tr("请选择 .inp 或 .xyz 文件。"))
+
 def write_xyz(struct: Structure, path: str | Path, comment: str = "") -> None:
     import file_output
-    file_output.export_text(path, struct.to_xyz(comment), overwrite=True)
+    file_output.export_text(path, struct.to_xyz(comment), overwrite=True).require_success()
 
 
 def write_inp(struct: Structure, path: str | Path,
@@ -111,7 +192,7 @@ def write_inp(struct: Structure, path: str | Path,
         lines.append(f"{a.symbol:<3s}  {a.x:14.8f}  {a.y:14.8f}  {a.z:14.8f}")
     lines.append("*")
     lines.append("")
-    file_output.export_inp(path, "\n".join(lines), overwrite=True)
+    file_output.export_inp(path, "\n".join(lines), overwrite=True).require_success()
 
 
 # ── ORCA .out 几何 ────────────────────────────────────────────────────

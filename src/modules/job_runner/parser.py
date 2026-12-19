@@ -2500,6 +2500,7 @@ class OutMonitor:
         self._pending_bytes = b""
         self._file_id: tuple[int, int] | None = None
         self._last_mtime_ns: int = -1
+        self._tail_sample = b""
         self._head_sample: bytes = b""
         self._chunks: list[str] = []
         self._text = ""
@@ -2533,6 +2534,7 @@ class OutMonitor:
         self._pending_bytes = b""
         self._file_id = None
         self._last_mtime_ns = -1
+        self._tail_sample = b""
         self._head_sample = b""
         self._chunks.clear()
         self._retained = 0
@@ -2565,12 +2567,14 @@ class OutMonitor:
             # 文件被同名原子替换（新 inode）
             self.reset()
             was_reset = True
-        elif self.offset > 0 and self._head_sample and mtime_ns != self._last_mtime_ns:
+        elif self.offset > 0 and self._head_sample and (size > self.offset or mtime_ns != self._last_mtime_ns):
             # 检测覆盖重写后恰巧 >= 原长度的等长/更长替换
             try:
                 with open(self.path, "rb") as fh_chk:
                     cur_head = fh_chk.read(len(self._head_sample))
-                if cur_head != self._head_sample:
+                    fh_chk.seek(self.offset - len(self._tail_sample))
+                    cur_tail = fh_chk.read(len(self._tail_sample))
+                if size == self.offset or cur_head != self._head_sample or cur_tail != self._tail_sample:
                     self.reset()
                     was_reset = True
             except OSError:
@@ -2596,6 +2600,7 @@ class OutMonitor:
                         break
                     if self.offset == 0 and not self._head_sample:
                         self._head_sample = chunk[:256]
+                    self._tail_sample = (self._tail_sample + chunk[-4096:])[-4096:]
                     self.offset += len(chunk)
                     remaining -= len(chunk)
                     read_any = True

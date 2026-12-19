@@ -475,7 +475,7 @@ def write_gaussian_cube(path: str | Path, symbols: list[str], coords: np.ndarray
         line_parts.append("%13.5E" * rem_cols)
     row_fmt = "\n".join(line_parts) + "\n"
     buf.writelines(row_fmt % tuple(row) for row in vals.tolist())
-    file_output.export_cube(out_path, buf.getvalue(), overwrite=True)
+    file_output.export_cube(out_path, buf.getvalue(), overwrite=True).require_success()
     return out_path
 
 

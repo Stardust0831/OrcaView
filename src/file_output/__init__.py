@@ -50,6 +50,11 @@ class OutputResult:
     fmt: str = ""
     message: str = ""
 
+    def require_success(self):
+        if not self.ok:
+            raise OSError(self.message)
+        return self
+
 
 def normalize_format(fmt: str, path: str | Path = "") -> str:
     """规范化格式名，缺省时从路径扩展名推断。"""
@@ -93,9 +98,6 @@ def _atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> int:
                 if attempt == 5:
                     raise
                 time.sleep(0.05 * (attempt + 1))
-    except OSError:
-        # 兜底直写（部分虚拟 / 网络文件系统不允许 replace）
-        path.write_bytes(data)
     finally:
         if tmp.exists():
             try:
@@ -345,8 +347,11 @@ def _export_xyz_impl(dest: Path, payload: Any) -> OutputResult:
 
 def dispatch(req: OutputRequest) -> OutputResult:
     """统一文件输出调度入口。"""
-    dest = resolve_output_path(req.path, overwrite=req.overwrite,
-                               auto_increment=req.auto_increment)
+    try:
+        dest = resolve_output_path(req.path, overwrite=req.overwrite,
+                                   auto_increment=req.auto_increment)
+    except OSError as exc:
+        return OutputResult(False, str(req.path), 0, req.fmt, str(exc))
     kind = req.kind.strip().lower()
     fmt = normalize_format(req.fmt, dest)
     try:
@@ -373,8 +378,11 @@ def dispatch(req: OutputRequest) -> OutputResult:
             n = _atomic_write_text(dest, str(req.payload))
             return OutputResult(True, str(dest), n, fmt or "txt", "写出文本成功")
         return OutputResult(False, str(dest), 0, fmt, f"未知输出类型：{kind}")
+    except PermissionError:
+        from core.i18n import tr
+        return OutputResult(False, str(dest), 0, fmt, tr("目标文件不可写。请检查权限或另存为新文件。"))
     except Exception as exc:  # noqa: BLE001
-        return OutputResult(False, str(dest), 0, fmt, f"写出失败：{exc}")
+        return OutputResult(False, str(dest), 0, fmt, str(exc))
 
 
 # ---------------------------------------------------------------- 便捷函数

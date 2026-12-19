@@ -1093,13 +1093,17 @@ class ChargeAnalysisWidget(QWidget):
         if not path:
             return
         fmt = "txt" if path.lower().endswith(".txt") else "csv"
-        file_output.export_table(
+        result = file_output.export_table(
             path,
             ["AtomIndex(1-based)", "Element", "Charge(e)", "Spin"],
             [[_atom_zero_index(key, r, i) + 1, r.get("element", ""), r.get("charge", 0.0), r.get("spin", "")]
              for i, r in enumerate(rows)],
             fmt=fmt, overwrite=True,
         )
+        if not result.ok:
+            from PySide6.QtWidgets import QMessageBox
+            from core.i18n import tr as translate
+            QMessageBox.warning(self, translate("导出失败"), result.message)
 
 
 def build_widget(doc: dict | None = None, parent=None) -> ChargeAnalysisWidget:

@@ -128,6 +128,33 @@ class RemoteTests(unittest.TestCase):
         ui._timer.start.assert_not_called()
 
 class RemoteQueueTests(unittest.TestCase):
+    def test_same_header_and_size_replaced(self):
+        import tempfile
+        import os
+        from .parser import OutMonitor
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td, "job.out")
+            old = b"x"*512 + b"\nFINAL SINGLE POINT ENERGY  -12.345\n****ORCA TERMINATED NORMALLY****\n"
+            p.write_bytes(old)
+            m = OutMonitor(p)
+            self.assertTrue(m.read_new())
+            self.assertTrue(m.snapshot()["terminated"])
+            mt = p.stat().st_mtime_ns
+            p.write_bytes(old.replace(b"12.345", b"13.456").replace(b"NORMALLY", b"        "))
+            os.utime(p, ns=(mt, mt+2000000000))
+            self.assertTrue(m.read_new())
+            self.assertFalse(m.snapshot()["terminated"])
+            self.assertEqual(m.snapshot()["energy"], -13.456)
+
+    def test_scheduler_overrides_stale_completed_log(self):
+        from core.cluster_jobs import Job, status_text
+        from .ui import JobRunnerWindow
+        monitor = MagicMock()
+        for state in ("PENDING", "RUNNING", "TIMEOUT", "FAILED"):
+            monitor._scheduler_job = Job("17", state, "water")
+            JobRunnerWindow._update_header_footer(monitor, {"terminated": True}, {}, False)
+            self.assertIn(status_text(state), monitor._lbl_status_pill.setText.call_args.args[0])
+
     def test_no_output_scheduler_failure_and_deferred_success(self):
         from PySide6.QtWidgets import QApplication
         from modules.job_runner import JobRunnerWindow

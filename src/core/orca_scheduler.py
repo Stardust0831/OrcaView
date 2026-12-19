@@ -70,44 +70,51 @@ def parse_inp_resources(inp_path: str | Path) -> tuple[int, int]:
     return _resource_peaks(inp_path)[:2]
 
 
-def apply_resource_override(inp_text: str, nprocs: int, maxcore_mb: int) -> str:
-    """将覆写的核数与内存按单步或 `$new_job` 分段安全写入 `.inp` 文本（仅清理 `!` 行上的 PAL<n>，不触碰文件名或注释）。"""
-    def _clean_bang_pal(line: str) -> str:
-        stripped = line.lstrip()
-        if not stripped.startswith("!"):
-            return line
-        code, sep, comment = line.partition("#")
-        cleaned = re.sub(r"(?i)(?<![\w.-])PAL\d+\b", "", code)
-        cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
-        return f"{cleaned}{sep}{comment}" if sep else cleaned
-
-    def _patch_section(sec: str) -> str:
-        if not sec.strip():
-            return sec
-        s_out = re.sub(
-            r"(?ims)^[ \t]*%pal\b(?:[^\r\n#]*?\bend\b[ \t]*\r?\n?|[\s\S]*?^[ \t]*end\b[ \t]*\r?\n?)",
-            "",
-            sec,
-        )
-        s_out = re.sub(r"(?im)^[ \t]*%maxcore\s+\d+[^\r\n]*\r?\n?", "", s_out)
-        lines = [_clean_bang_pal(ln) for ln in s_out.splitlines(keepends=True)]
-        header = f"%pal nprocs {int(nprocs)} end\n%maxcore {int(maxcore_mb)}\n"
-        insert_at = 0
-        for idx, ln in enumerate(lines):
-            if ln.lstrip().startswith("!"):
-                insert_at = idx + 1
-                break
-        lines.insert(insert_at, header)
-        return "".join(lines)
-
-    parts = re.split(r"(?im)(^[ \t]*\$new_job\b[^\r\n]*\r?\n?)", inp_text)
-    rebuilt: list[str] = []
-    for idx, chunk in enumerate(parts):
-        if idx % 2 == 1:
-            rebuilt.append(chunk)
+def patch_resources(section: str, cores=None, memory=None) -> str:
+    """Patch only active numeric values. Never match across another input block."""
+    additions = []
+    if cores is not None:
+        pal = re.compile(r"(?im)^[ \t]*%pal\b")
+        route = re.compile(r"(?i)(?<!\S)PAL\d+(?=\s|$)")
+        lines = []
+        for line in section.splitlines(keepends=True):
+            if line.lstrip().startswith("!"):
+                code, sep, comment = line.partition("#")
+                line = route.sub("", code) + sep + comment
+            lines.append(line)
+        section = "".join(lines)
+        if pal.search(section):
+            masked = re.sub(r"#[^\n]*", lambda m: " " * len(m[0]), section)
+            for start in reversed(list(pal.finditer(masked))):
+                end = re.search(r"(?im)\bend\b|^[ \t]*[%*!$]", masked[start.end():])
+                if not end or end[0].lower() != "end":
+                    raise ValueError(tr("无法安全修改 %pal，请检查输入。"))
+                stop = start.end() + end.start()
+                positions = list(re.finditer(r"(?i)\bnprocs\s+(\d+)\b", masked[start.end():stop]))
+                if not positions:
+                    section = section[:stop] + f" nprocs {int(cores)} " + section[stop:]
+                for m in reversed(positions):
+                    a,b = m.span(1)
+                    section = section[:start.end()+a] + str(int(cores)) + section[start.end()+b:]
         else:
-            rebuilt.append(_patch_section(chunk))
-    return "".join(rebuilt)
+            additions.append(f"%pal nprocs {int(cores)} end")
+    if memory is not None:
+        section, count = re.subn(r"(?im)^([ \t]*%maxcore\s+)\d+\b",
+                                  lambda m: m[1] + str(int(memory)), section)
+        if not count:
+            additions.append(f"%maxcore {int(memory)}")
+    if additions:
+        pos = re.search(r"(?m)^[ \t]*![^\n]*(?:\n|$)", section)
+        at = pos.end() if pos else 0
+        sep = "\n" if at and section[at-1] != "\n" else ""
+        section = section[:at] + sep + "\n".join(additions) + "\n" + section[at:]
+    return section
+
+
+def apply_resource_override(inp_text: str, nprocs: int, maxcore_mb: int) -> str:
+    parts = re.split(r"(?im)(^[ \t]*\$new_job\b[^\r\n]*\r?\n?)", inp_text)
+    return "".join(patch_resources(part, nprocs, maxcore_mb) if i % 2 == 0 and part.strip()
+                   else part for i, part in enumerate(parts))
 
 
 def find_orca_exe() -> str | None:

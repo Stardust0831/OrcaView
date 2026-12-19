@@ -25,6 +25,32 @@ def _make_zip_bytes(entries: dict[str, bytes]) -> bytes:
 
 
 class UpdaterTests(unittest.TestCase):
+    def test_win_rebuild_and_platform_selection(self):
+        import sys
+        def release(ver, name, stamp):
+            return dict(tag_name=ver, body=f"<!-- ov-win-build:{stamp} -->", assets=[dict(
+                name=name, browser_download_url="https://github.com/supereigen/OrcaView/releases/download/"+ver+"/"+name)])
+        items = [release("v1.1.2", "ov-linux64-setup.tar.gz", 2),
+                 release("v1.1.1", "ov-win64-setup.exe", 7)]
+        with tempfile.TemporaryDirectory() as td, patch.object(sys, "frozen", True, create=True), \
+                patch.object(sys, "_MEIPASS", td, create=True):
+            for stamp, expected in [(6, True), (7, False), (8, False)]:
+                Path(td, "BUILD_ID").write_text(str(stamp))
+                r = updater.select_release_from_payload(items, "1.1.1", platform="win32")
+                self.assertEqual(r.latest_version, "1.1.1")
+                self.assertEqual(r.has_update, expected)
+            self.assertTrue(updater.is_newer_version("1.1.1", "1.10.1"))
+            self.assertFalse(updater.select_release_from_payload(items[:1], "1.0.9", platform="win32").has_update)
+
+    def test_settings_read_failure_cannot_replace_other_preferences(self):
+        from core import settings
+        with tempfile.TemporaryDirectory() as td, patch.object(settings, "_PATH", str(Path(td,"settings.json"))):
+            self.assertTrue(settings.update({"startup_preferences_seen": True, "editor_toolbar_confirmed": True}))
+            with patch("builtins.open", side_effect=PermissionError), patch.dict(settings._CACHE, key=None):
+                self.assertFalse(settings.update({"last_dir":"x"}))
+            self.assertTrue(settings.get("startup_preferences_seen"))
+            self.assertTrue(settings.get("editor_toolbar_confirmed"))
+
     def test_version_parsing_and_comparison(self):
         self.assertTrue(updater.is_newer_version("1.0.6", "1.0.5"))
         self.assertTrue(updater.is_newer_version("v1.0.10", "1.0.9"))

@@ -100,6 +100,9 @@ def is_newer_version(remote: str, current: str) -> bool:
     """判断远端版本号是否严格高于当前版本号。"""
     r_nums, r_final, r_suf = parse_version(remote)
     c_nums, c_final, c_suf = parse_version(current)
+    # Two early Windows previews used the mistaken 1.10.x numbering.
+    if c_nums in ((1, 10, 0), (1, 10, 1)) and (1, 1, 0) <= r_nums < (1, 10, 0):
+        return True
     if not r_nums or not c_nums:
         return False
     width = max(len(r_nums), len(c_nums))
@@ -170,7 +173,7 @@ def select_preferred_asset(
         hit = _find(pred)
         if hit is not None:
             return hit
-    return items[0]
+    return None
 
 
 def _winhttp_request(
@@ -413,6 +416,19 @@ def select_release_from_payload(
     if not isinstance(releases_json, list):
         raise UpdateError(tr("服务器返回格式异常"))
 
+    plat = platform or sys.platform
+    def compatible(asset):
+        if not isinstance(asset, dict):
+            return False
+        name = str(asset.get("name", "")).lower()
+        try:
+            validate_github_url(str(asset.get("browser_download_url") or ""))
+        except UpdateError:
+            return False
+        if plat == "win32":
+            return "win64" in name and name.endswith(("-setup.exe", "-portable.zip"))
+        return plat.startswith("linux") and "linux64" in name and name.endswith(".tar.gz")
+
     candidates: list[dict] = []
     for rel in releases_json:
         if not isinstance(rel, dict) or rel.get("draft"):
@@ -423,7 +439,9 @@ def select_release_from_payload(
         nums, _, _ = parse_version(ver_raw)
         if not nums:
             continue
-        candidates.append(rel)
+        assets = [a for a in (rel.get("assets") or []) if compatible(a)]
+        if assets:
+            candidates.append(dict(rel, assets=assets))
 
     if not candidates:
         return UpdateCheckResult(
@@ -477,6 +495,17 @@ def select_release_from_payload(
     latest_clean = best_ver.lstrip("vV").strip()
     has_upd = is_newer_version(latest_clean, current_version)
     pref = select_preferred_asset(parsed_assets, platform=platform, install_mode=install_mode)
+    notes = str(best.get("body") or "").strip()
+    marker = re.search(r"<!-- ov-win-build:(\d+) -->", notes)
+    if marker:
+        notes = notes.replace(marker[0], "").strip()
+        if (plat == "win32" and pref and latest_clean == current_version.lstrip("vV")
+                and getattr(sys, "frozen", False)):
+            try:
+                local = int((Path(sys._MEIPASS) / "BUILD_ID").read_text("ascii").strip())
+                has_upd = int(marker[1]) > local
+            except (AttributeError, ValueError, OSError):
+                pass
     return UpdateCheckResult(
         current_version=current_version,
         latest_version=latest_clean,
@@ -484,7 +513,7 @@ def select_release_from_payload(
         is_prerelease=bool(best.get("prerelease")),
         release_name=str(best.get("name") or best_ver or latest_clean),
         published_at=str(best.get("published_at") or "").strip(),
-        notes=str(best.get("body") or "").strip(),
+        notes=notes,
         html_url=html_url,
         assets=tuple(parsed_assets),
         preferred_asset=pref,

@@ -15,6 +15,24 @@ def _read(path):
 
 
 class ORCA611Tests(unittest.TestCase):
+    def test_last_job_has_its_own_electronic_state(self):
+        source = (DATA / "water_pair.out").read_bytes()
+        start = source.index(b"|  9>")
+        source = source[:start] + source[start:].replace(b"xyz 0 1", b"xyz 1 2")
+        start = source.index(b"JOB NUMBER  2")
+        source = source[:start] + source[start:].replace(
+            b"Charge          ....    0", b"Charge          ....    1").replace(
+            b"Mult            ....    1", b"Mult            ....    2")
+        with TemporaryDirectory() as td:
+            p = Path(td, "pair.out")
+            p.write_bytes(source)
+            for read in (_read, _parse_large):
+                d = read(p)
+                self.assertEqual((d["charge"], d["multiplicity"], d["route"]), (1, 2, "HF def2-SVP"))
+                self.assertEqual(d["jobs"][0]["charge"], 0)
+                self.assertIn("$new_job", d["input_echo"])
+                self.assertEqual(d["final_energy"], d["jobs"][-1]["final_energy"])
+
     def results(self, name):
         for reader in (_read, _parse_large):
             result = reader(DATA / (name + ".out"))

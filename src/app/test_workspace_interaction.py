@@ -16,6 +16,81 @@ from core import settings
 
 
 class WorkspaceInteractionTest(unittest.TestCase):
+    def test_status_line_translates_on_language_change(self):
+        from core import i18n
+        self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)
+        i18n.set_language("zh_CN", persist=False)
+        doc = self.open_file("orca611/water_pair.out")
+        self.assertIn("多重度", self.window.lbl_stats.text())
+        i18n.set_language("en_US", persist=False)
+        self.app.processEvents()
+        self.assertIn("Charge", self.window.lbl_stats.text())
+        self.assertIn("Multiplicity", self.window.lbl_stats.text())
+        self.assertNotRegex(self.window.lbl_stats.text(), r"[\u4e00-\u9fff]")
+        self.assertIn("Multiplicity", doc["stats_text"])
+
+    def test_close_saves_the_modified_background_document_in_english(self):
+        from core import i18n
+        from display.editor_toolbar import CHOSEN
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+        self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)
+        i18n.set_language("en_US", persist=False)
+        settings.set(CHOSEN, True)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        w = self.window
+
+        def open_pair(name, length):
+            p = root / name
+            p.write_text(f"2\npair\nH 0 0 0\nH {length} 0 0\n")
+            w.open_file(str(p))
+            deadline = time.monotonic() + 15
+            while not w._docs[-1].get("loaded") and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(.015)
+            self.assertTrue(w._docs[-1].get("loaded"))
+            return w._docs[-1]
+
+        edited = open_pair("a.xyz", 0.74)
+        self.addCleanup(edited.update, dirty=False)
+        w._enter_edit_mode()
+        editor = w._editor_vc
+        self.addCleanup(setattr, editor, "_dirty", False)
+        editor._mutate("test", lambda: editor.struct.set_distance(0, 1, 1.22))
+        w._exit_edit_mode()
+        open_pair("b.xyz", 1.43)
+        target = root / "saved.xyz"
+
+        def accept(box):
+            self.assertIn("a.xyz", box.text())
+            self.assertIn("Save", box.text())
+            self.assertNotRegex(" ".join(b.text() for b in box.buttons()), r"[\u4e00-\u9fff]")
+            box.defaultButton().click()
+            return 0
+
+        with patch.object(QMessageBox, "exec", accept), \
+                patch.object(QFileDialog, "getSaveFileName", return_value=(str(target), "*.xyz")):
+            self.assertTrue(w._confirm_unsaved())
+        self.assertIn("1.22", target.read_text())
+        self.assertFalse(edited["dirty"])
+
+    def test_open_and_paste_preserve_cdxml_charge_and_bonds(self):
+        p = Path(self.enterContext(tempfile.TemporaryDirectory())) / "ion.cdxml"
+        raw = b'<CDXML><page><fragment><n id="1" p="0 0" Element="7" Charge="1" NumHydrogens="4"/></fragment></page></CDXML>'
+        p.write_bytes(raw)
+        w = self.window
+        for paste in (False, True):
+            if paste:
+                w._open_pasted_structure("cdxml", raw)
+            else:
+                w.open_file(str(p))
+            deadline = time.monotonic() + 15
+            while not w._docs[-1].get("loaded") and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(.015)
+            self.assertEqual(w._meta["charge"], 1)
+            self.assertEqual(len(w.canvas.bond_overrides), 4)
+
     def setUp(self):
         self.app = QApplication.instance() or QApplication([])
         if self.app.platformName() in {"minimal", "offscreen"}:

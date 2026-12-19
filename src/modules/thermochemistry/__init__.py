@@ -438,10 +438,14 @@ class ThermochemistryWidget(QWidget):
         if not path:
             return
         fmt = "txt" if path.lower().endswith(".txt") else "csv"
-        file_output.export_table(
+        result = file_output.export_table(
             path, ["Quantity", "Value", "kcal/mol"], self._rows_cache,
             fmt=fmt, overwrite=True,
         )
+        if not result.ok:
+            from PySide6.QtWidgets import QMessageBox
+            from core.i18n import tr as translate
+            QMessageBox.warning(self, translate("导出失败"), result.message)
 
 
 def build_widget(doc: dict | None = None, parent=None) -> ThermochemistryWidget:

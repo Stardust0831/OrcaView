@@ -139,6 +139,41 @@ def _shared_wedge_ether(left, right, *, explicit_h=False):
 
 
 class Structure2DTests(unittest.TestCase):
+    def test_coordinate_save_preserves_parameters_and_trajectory(self):
+        import tempfile
+        from pathlib import Path
+        from .model import Atom
+        from .io import save_structure
+        struct = Structure([Atom("H", 0., 0., 0.), Atom("H", 0.74, 0., 0.)])
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp, "a.inp")
+            head = b"! HF STO-3G\r\n%pal nprocs 4 end\r\n%scf MaxIter 314 end\r\n"
+            p.write_bytes(head+b"* xyz 0 1\r\nH 0 0 0\r\nH 1.4 0 0\r\n*\r\n")
+            save_structure(struct,p,p)
+            self.assertTrue(p.read_bytes().startswith(head))
+            self.assertIn("0.740",p.read_text())
+            x = p.with_suffix(".xyz")
+            last = "2\nsecond\nH 0 0 0\nH 1.4 0 0\n"
+            x.write_text(last.replace("second","first")+last)
+            save_structure(struct,x,x,frame_index=0)
+            self.assertTrue(x.read_text().endswith(last))
+            old = x.read_bytes()
+            with patch("file_output._atomic_write_text", side_effect=PermissionError("locked")):
+                with self.assertRaises(OSError):
+                    save_structure(struct,x,x,frame_index=1)
+            self.assertEqual(x.read_bytes(),old)
+
+    def test_cached_neighbors_change_with_topology_or_coordinates(self):
+        from .model import Atom
+        s = Structure([Atom("C", i*1.54, 0., 0.) for i in range(48)])
+        with patch.object(s, "bonds", wraps=s.bonds) as build:
+            self.assertEqual(len(s.branch_excluding(1,{0})),47)
+            self.assertEqual(build.call_count,1)
+        s.atoms[3].x += 1000
+        self.assertNotIn(3, s.neighbors(2))
+        s.add_bond(2,3)
+        self.assertIn(3, s.neighbors(2))
+
     def assert_formula(self, structure, formula):
         self.assertEqual(Counter(a.symbol for a in structure.atoms), formula)
 

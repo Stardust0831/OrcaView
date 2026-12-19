@@ -2492,7 +2492,7 @@ class ViewerCanvas(
         elif ctrl and (text == "a" or kname == "a"):
             self._select_all()
         elif ctrl and (text == "s" or kname == "s"):
-            self._save()
+            (self.save_requested or self._save)()
         elif ctrl and (text == "o" or kname == "o"):
             self._open_file_dialog()
         elif ctrl and shift and (text == "h" or kname == "h"):
@@ -3037,7 +3037,7 @@ class ViewerCanvas(
 
     def _save(self, _checked=False, *, force_dialog: bool = False):
         """保存结构：若源为 .out/.molden/未保存文件，弹「另存为」框（默认 ORCA .inp，可选 .xyz）。"""
-        from .io import write_inp, write_xyz
+        from .io import save_structure
         src_ext = self.source.suffix.lower() if self.source.name else ""
         need_dialog = (
             force_dialog
@@ -3069,10 +3069,12 @@ class ViewerCanvas(
             out = self._saved_path
 
         self._live_end()
-        if out.suffix.lower() == ".inp":
-            write_inp(self.struct, out, parse_data=getattr(self, "_parse_data", None))
-        else:
-            write_xyz(self.struct, out)
+        try:
+            save_structure(self.struct, out, self.source, getattr(self, "_parse_data", None),
+                           getattr(self, "_source_frame", None))
+        except OSError as exc:
+            self._status(tr("保存失败：{error}", error=str(exc)))
+            return None
         self._saved_path = out
         self._dirty = False
         self._status(tr("已保存 {name}", name=out.name))

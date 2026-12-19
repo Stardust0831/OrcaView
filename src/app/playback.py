@@ -40,10 +40,28 @@ class PlaybackMixin:
             frame = self._frames[idx]
             symbols = [a["symbol"] for a in frame["atoms"]]
             coords = np.array([[a["x"], a["y"], a["z"]] for a in frame["atoms"]])
+            self._sync_frame_orbitals(symbols, coords)
             self.canvas.set_trajectory_frame(symbols, coords, self._quality, refit=not playback)
             if getattr(self, "_overview_widget", None) is not None or "overview" in self._structure_panels:
                 self._overview_timer.start()
         self._update_frame_label()
+
+    def _sync_frame_orbitals(self, symbols, coords):
+        doc = self._doc_by_path(None) or {}
+        panel = doc.get("orbital_panel")
+        parsed = getattr(panel, "molden", None)
+        if parsed is None:
+            return
+        cv = self.canvas
+        if not self._orbital_geometry_matches(symbols, coords, parsed):
+            if cv.has_orbitals:
+                doc["_frame_orbitals"] = (cv._last_orbital_surfaces, None, None, None)
+                cv.clear_orbital_surfaces()
+                self.lbl_status.setText(tr("当前结构与轨道不匹配，已暂时隐藏等值面。"))
+        elif "_frame_orbitals" in doc and panel._orbitals_shown:
+            surfs, pos, neg, opacity = doc.pop("_frame_orbitals")
+            cv.set_orbital_surfaces(surfs, pos_color=pos, neg_color=neg, opacity=opacity)
+            self.lbl_status.setText(tr("已恢复匹配的轨道等值面。"))
 
     def _update_frame_label(self):
         opt = getattr(self, "_opt_win", None)

@@ -956,6 +956,50 @@ def _frames_from_mmap(mm, enc: str) -> list[dict]:
     return frames
 
 
+class _JobWindow:
+    """Bound existing mmap scanners to a single calculation without copying its text."""
+    def __init__(self, source, start, size):
+        self.source, self.start, self.size = source, start, size
+
+    def __len__(self):
+        return self.size
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            a, b, step = key.indices(self.size)
+            return self.source[self.start+a:self.start+b:step]
+        if not -self.size <= key < self.size:
+            raise IndexError
+        return self.source[self.start + key % self.size]
+
+    def _locate(self, search, needle, start, stop):
+        a, b, _ = slice(start, stop).indices(self.size)
+        pos = search(needle, self.start+a, self.start+b)
+        return pos - self.start if pos >= 0 else -1
+
+    def find(self, needle, start=0, end=None):
+        return self._locate(self.source.find, needle, start, end)
+
+    def rfind(self, needle, start=0, end=None):
+        return self._locate(self.source.rfind, needle, start, end)
+
+
+def _job_metadata(jobs, echo, read_head):
+    sections = re.split(r"(?im)^[ \t]*\$new_job\b[^\n]*", echo or "")
+    charge = mult = None
+    for i, job in enumerate(jobs):
+        section = sections[i] if i < len(sections) else ""
+        head = read_head(job)
+        info = _meta_from_head("\n".join("| 1> " + line for line in section.splitlines()))
+        q = re.search(r"(?im)^\s*Total Charge\s+Charge\s+\.+\s*([+-]?\d+)", head)
+        m = re.search(r"(?im)^\s*Multiplicity\s+Mult\s+\.+\s*(\d+)", head)
+        charge = int(q[1]) if q else info["charge"] if info["charge"] is not None else charge
+        mult = int(m[1]) if m else info["multiplicity"] or mult
+        info.update(charge=charge, multiplicity=mult)
+        job.update(charge=charge, multiplicity=mult, route=info["route"], task=info["task"])
+    return info
+
+
 def _parse_text(text: str, encoding: str, path: Path,
                 progress: Callable[[int, str], None] | None = None) -> dict:
     checkpoint()
@@ -966,6 +1010,13 @@ def _parse_text(text: str, encoding: str, path: Path,
     mver = re.search(r"Program Version\s+(\S+)", head)
     rule = rule_for(major)
 
+    jobs = split_jobs(text)
+    input_echo = _input_echo_from_text(text[:200_000])
+    if jobs:
+        meta = _job_metadata(jobs, input_echo, lambda j: text[j["offset"]:j["offset"]+min(j["length"],200_000)])
+        text = text[jobs[-1]["offset"]:]
+    else:
+        meta = _meta_from_head(text[:200_000])
     energies = re.findall(rule.energy_re, text)
     final_energy = float(energies[-1]) if energies else None
 
@@ -982,8 +1033,6 @@ def _parse_text(text: str, encoding: str, path: Path,
     checkpoint()
     if progress:
         progress(50, "解析几何帧、电荷与光谱数据")
-    meta = _meta_from_head(text[:200_000])
-    input_echo = _input_echo_from_text(text[:200_000])
     frames = _frames_from_text(text)
     if not atoms and frames:
         # NEB-TS 等无标准 CARTESIAN COORDINATES 块时优先取 SADDLE POINT，否则末帧
@@ -1115,7 +1164,7 @@ def _parse_text(text: str, encoding: str, path: Path,
         "detailed_timings": res["detailed_timings"],
         "total_seconds": res["total_seconds"],
         "orbital_energies": parse_orbital_energies(text),
-        "jobs": split_jobs(text),
+        "jobs": jobs,
         **states,
     }
 
@@ -1167,6 +1216,15 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
             text, _ = _read_text(path)
             return _parse_text(text, report_enc, path, progress)
 
+        input_echo = _input_echo_from_text(mm[:W(200_000)].decode(enc, errors="replace"))
+        jobs = _mapped_jobs(mm, search_enc, cw)
+        if jobs:
+            def job_head(j):
+                pos = W(j["offset"])
+                return mm[pos:pos + W(min(j["length"], 200_000))].decode(search_enc, errors="replace")
+            meta = _job_metadata(jobs, input_echo, job_head)
+            start = W(jobs[-1]["offset"])
+            mm = _JobWindow(mm, start, len(mm)-start)
         ep = mm.rfind(eb(marker))
         final_energy = None
         if ep != -1:
@@ -1190,8 +1248,8 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
         terminated = mm.find(eb("ORCA TERMINATED NORMALLY")) != -1
 
         head200 = mm[:W(200_000)].decode(enc, errors="replace")
-        meta = _meta_from_head(head200)
-        input_echo = _input_echo_from_text(head200)
+        if not jobs:
+            meta = _meta_from_head(head200)
         checkpoint()
         if progress:
             progress(45, "提取轨迹帧与光谱块")
@@ -1371,7 +1429,7 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
                 mm[p_mo:min(len(mm), p_mo + W(16_000_000))].decode(search_enc, errors="replace")
             )
 
-        states, jobs = _states_from_mmap(mm, enc, search_enc, cw)
+        states, _ = _states_from_mmap(mm, enc, search_enc, cw)
 
         if not (meta["is_ts"] or meta["is_irc"] or meta["is_scan"] or meta["is_neb"] or is_md):
             if any(f.get("opt_cycle") is not None for f in frames) or mm.find(eb("GEOMETRY OPTIMIZATION CYCLE ")) != -1:
@@ -1523,6 +1581,16 @@ def _states_from_mmap(mm, enc: str, search_enc: str, cw: int) -> tuple[dict, lis
                         for pos in _find_all(mm, eb("phosphorescence rate constant"))[:100])
     states["phosphorescence"] = parse_phosphorescence(esd)
 
+    return states, []
+
+
+def _mapped_jobs(mm, search_enc, cw):
+    def eb(s):
+        return s.encode(search_enc)
+
+    def dec(start, end):
+        return mm[start:end].decode(search_enc, errors="replace")
+
     jobs: list[dict] = []
     marks = []
     for pos in _find_all(mm, eb("JOB NUMBER")):
@@ -1544,7 +1612,7 @@ def _states_from_mmap(mm, enc: str, search_enc: str, cw: int) -> tuple[dict, lis
             flags = [key for key, pat in JOB_FLAGS if mm.find(eb(pat), start, end) != -1]
             jobs.append({"job": num, "offset": start // cw, "length": (end - start) // cw,
                          "final_energy": fe, "n_energies": len(inside), "contains": flags})
-    return states, jobs
+    return jobs
 
 
 def quick_peek_orca_out(path: str | Path) -> dict | None:

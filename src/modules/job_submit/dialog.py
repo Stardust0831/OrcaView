@@ -1670,8 +1670,8 @@ class JobSubmitDialog(
         sg.setContentsMargins(10, 8, 10, 8)
         sg.setHorizontalSpacing(8)
         sg.setVerticalSpacing(6)
-        self.scf_etol = self._dspin(1e-6, 7)
-        self.scf_rtol = self._dspin(1e-7, 9)
+        self.scf_etol = self._dspin(1e-6, 12)
+        self.scf_rtol = self._dspin(1e-7, 12)
         self.scf_diis = self._dspin(1e-5, 8)
         self.scf_maxdisk = QSpinBox(self.scf_custom_frame)
         self.scf_maxdisk.setRange(0, 10_000)
@@ -2743,6 +2743,11 @@ class JobSubmitDialog(
         self._active_job_idx = max(0, min(int(state.get("active_job_idx") or 0), len(self._jobs) - 1))
         self._rebuild_job_selector()
         self._load_job_into_controls(self._jobs[self._active_job_idx])
+        if state.get("session_input"):
+            self._echo_baseline = self.collect_settings()
+            self._verbatim_input = True
+            self._geom_card.hide()
+            state = dict(state, raw_summary=state["session_input"])
         if state.get("summary_user_edited") and state.get("raw_summary"):
             raw_s = str(state["raw_summary"])
             self._summary_user_edited = True
@@ -2790,6 +2795,16 @@ class JobSubmitDialog(
                 if not re.search(r"(?im)^\s*\*\s*(?:xyz|xyzfile|int|gzmt)\b", source):
                     for job in jobs:
                         job.update(charge=self.structure["charge"], mult=self.structure["mult"])
+                if re.search(r"(?im)^[ \t]*\*[ \t]*xyz\b", source):
+                    from .builder import with_current_coordinates
+                    raw = with_current_coordinates(source, self.structure)
+                    if raw:
+                        self._apply_restored_memory_state({"jobs": jobs, "summary_user_edited": True, "raw_summary": raw})
+                        self._verbatim_input = True
+                        self._echo_baseline = self.collect_settings()
+                        self._geom_card.hide()
+                        self._sync_badge.setText(tr("已同步"))
+                        return
                 if self._apply_restored_memory_state({"jobs": jobs}):
                     return
 
@@ -2801,6 +2816,12 @@ class JobSubmitDialog(
                 n_atoms=self.n_atoms,
                 store_path=self._memory_store_path,
             )
+        # A saved input may contain directives not represented by controls.
+        # Use its current contents before an older disk-only form snapshot.
+        if (self._initial_saved_state is None and self._memory_source_path
+                and Path(self._memory_source_path).suffix.lower() == ".inp"
+                and Path(self._memory_source_path).is_file()):
+            restored = None
         if restored is not None and self._apply_restored_memory_state(restored):
             return
 
@@ -2816,8 +2837,23 @@ class JobSubmitDialog(
                     )
                 except OSError:
                     parsed_jobs = []
-                if parsed_jobs and self._apply_restored_memory_state({"jobs": parsed_jobs, "active_job_idx": 0}):
-                    return
+                if parsed_jobs:
+                    from .builder import with_current_coordinates
+                    try:
+                        raw = src_p.read_text(encoding="utf-8-sig")
+                    except (OSError, UnicodeError):
+                        raw = ""
+                    if re.search(r"(?im)^[ \t]*\*[ \t]*(?:xyz|xyzfile|int|gzmt)\b", raw):
+                        raw = with_current_coordinates(raw, self.structure)
+                    else:
+                        raw = None
+                    if self._apply_restored_memory_state({"jobs": parsed_jobs, "active_job_idx": 0,
+                                                          "summary_user_edited": bool(raw), "raw_summary": raw}):
+                        if raw:
+                            self._verbatim_input = True
+                            self._echo_baseline = self.collect_settings()
+                            self._geom_card.hide()
+                        return
 
         # 3) 新结构文件默认任务类型设为最常用的几何优化+频率（Opt Freq）
         defaults = parse_route_defaults(self._initial.get("route"))
@@ -3397,6 +3433,8 @@ class JobSubmitDialog(
         self._geom_preview.setText(preview)
 
     def _copy_preview(self) -> None:
+        if getattr(self, "_echo_conflict", False) and not self._validate_all_jobs():
+            return
         cb = QApplication.clipboard()
         if cb is not None:
             cb.setText(self._final_text())

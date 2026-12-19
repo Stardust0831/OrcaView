@@ -7,7 +7,7 @@
 **所算即所见**<br>
 <sub>面向量子化学程序 ORCA 2.0 – 7.0 的可视化 · 建模 · 作业工作台</sub>
 
-<a href="https://github.com/supereigen/OrcaView/releases/download/v1.1.0/ORCA-View-v1.1.0-win64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows-2563EB?style=for-the-badge&logo=windows&logoColor=white"></a>
+<a href="https://github.com/supereigen/OrcaView/releases/download/v1.1.1/ORCA-View-v1.1.1-win64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows-2563EB?style=for-the-badge&logo=windows&logoColor=white"></a>
 &nbsp;
 <a href="https://github.com/supereigen/OrcaView/releases/download/v1.1.0/ORCA-View-v1.1.0-linux64-setup.tar.gz"><img alt="Download for Linux" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Linux-334155?style=for-the-badge&logo=linux&logoColor=white"></a>
 <br>
@@ -50,7 +50,7 @@
 </table>
 
 > [!NOTE]
-> OrcaView 目前是**公开测试版（v1.1.0）**，功能还在持续迭代。欢迎在 [Issues](https://github.com/supereigen/OrcaView/issues) 反馈问题或建议。
+> OrcaView 目前是**公开测试版（v1.1.1）**，功能还在持续迭代。欢迎在 [Issues](https://github.com/supereigen/OrcaView/issues) 反馈问题或建议。
 
 ## 功能
 
@@ -111,8 +111,8 @@
 
 | 平台 | 安装包 | 大小 | |
 | :-- | :-- | :-: | :-- |
-| Windows | [`win64-setup.exe`](https://github.com/supereigen/OrcaView/releases/download/v1.1.0/ORCA-View-v1.1.0-win64-setup.exe) | 52 MB | 安装向导，**推荐** |
-| Windows | [`win64-portable.zip`](https://github.com/supereigen/OrcaView/releases/download/v1.1.0/ORCA-View-v1.1.0-win64-portable.zip) | 49 MB | 免安装，解压即用 |
+| Windows | [`win64-setup.exe`](https://github.com/supereigen/OrcaView/releases/download/v1.1.1/ORCA-View-v1.1.1-win64-setup.exe) | 52 MB | 安装向导，**推荐** |
+| Windows | [`win64-portable.zip`](https://github.com/supereigen/OrcaView/releases/download/v1.1.1/ORCA-View-v1.1.1-win64-portable.zip) | 49 MB | 免安装，解压即用 |
 | Linux | [`linux64-setup.tar.gz`](https://github.com/supereigen/OrcaView/releases/download/v1.1.0/ORCA-View-v1.1.0-linux64-setup.tar.gz) | 69 MB | x86_64 |
 
 ```bash
@@ -121,7 +121,7 @@ tar -xzf ORCA-View-v1.1.0-linux64-setup.tar.gz
 cd ORCA-View-v1.1.0-linux64-setup && ./setup.sh
 ```
 
-> **历史版本**：`v1.0.4` 起每个版本均同时提供 Windows（安装向导 + 便携版）与 Linux（linux64-setup）安装包，完整列表见 [Releases](https://github.com/supereigen/OrcaView/releases)。
+> **Windows v1.1.1 · Linux v1.1.0**　其他版本见 [Releases](https://github.com/supereigen/OrcaView/releases)。
 
 <details>
 <summary>系统要求</summary>

@@ -393,6 +393,29 @@ class StructureOverview(QScrollArea):
         lines = (doc.get("input_echo") or "").splitlines()
         keywords = [line.lstrip()[1:].partition("#")[0].strip() for line in lines if line.lstrip().startswith("!")]
         route = " ".join(filter(None, keywords)) or (doc.get("route") or "").lstrip("! ").strip()
+        jobs = doc.get("jobs") or []
+        if jobs:
+            route = doc.get("route") or ""
+            from PySide6.QtWidgets import QComboBox, QLabel
+            layout.addWidget(QLabel(tr("当前任务摘要"), body))
+            choices = QComboBox(body)
+            choices.addItems([tr("任务 {n}", n=j["job"]) for j in jobs])
+            detail = QLabel(body)
+            detail.setWordWrap(True)
+            detail.setTextFormat(Qt.PlainText)
+
+            def show_job(idx):
+                j = jobs[idx]
+                energy = j.get("final_energy")
+                detail.setText((j.get("route") or "—") + "\n" +
+                               tr("电荷 {q} · 多重度 {m}", q=j.get("charge"), m=j.get("multiplicity")) +
+                               "\n" + ("—" if energy is None else f"{energy:.10f} Eh"))
+
+            choices.currentIndexChanged.connect(show_job)
+            choices.setCurrentIndex(len(jobs)-1)
+            show_job(len(jobs)-1)
+            layout.addWidget(choices)
+            layout.addWidget(detail)
         source = [
             (k, v) for k, v in (
                 ("文件", doc.get("source_name")),

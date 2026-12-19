@@ -8,9 +8,9 @@ from .data import TASKS
 
 TASK_KEYWORDS = {key: kw for _label, kw, key in TASKS}
 
-_OPT_TASKS = {"opt", "copt", "lopt", "lopth", "optfreq", "optts", "opttsfreq", "scan", "scants"}
+_OPT_TASKS = {"opt", "copt", "lopt", "lopth", "optfreq", "optnumfreq", "optts", "opttsfreq", "scan", "scants"}
 
-_FREQ_TASKS = {"freq", "numfreq", "optfreq", "opttsfreq"}
+_FREQ_TASKS = {"freq", "numfreq", "optfreq", "optnumfreq", "opttsfreq"}
 
 _TS_TASKS = {"optts", "opttsfreq", "scants"}
 

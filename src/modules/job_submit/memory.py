@@ -87,6 +87,7 @@ def sanitize_memory_state_for_atoms(state: dict | None, n_atoms: int) -> dict | 
     saved_n = int(state.get("n_atoms") or 0)
     out = copy.deepcopy(state)
     if saved_n > 0 and n_atoms > 0 and saved_n != n_atoms:
+        out.pop("session_input", None)
         for job in out["jobs"]:
             if not isinstance(job, dict):
                 continue
@@ -623,6 +624,11 @@ def _parse_single_job_section(
     if scf_body.strip():
         from .keyword_parameters import read_parameters
         read_parameters(scf_body, cfg, extra_kws)
+        for name, key in (("TolE","etol"), ("TolRMSP","rtol"), ("TolG","diis"), ("TolMaxP","extra")):
+            tol = re.search(rf"(?i)\b{name}\s+(\d*\.?\d+(?:[DE][-+]?\d+)?)", scf_body)
+            if tol:
+                cfg["scf_custom"][key] = float(tol[1].upper().replace("D", "E"))
+                cfg["scf"] = "custom"
         m_smi = re.search(r"\bMaxIter\s+(\d+)", scf_body, re.I)
         if m_smi:
             cfg["scf_maxiter"] = int(m_smi.group(1))
@@ -680,6 +686,8 @@ def _parse_single_job_section(
     has_freq = bool({"FREQ", "ANFREQ"} & task_flags)
     if "OPTTS" in task_flags and has_freq:
         tk = "opttsfreq"
+    elif "OPT" in task_flags and "NUMFREQ" in task_flags:
+        tk = "optnumfreq"
     elif "OPT" in task_flags and has_freq:
         tk = "optfreq"
     elif "OPTTS" in task_flags:
