@@ -1739,7 +1739,10 @@ class OptViewerWidget(QWidget):
             e_ref=e_ref,
             log=not self.is_path,
             converged=ok,
-            coordinate_label=self.data.get("coordinate_label"),
+            coordinate_label={
+                "r / Å": tr("键长 / Å"), "θ / °": tr("键角 / °"), "φ / °": tr("二面角 / °"),
+                "q": tr("扫描坐标"), "s / Å": tr("路径距离 / Å"),
+            }.get(self.data.get("coordinate_label"), self.data.get("coordinate_label")),
         )
 
         if self.is_path:

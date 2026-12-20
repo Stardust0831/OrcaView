@@ -775,6 +775,41 @@ class DetachedTabWindow(QWidget):
         self.redock_requested.emit(self.tab_id, -1)
 
 
+class DeferredPage(QWidget):
+    """A lightweight tab whose content is created only when actually requested."""
+
+    def __init__(self, build, *, persistent=False):
+        super().__init__()
+        self._build = build
+        self.content = None
+        self.setProperty("_ephemeral_tab", not persistent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.setMinimumWidth(0)
+
+    def resolve(self):
+        if self._build is not None:
+            build, self._build = self._build, None
+            try:
+                widget = build()
+            except Exception:
+                self._build = build
+                raise
+            self.content = widget
+            self.layout().addWidget(widget)
+        return self.content
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # QTabWidget can briefly show several pages while replacing old tabs.
+        if self.content is None:
+            QTimer.singleShot(0, self, self._shown)
+
+    def _shown(self):
+        if self.isVisible():
+            self.resolve()
+
+
 class PriorityResultPanel(QWidget):
     """右侧统一检查器容器：浏览器式连通标签页眉 + 无边框内容区 + 拖出/拖回管理。"""
 
@@ -923,12 +958,15 @@ class PriorityResultPanel(QWidget):
     def detached_windows(self, owner_key: object | None = None) -> dict[str, DetachedTabWindow]:
         return dict(self._detached_map(owner_key))
 
-    def widget_for_tab(self, tab_id: str) -> QWidget | None:
-        """按 tab_id 返回控件（无论当前停靠在面板中还是已拖出为独立窗口）。"""
+    def widget_for_tab(self, tab_id: str, *, create=True) -> QWidget | None:
         if tab_id in self._tab_ids:
-            return self.tabs.widget(self._tab_ids.index(tab_id))
-        win = self._detached_map().get(tab_id)
-        return win.content_widget if win is not None else None
+            widget = self.tabs.widget(self._tab_ids.index(tab_id))
+        else:
+            win = self._detached_map().get(tab_id)
+            widget = win.content_widget if win is not None else None
+        if isinstance(widget, DeferredPage):
+            return widget.resolve() if create else widget.content
+        return widget
 
     def retranslate_ui(self) -> None:
         self.close_button.setToolTip(tr("关闭检查器"))

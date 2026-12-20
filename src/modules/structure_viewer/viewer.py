@@ -118,6 +118,9 @@ def _mesh_lod(n: int, quality: str, animating: bool = False) -> tuple[int, int]:
     return subdiv, radial
 
 
+_INSTANCE_MIN_ATOMS = 192
+
+
 def precompute_structure_buffers(
     symbols: list[str], coords: np.ndarray, quality: str = "high",
     appearance: dict | None = None, *, bond_overrides=(),
@@ -138,7 +141,7 @@ def precompute_structure_buffers(
         orders = guess_bond_orders(symbols, coords, bonds)
     from core.cancellation import checkpoint
     checkpoint()
-    if len(symbols) > 500 and instances.capable:
+    if len(symbols) >= _INSTANCE_MIN_ATOMS and instances.capable:
         exposure = None
         scale = float(app["atom_scale"])
         if app.get("publication"):
@@ -658,7 +661,7 @@ class StructureCanvas(
         self.update()
 
     def _use_instances(self):
-        return bool(self._instance_support and (len(self.symbols) > 500
+        return bool(self._instance_support and (len(self.symbols) >= _INSTANCE_MIN_ATOMS
                     or (len(self.symbols) >= 64 and self._anim_mode))
                     and not self._hidden and not self._show_nonbonded
                     and not getattr(self, "_exporting_high_res", False))

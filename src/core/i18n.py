@@ -65,6 +65,42 @@ def tr(zh_text: str, *, _lang: str | None = None, **kwargs) -> str:
 
 
 _EN_CATALOG = {
+    "上一帧": "Previous frame",
+    "下一帧": "Next frame",
+    "结构帧 {i} / {n}": "Frame {i} / {n}",
+    "暂停轨迹": "Pause trajectory",
+    "播放轨迹": "Play trajectory",
+
+    "3D 标 δ": "3D δ labels",
+    "参考标准各向同性屏蔽值（如 TMS），δ = σ_ref − σ_iso (ppm)": "Isotropic shielding reference (e.g. TMS), δ = σ_ref − σ_iso (ppm)",
+    "在三维视图中于对应核上直接标注化学位移 δ (ppm)": "Label nuclei with their chemical shifts in ppm",
+    "切换分析页时保留 NMR 化学位移三维标注": "Keep NMR labels when switching tabs",
+
+    "键长 / Å": "Bond length / Å",
+    "键角 / °": "Angle / °",
+    "二面角 / °": "Dihedral / °",
+    "路径距离 / Å": "Path distance / Å",
+    "优化曲线解析失败：{error}": "Could not load optimization curve: {error}",
+    "点击曲线查看数据；有对应结构的优化步可定位到画布": "Select a step to see its data and the corresponding structure, if available.",
+    "点击曲线可定位对应结构帧": "Select a point to view its structure.",
+    "点击曲线可查看能量 · 未找到与路径点逐一对应的结构帧": "Select a point for energy. No matching trajectory was found.",
+    "原子 1": "Atom 1",
+    "原子 2": "Atom 2",
+    "键长 (Å)": "Length (Å)",
+    "键级": "Bond order",
+    "核素": "Isotope",
+    "频率 /cm⁻¹": "Frequency /cm⁻¹",
+    "活性": "Activity",
+    "去偏振": "Depolarization",
+    "跃迁": "Transition",
+    "主轨道跃迁": "Main excitation",
+    "禁阻": "Forbidden",
+    "解析完成（缓存命中）": "Restoring cached results…",
+
+    "正在准备振动模式…": "Preparing vibrational modes…",
+    "无法显示结构：{error}": "Cannot display structure: {error}",
+    "正在准备三维视图…": "Preparing 3D view…",
+
     "已对称化至 {pg}": "Symmetrized to {pg}",
     "NMR 耦合": "NMR coupling",
     "振动模式": "Vibrations",

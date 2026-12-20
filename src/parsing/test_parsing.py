@@ -105,6 +105,48 @@ ORCA TERMINATED NORMALLY
 
 
 class ParsingTests(unittest.TestCase):
+    def test_incremental_shard_rows_still_form_valid_json(self):
+        from parsing.shards import _write_json_atomic, _read_part
+        with tempfile.TemporaryDirectory() as root:
+            for kind, key in (("opt", "frames"), ("md", "frames"), ("freq", "normal_modes")):
+                value = {"shard":kind, key:[{"i":i,"text":"a,\n[]"} for i in range(99)]}
+                path = Path(root)/"shard.json"
+                _write_json_atomic(path,value)
+                self.assertEqual(json.loads(path.read_bytes()), value)
+                self.assertEqual(_read_part(path, {}, kind),value)
+                path.write_bytes(path.read_bytes()[:-3])
+                with self.assertRaises(ValueError):
+                    _read_part(path,{},kind)
+
+    def test_optimization_curve_survives_large_file_cache(self):
+        from unittest.mock import patch
+        sample = Path(__file__).resolve().parents[2] / "tests/data/orca6/h2o_opt_freq_b3lyp.out"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            small = parsing.parse_file(sample, write_json=False, use_cache=False)
+            path = root / "large.out"
+            path.write_bytes(sample.read_bytes() + b"\n" + (b"unrelated output\n" * 340000))
+            parsed = parsing.parse_file(path, output_dir=root)
+            self.assertTrue(parsed["opt_curve"]["steps"])
+            self.assertEqual(small["opt_curve"]["steps"], parsed["opt_curve"]["steps"])
+            self.assertEqual(parsed["opt_curve"]["frequencies"], [i["freq"] for i in parsed["frequencies"]])
+            shard = json.loads((root / "large.opt.json").read_text("utf8"))
+            self.assertEqual(shard["opt_curve"],parsed["opt_curve"])
+            with patch("parsing.parse_orca_out", side_effect=AssertionError("cache missed")):
+                cached = parsing.parse_file(path,output_dir=root)
+                self.assertEqual(cached["opt_curve"],parsed["opt_curve"])
+            path.write_bytes(path.read_bytes()+b"\n")
+            self.assertIsNone(parsing.read_cached_sharded_json(path,output_dir=root))
+
+    def test_window_search_crosses_boundary(self):
+        from parsing.orca_out import _JobWindow
+        marker = b"GEOMETRY OPTIMIZATION CYCLE"
+        b = bytes(2*1024*1024 - 5) + marker + bytes(2*1024*1024 - 2)
+        window = _JobWindow(b"x"+b+b"x",1,len(b))
+        for target in (marker,b"not present",b"x"):
+            self.assertEqual(window.find(target),b.find(target))
+            self.assertEqual(window.rfind(target),b.rfind(target))
+
     def test_input_echo_stops_at_banner_and_handles_unpadded_blank_lines(self):
         from parsing.orca_out import _input_echo_from_text
         text = "| 1> ! HF\n| 2>\n| 3> * xyz 0 1\n| 4> He 0 0 0\n| 5> "

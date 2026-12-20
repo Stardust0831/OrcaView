@@ -1066,7 +1066,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
         retranslate_tree(self)
         self._select_initial()
         # 延迟 250 ms 启动低优先级后台预缓存（只用半数核，保证窗口拖拽 60 FPS 绝不卡顿）
-        QTimer.singleShot(250, self._start_frontier_prefetch)
+        QTimer.singleShot(250, self, self._start_frontier_prefetch)
 
     def _on_progress(self, pct: int, stage: str):
         if getattr(self, "_progress_overlay", None) is not None:
@@ -1774,7 +1774,7 @@ class OrbitalPanel(
         if self._current < 0:
             self._select_initial()
         from PySide6.QtCore import QTimer
-        QTimer.singleShot(200, self._start_frontier_prefetch)
+        QTimer.singleShot(200, self, self._start_frontier_prefetch)
 
     def current_orbital_tag(self) -> str:
         return self.levels_widget.orbital_tag(self._displayed_idx)
@@ -2698,7 +2698,7 @@ class OrbitalOutBridgePanel(QWidget):
         # 无波函数文件时不涉及三维网格渲染，默认展开所有轨道方便直接查阅与导出
         self.levels_widget.set_entries(entries, default_expanded=True)
         from PySide6.QtCore import QTimer
-        QTimer.singleShot(0, lambda: self.levels_widget.jump_to("homo", "alpha"))
+        QTimer.singleShot(0, self, lambda: self.levels_widget.jump_to("homo", "alpha"))
 
 
 def open_window(path: str, parent=None, molden: Molden | None = None,

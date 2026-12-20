@@ -40,31 +40,34 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def _read_text(path: str | Path) -> str:
-    raw = Path(path).read_bytes()
-    if raw[:2] == b"\xff\xfe":
-        return raw.decode("utf-16")
-    if raw[:3] == b"\xef\xbb\xbf":
-        return raw.decode("utf-8-sig")
-    return raw.decode("utf-8", errors="replace")
-
-
-def parse(path: str | Path) -> dict:
-    """文件 -> JSON 合同（唯一入口）。"""
-    text = _read_text(path)
-    from core.textio import JOB_MARKER_RE
+def _result(path: str | Path) -> Result:
+    from core.textio import JOB_MARKER_RE, detect_encoding, read_text
+    from core.optimization import orca_curve_text
+    import mmap
+    p = Path(path)
+    if p.stat().st_size > 1024 * 1024:
+        with p.open("rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+            enc, search, _ = detect_encoding(mm[:4096])
+            head = mm[:65536].decode(enc, errors="replace")
+            if "Program Version" in head or "O   R   C   A" in head:
+                selected = orca_curve_text(mm, search, split_jobs=True)
+                return parse_output(selected, str(path), orca=True)
+    text, _ = read_text(p)
     starts = [m.start() for m in JOB_MARKER_RE.finditer(text) if int(m[1]) > 1]
     if starts:
         text = text[starts[-1]:]
-    return parse_output(text, str(path)).to_dict()
+    return parse_output(text, str(path))
+
+
+def parse(path: str | Path) -> dict:
+    return _result(path).to_dict()
 
 
 def render(path: str | Path, output: str | Path | None = None,
            dpi: float = 180, title: str | None = None) -> dict:
     """解析并绘制收敛六分图；返回合同（含 image 路径）。"""
     src = Path(path)
-    text = _read_text(src)
-    result = parse_output(text, str(src))
+    result = _result(src)
     out = Path(output) if output else src.with_suffix(".png")
     image = _plot_module().save(result, out, title=title, dpi=dpi)
     data = result.to_dict()

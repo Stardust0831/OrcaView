@@ -43,6 +43,26 @@ def _synthetic_data():
 
 
 class ModelTests(unittest.TestCase):
+    def test_large_table_only_formats_visible_modes(self):
+        from dataclasses import replace
+        from core import settings
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QApplication
+        from modules.vibration_viewer.panel import VibrationPanel
+        QApplication.instance() or QApplication([])
+        panel = VibrationPanel()
+        self.addCleanup(panel.close)
+        pattern = build_modes(_synthetic_data())[1]
+        with patch.object(settings,"get",wraps=settings.get) as reads, \
+                patch.object(panel,"_mode_items",wraps=panel._mode_items) as format_row:
+            panel.set_modes([replace(pattern,index=i) for i in range(1218)])
+            panel.reset_offsets(emit=False)
+            self.assertLess(format_row.call_count,100)
+            calls = reads.call_count
+            panel.list.item(1217,2)
+            self.assertEqual(calls,reads.call_count)
+            self.assertEqual(panel.list.rowCount(),1218)
+
     def test_build_modes_normalizes_to_one_angstrom(self):
         modes = build_modes(_synthetic_data())
         self.assertEqual([m.index for m in modes], [6, 7])

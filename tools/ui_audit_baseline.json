@@ -1,7 +1,7 @@
 {
  "app": {
   "hex_colors": 43,
-  "untranslated_cjk": 226
+  "untranslated_cjk": 215
  },
  "core": {
   "hex_colors": 1,
@@ -9,7 +9,7 @@
  },
  "display": {
   "hex_colors": 106,
-  "untranslated_cjk": 123
+  "untranslated_cjk": 115
  },
  "file_output": {
   "hex_colors": 1,
@@ -69,7 +69,7 @@
  },
  "modules/optviewer": {
   "hex_colors": 10,
-  "untranslated_cjk": 25
+  "untranslated_cjk": 20
  },
  "modules/orbital_viewer": {
   "hex_colors": 63,

@@ -10,10 +10,39 @@ from core.elements import hill_formula
 from core.tasks import run_in_background
 from core.cancellation import CancellationToken
 from pathlib import Path
+from PySide6.QtCore import QTimer
 from app.window_constants import APP_NAME
 
 
 class DocumentLoadingMixin:
+    def _stage_canvas(self, doc, token, continuation):
+        """Give Qt paint opportunities between GL creation, mesh upload and result layout."""
+        def step(create):
+            if doc.get("_load_token") is not token or token.cancelled():
+                return
+            if self._doc_by_path(None) is not doc:
+                continuation()
+                return
+            try:
+                if create:
+                    if self._workspace is None:
+                        self._build_view()
+                        self._ensure_v2_priority_dock()
+                        QTimer.singleShot(1, self, lambda: step(True))
+                        return
+                    self._body_stack.setCurrentWidget(self._workspace)
+                    self._ensure_doc_views(doc)
+                else:
+                    continuation()
+                    return
+            except Exception as exc:
+                doc["loading"] = False
+                self._file_open_failed(doc, tr("无法显示结构：{error}", error=str(exc)))
+                return
+            QTimer.singleShot(1, self, lambda: step(False))
+
+        QTimer.singleShot(1, self, lambda: step(True))
+
     def _activate_doc(self, idx: int):
         if not (0 <= idx < len(self._docs)):
             return
@@ -148,14 +177,14 @@ class DocumentLoadingMixin:
             doc["loading"] = True
             doc["_file_sig"] = self._file_signature(doc.get("path"))
             self._on_v2_progress(3, f"正在解析轨道文件 {doc['title']} …", owner_doc=doc)
-            from modules.orbital_viewer.molden import parse_molden
-            from modules.structure_viewer.viewer import precompute_structure_buffers
 
             quality_snap = settings.get("mesh_quality", "high")
             app_snap = settings.get("appearance", {})
             app_snap = dict(app_snap) if isinstance(app_snap, dict) else {}
 
             def _load_molden(p):
+                from modules.orbital_viewer.molden import parse_molden
+                from modules.structure_viewer.viewer import precompute_structure_buffers
                 parsed = parse_molden(
                     p,
                     progress=lambda pct, st: self._emit_v2_progress(8 + min(76, int(pct * .76)), st, doc=doc),
@@ -165,7 +194,12 @@ class DocumentLoadingMixin:
                 self._emit_v2_progress(97, "正在准备分子轨道面板…", doc=doc)
                 return parsed, pre
 
-            def _molden_done(res, err):
+            def _molden_done(res, err, prepared=False):
+                if doc.get("_load_token") is not token or token.cancelled():
+                    return
+                if (not prepared and res is not None and err is None and self._doc_by_path(None) is doc):
+                    self._stage_canvas(doc, token, lambda: _molden_done(res, err, True))
+                    return
                 doc["loading"] = False
                 if not any(item is doc for item in self._docs):
                     self._sync_v2_progress_visibility()
@@ -211,7 +245,11 @@ class DocumentLoadingMixin:
                     tr("{name} · {atoms} 原子 · {count} 条分子轨道", name=doc["title"],
                        atoms=len(parsed.atoms), count=len(parsed.orbitals))
                 )
-                self._attach_orbital_panel(doc, path, parsed, select_tab=False)
+                from display.right_panel import DeferredPage
+                doc["orbital_page"] = DeferredPage(
+                    lambda: self._attach_orbital_panel(doc, path, parsed, select_tab=False, mount=False),
+                    persistent=True)
+                self._refresh_v2_priority_panel(self._meta, doc=doc)
                 doc.pop("_opening", None)
                 doc["loaded"] = True
                 self._save_active_state()
@@ -326,7 +364,8 @@ class DocumentLoadingMixin:
         self._vib_active = None
         self.lbl_stats.clear()
         self.setWindowTitle(f"{APP_NAME} — {doc['title']}")
-        self._body_stack.setCurrentWidget(self._page)
+        # Leave the welcome page for the no-document state only. The opaque
+        # overlay masks the last canvas until the new one has actually drawn.
         self.lbl_status.setText(tr("载入中：{name}", name=doc["title"]))
         if "load_result" in doc:
             ready, result, error = doc.pop("load_result")
@@ -376,8 +415,10 @@ class DocumentLoadingMixin:
 
             def _peek_loader(p):
                 import parsing
+                self._emit_v2_progress(16, tr("正在读取分子结构…"), doc=doc)
                 preview = parsing.quick_peek_orca_out(p)
                 if isinstance(preview, dict) and preview.get("geometry"):
+                    self._emit_v2_progress(32, tr("正在构建分子三维结构网格…"), doc=doc)
                     from modules.structure_viewer.viewer import precompute_structure_buffers
                     syms = [a["symbol"] for a in preview["geometry"]]
                     crds = np.array([[a["x"], a["y"], a["z"]] for a in preview["geometry"]], dtype=np.float64)
@@ -403,11 +444,21 @@ class DocumentLoadingMixin:
                         self._emit_v2_progress(94, tr("正在构建分子三维结构网格…"), doc=doc)
                         from modules.structure_viewer.viewer import precompute_structure_buffers
                         data["_precomputed_mesh"] = precompute_structure_buffers(syms, crds, quality_snap, app_snap)
+                    if data.get("frequencies"):
+                        from modules.vibration_viewer import build_modes
+                        self._emit_v2_progress(95, tr("正在准备振动模式…"), doc=doc)
+                        data["_prepared_modes"] = build_modes(data)
                     self._emit_v2_progress(98, tr("正在整理分析结果…"), doc=doc)
                 return data
 
-            def _full_done(result, error):
-                if doc.get("_load_gen") != load_gen:
+            def _full_done(result, error, prepared=False):
+                if doc.get("_load_gen") != load_gen or token.cancelled():
+                    return
+                if (not prepared and error is None and result and result.get("geometry")
+                        and self._doc_by_path(None) is doc and not doc.get("spectra_bundle")
+                        and any(result.get(k) for k in ("nmr", "uvvis", "raman", "frequencies", "thermochemistry"))):
+                    self._prepare_spectra_bundle(doc, result)
+                    QTimer.singleShot(1, self, lambda: _full_done(result, error, True))
                     return
                 doc["loading"] = False
                 doc["loading_results"] = False
@@ -424,12 +475,16 @@ class DocumentLoadingMixin:
                     doc["load_result"] = (self._out_ready, result, error)
                     self._sync_v2_progress_visibility()
 
-            def _peek_done(preview, _perr):
+            def _peek_done(preview, _perr, prepared=False):
                 if doc.get("_load_gen") != load_gen or not any(item is doc for item in self._docs):
                     self._sync_v2_progress_visibility()
                     return
                 prev_sig = None
                 if isinstance(preview, dict) and preview.get("geometry"):
+                    if not prepared and self._doc_by_path(None) is doc:
+                        self._on_v2_progress(58, tr("正在准备三维视图…"), doc)
+                        self._stage_canvas(doc, token, lambda: _peek_done(preview, _perr, True))
+                        return
                     syms = tuple(a["symbol"] for a in preview["geometry"])
                     crds = np.array([[a["x"], a["y"], a["z"]] for a in preview["geometry"]], dtype=np.float64)
                     prev_sig = (syms, crds)
@@ -444,7 +499,16 @@ class DocumentLoadingMixin:
                     else:
                         doc["preview_pending"] = preview
                         self._sync_v2_progress_visibility()
-                run_in_background(_full_loader, (path, prev_sig), on_done=_full_done, token=token)
+                def start_results():
+                    if doc.get("_load_gen") == load_gen and not token.cancelled():
+                        run_in_background(_full_loader, (path, prev_sig), on_done=_full_done, token=token)
+
+                if doc.get("_preview_rendered"):
+                    # Finish the first paint and remove the main overlay before
+                    # decoding a large cache shard. Continue even after a tab switch.
+                    QTimer.singleShot(16, self, start_results)
+                else:
+                    start_results()
 
             run_in_background(_peek_loader, (path,), on_done=_peek_done, token=token)
             return
@@ -593,8 +657,8 @@ class DocumentLoadingMixin:
             doc["stats_text"] = self.lbl_stats.text()
             doc["window_title"] = self.windowTitle()
 
-        if hasattr(self, "_refresh_v2_priority_panel"):
-            self._refresh_v2_priority_panel(preview, doc=doc)
+        # The preview has no result tables yet. Build the tabs just once,
+        # after the complete result arrives.
         if hasattr(self, "_sync_results_progress"):
             self._sync_results_progress(doc)
         if self.canvas is not None and getattr(self.canvas, "native", None) is not None:
@@ -606,9 +670,8 @@ class DocumentLoadingMixin:
         doc = self._doc_by_path(path)
         if doc is not None:
             doc["loading_results"] = False
-        if hasattr(self, "_sync_results_progress"):
-            self._sync_results_progress(doc)
         if err is not None or not data or not data.get("geometry"):
+            self._sync_results_progress(doc)
             self._hide_loading()
             self.lbl_status.setText(
                 tr("解析失败：{error}", error=tr(str(err)) if err else tr("输出文件中没有几何块")))
@@ -853,5 +916,6 @@ class DocumentLoadingMixin:
         if offs and getattr(self, "vib_panel", None) is not None \
                 and getattr(self, "_vib_modes", None):
             self.vib_panel.offsets = dict(offs)
-            self.vib_panel.set_modes(self._vib_modes)
+            self.vib_panel.list.invalidate()
+            self.vib_panel.list.set_offset_visible(True)
             self._on_vibration_changed()

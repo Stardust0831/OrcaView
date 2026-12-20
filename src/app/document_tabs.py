@@ -229,6 +229,9 @@ class DocumentTabsMixin:
                 orb_p.deleteLater()
             except Exception:  # noqa: BLE001
                 swallowed("app.main._dispose_doc_widgets")
+        orbital_page = doc.pop("orbital_page", None)
+        if orbital_page is not None:
+            orbital_page.deleteLater()
         symmetry_dock = doc.pop("symmetry_dock", None)
         if symmetry_dock is not None:
             symmetry_dock.detach(None)

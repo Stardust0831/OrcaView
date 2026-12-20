@@ -524,6 +524,9 @@ class DisplayStyleUnifiedTests(unittest.TestCase):
         # 5) 验证 OrbitalPanel.activate_initial 在发出默认样式信号期间置位 _initializing_style
         seen_init_flags = []
         fake_p = OrbitalPanel.__new__(OrbitalPanel)
+        # The prefetch timer now uses the actual Qt receiver's lifetime.
+        QWidget.__init__(fake_p)
+        self.addCleanup(fake_p.deleteLater)
         fake_p._current = 0
         fake_p._emit_active_style = lambda: seen_init_flags.append(bool(getattr(fake_p, "_initializing_style", False)))
         fake_p._start_frontier_prefetch = lambda: None

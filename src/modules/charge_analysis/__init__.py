@@ -461,7 +461,8 @@ class ChargeAnalysisWidget(QWidget):
         )
         lay.addWidget(self.lbl_summary)
 
-        self.table = QTableWidget(0, 4)
+        from display.value_table import ValueTable
+        self.table = ValueTable(4)
         from display.ui_kit import ValueColorDelegate
         self.table.setItemDelegate(ValueColorDelegate(self.table))
         self.table.setHorizontalHeaderLabels([tr("原子"), tr("元素"), tr("电荷 (e)"), tr("自旋")])
@@ -752,58 +753,63 @@ class ChargeAnalysisWidget(QWidget):
 
     def _refresh_table(self):
         key, rows = self._current_rows()
-        self.table.setUpdatesEnabled(False)
-        prev_block = self.table.blockSignals(True)
-        self.table.setSortingEnabled(False)
-        try:
-            self.table.setRowCount(len(rows))
-            if not rows or not key:
-                self.lbl_summary.setText(tr("当前方案无计算数据，可切换其他已计算方案或复制上方 ORCA 关键词。"))
-                self.table.setColumnHidden(3, True)
-                return
+        from core.table_colors import is_enabled
+        if not rows or not key:
+            self.lbl_summary.setText(tr("当前方案无计算数据，可切换其他已计算方案或复制上方 ORCA 关键词。"))
+            self.table.setColumnHidden(3, True)
+            self.table.replace_rows(0, None)
+            return
 
-            vals = [float(r.get("charge", 0.0)) for r in rows]
-            q_vmax = max((abs(v) for v in vals), default=0.0)
-            has_spin = self._scheme_has_spin(rows)
-            s_vmax = max((abs(float(r["spin"])) for r in rows if r.get("spin") is not None), default=0.0)
-            self.table.setColumnHidden(3, not has_spin)
-            self.lbl_summary.setText(
-                tr(
-                    "{n} 原子 · 总电荷 {qsum:+.4f} e · [{qmin:+.3f}, {qmax:+.3f}] e",
-                    n=len(rows), qsum=sum(vals), qmin=min(vals), qmax=max(vals),
-                )
+        vals = [float(r.get("charge", 0.0)) for r in rows]
+        q_vmax = max((abs(v) for v in vals), default=0.0)
+        has_spin = self._scheme_has_spin(rows)
+        s_vmax = max((abs(float(r["spin"])) for r in rows if r.get("spin") is not None), default=0.0)
+        self.table.setColumnHidden(3, not has_spin)
+        self.lbl_summary.setText(
+            tr(
+                "{n} 原子 · 总电荷 {qsum:+.4f} e · [{qmin:+.3f}, {qmax:+.3f}] e",
+                n=len(rows), qsum=sum(vals), qmin=min(vals), qmax=max(vals),
             )
-            for i, r in enumerate(rows):
-                z_idx = _atom_zero_index(key, r, i)
-                disp_idx = z_idx + 1
-                q_val = float(r.get("charge", 0.0))
-                spin = r.get("spin")
-                it0 = _NumericTableItem(str(disp_idx), disp_idx)
-                it0.setData(Qt.UserRole, z_idx)
-                it1 = QTableWidgetItem(str(r.get("element", "")))
-                it2 = _NumericTableItem(f"{q_val:+.4f}", q_val)
-                it2.setToolTip(f"{q_val:+.6f} e")
-                q_cols = diverging_colors(q_val, q_vmax)
-                if q_cols is not None:
-                    it2.setBackground(QColor(*q_cols[0]))
-                    it2.setForeground(QColor(*q_cols[1]))
-                if spin is not None:
-                    s_val = float(spin)
-                    it3 = _NumericTableItem(f"{s_val:+.4f}", s_val)
-                    s_cols = diverging_colors(s_val, s_vmax)
-                    if s_cols is not None:
-                        it3.setBackground(QColor(*s_cols[0]))
-                        it3.setForeground(QColor(*s_cols[1]))
-                else:
-                    it3 = _NumericTableItem("—", 0.0)
-                for c, it in enumerate((it0, it1, it2, it3)):
-                    it.setTextAlignment(Qt.AlignCenter)
-                    self.table.setItem(i, c, it)
-        finally:
-            self.table.setSortingEnabled(True)
-            self.table.horizontalHeader().setSortIndicator(0, Qt.AscendingOrder)
-            self.table.blockSignals(prev_block)
-            self.table.setUpdatesEnabled(True)
+        )
+        palette = dict(enabled=is_enabled(), preset=get_charge_preset_key(), inverted=is_charge_inverted())
+
+        def values(i):
+            r = rows[i]
+            z_idx = _atom_zero_index(key, r, i)
+            disp_idx = z_idx + 1
+            q_val = float(r.get("charge", 0.0))
+            spin = r.get("spin")
+            it0 = _NumericTableItem(str(disp_idx), disp_idx)
+            it0.setData(Qt.UserRole, z_idx)
+            it1 = QTableWidgetItem(str(r.get("element", "")))
+            it2 = _NumericTableItem(f"{q_val:+.4f}", q_val)
+            it2.setToolTip(f"{q_val:+.6f} e")
+            q_cols = diverging_colors(q_val, q_vmax, **palette)
+            if q_cols is not None:
+                it2.setBackground(QColor(*q_cols[0]))
+                it2.setForeground(QColor(*q_cols[1]))
+            if spin is not None:
+                s_val = float(spin)
+                it3 = _NumericTableItem(f"{s_val:+.4f}", s_val)
+                s_cols = diverging_colors(s_val, s_vmax, **palette)
+                if s_cols is not None:
+                    it3.setBackground(QColor(*s_cols[0]))
+                    it3.setForeground(QColor(*s_cols[1]))
+            else:
+                it3 = _NumericTableItem("—", 0.0)
+            for item in (it0, it1, it2, it3):
+                item.setTextAlignment(Qt.AlignCenter)
+            return it0, it1, it2, it3
+
+        def sort_value(i, column):
+            row = rows[i]
+            if column == 0:
+                return _atom_zero_index(key, row, i)
+            if column == 1:
+                return str(row.get("element") or "")
+            return float(row.get("charge" if column == 2 else "spin") or 0.)
+
+        self.table.replace_rows(len(rows), values, sort_value)
 
     def refresh_table_colors(self) -> None:
         self.colorbar.update()

@@ -1094,7 +1094,7 @@ class OrbitalLevelListWidget(QWidget):
                     tr("未找到匹配轨道：{raw}（示例：51、h、l、h-1、l+2、ha、hb-1）", raw=raw),
                     self.edit_jump,
                 )
-            QTimer.singleShot(1400, self._clear_jump_error)
+            QTimer.singleShot(1400, self, self._clear_jump_error)
 
     def _toggle_unit(self) -> None:
         self.set_unit("Eh" if self._unit == "eV" else "eV")

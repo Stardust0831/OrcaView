@@ -30,6 +30,17 @@ def _need(name: str) -> Path:
 
 
 class ParseTests(unittest.TestCase):
+    def test_binary_index_records_keep_sections_and_offsets(self):
+        from io import BytesIO
+        from .molden import _index_records
+        data = (b"[Molden Format]\r\n[MO]\r\n Sym= A\r\n Ene= -1\r\n Spin= Alpha\r\n Occup= 1\r\n"
+                + b"   1   0.12345\r\n"*300 + b" Sym= B\n Ene= 0.1\n Occup= 0\n 2 0.4\n[Title]\nother\n[MO]\n Sym= C\n 1 0.5")
+        for size in (7, 256, 5000):
+            chunks = list(_index_records(BytesIO(data), size))
+            self.assertEqual(b"".join(chunks),data)
+            self.assertEqual(sum(c.strip().startswith(b"Sym=") for c in chunks),3)
+            self.assertTrue(all(b"Sym=" not in c or c.strip().startswith(b"Sym=") for c in chunks))
+
     def test_water_atoms_and_counts(self):
         m = parse_molden(_need("water.molden"))
         self.assertEqual(len(m.atoms), 3)

@@ -123,13 +123,8 @@ class WorkspaceMixin:
             doc["holder"] = holder
             doc["canvas"] = canvas
             doc["colorbar"] = colorbar
-        # Clipboard structures have no spectral results to display.
+        # Spectral editors are constructed only for documents with spectra.
         bundle = doc.get("spectra_bundle")
-        if bundle is None and doc.get("kind") != "pasted":
-            bundle = self._create_spectra_bundle()
-            self._spectra_stack.addWidget(bundle["body"])
-            doc["spectra_bundle"] = bundle
-
         self._holder = doc["holder"]
         self.canvas = doc["canvas"]
         self.colorbar = doc["colorbar"]

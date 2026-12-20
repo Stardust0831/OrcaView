@@ -137,7 +137,8 @@ class V2BridgeMixin:
             if hasattr(self, "_task_hint"):
                 self._task_hint.hide_progress()
             self._v2_overlay.show_progress(pct, stage, opaque=opaque, rect=self._v2_overlay_rect(),
-                                           task=id(owner_doc))
+                                           task=id(owner_doc),
+                                           immediate=bool(opaque and owner_doc.get("path")))
 
     def _sync_results_progress(self, doc: dict | None = None) -> None:
         """同步右侧结果面板加载进度条（分子已秒开、后台解析计算结果时显示）。"""
@@ -203,13 +204,15 @@ class V2BridgeMixin:
         draw_evt = getattr(events, "draw", None) if events is not None else None
 
         def reveal():
-            if getattr(self, "_reveal_token", None) is token:
+            from shiboken6 import isValid
+            if (isValid(self) and getattr(self, "_reveal_token", None) is token
+                    and self.canvas is canvas):
                 self._sync_v2_progress_visibility()
                 if on_ready is not None:
                     on_ready()
 
         if draw_evt is None:
-            QTimer.singleShot(30, reveal)
+            QTimer.singleShot(30, self, reveal)
             return
         state = {"done": False}
 
@@ -225,12 +228,12 @@ class V2BridgeMixin:
 
         def _on_draw(_event=None) -> None:
             # 首帧已提交到画布纹理，下一轮事件循环再撤遮罩即可直接看到分子
-            QTimer.singleShot(0, _finish)
+            QTimer.singleShot(0, self, _finish)
 
         try:
             draw_evt.connect(_on_draw)
         except Exception:  # noqa: BLE001
-            QTimer.singleShot(30, reveal)
+            QTimer.singleShot(30, self, reveal)
             return
         try:
             canvas.update()
@@ -472,7 +475,7 @@ class V2BridgeMixin:
                     doc["_orbitals_auto_hidden"] = True
                     orb_panel.set_orbitals_shown(False, emit=True)
         elif prev_tab == "charges" and panel is not None:
-            w_chg = panel.widget_for_tab("charges") if hasattr(panel, "widget_for_tab") else None
+            w_chg = panel.widget_for_tab("charges", create=False) if hasattr(panel, "widget_for_tab") else None
             if w_chg is not None and not (hasattr(w_chg, "is_pinned") and w_chg.is_pinned()):
                 if hasattr(w_chg, "clear_3d_overlays"):
                     w_chg.clear_3d_overlays()
@@ -489,7 +492,7 @@ class V2BridgeMixin:
                 st["chk"].blockSignals(False)
                 self._sync_nmr_3d_labels(st)
         elif prev_tab == "em" and panel is not None:
-            w_em = panel.widget_for_tab("em") if hasattr(panel, "widget_for_tab") else None
+            w_em = panel.widget_for_tab("em", create=False) if hasattr(panel, "widget_for_tab") else None
             if w_em is not None and not (hasattr(w_em, "is_pinned") and w_em.is_pinned()):
                 if hasattr(w_em, "clear_3d_overlays"):
                     w_em.clear_3d_overlays()
@@ -511,6 +514,8 @@ class V2BridgeMixin:
         if prev_tab and prev_tab != tab_id:
             self._cleanup_left_result_tab(doc, prev_tab)
         self._sync_orbital_sub_sidebar()
+        if tab_id == "orbitals" and doc is not None and doc.get("orbital_page") is not None:
+            doc["orbital_page"].resolve()
         if tab_id == "orbitals" and doc is not None and doc.get("orbital_panel") is not None:
             orb_panel = doc["orbital_panel"]
             if not doc.get("orbitals_activated"):
@@ -687,7 +692,7 @@ class V2BridgeMixin:
                 ws.resizeDocks([dock], [min(target_width or 402, max(T.DRAWER_MIN_W, ws.width() - 320))], Qt.Horizontal)
                 dock.setProperty("widthInitialized", True)
 
-        QTimer.singleShot(0, apply_width)
+        QTimer.singleShot(0, self, apply_width)
 
     def _show_result_tab(self, tab_id: str) -> bool:
         """在右侧统一标签栏中切换到指定功能页并确保右栏可见。"""
@@ -711,6 +716,7 @@ class V2BridgeMixin:
         self._ensure_v2_priority_dock()
         if self._v2_priority_panel is None or self._v2_priority_dock is None:
             return
+        from display.right_panel import DeferredPage
         d = data or {}
         if doc is None and hasattr(self, "_doc_by_path"):
             doc = self._doc_by_path(None)
@@ -728,7 +734,9 @@ class V2BridgeMixin:
 
         # 2. 分子轨道（已挂载原位 3D 面板时直接显示；.out 文件具备同目录 .molden/.gbw 或 ORBITAL ENERGIES 时亦显示「分子轨道」页）
         orb_panel = doc.get("orbital_panel") if doc else None
-        if orb_panel is not None:
+        if doc is not None and doc.get("orbital_page") is not None:
+            tabs.append(("orbitals", "分子轨道", doc["orbital_page"]))
+        elif orb_panel is not None:
             tabs.append(("orbitals", "分子轨道", orb_panel))
         else:
             cur_p = (doc.get("path") if doc else None) or getattr(self, "_current_path", None) or ""
@@ -737,15 +745,16 @@ class V2BridgeMixin:
                 comp_mld, comp_gbw = self._find_companion_orbital_files(cur_p)
             orb_e = d.get("orbital_energies") or []
             if comp_mld or comp_gbw or orb_e:
-                from modules.orbital_viewer.viewer import OrbitalOutBridgePanel
-                w_mo = OrbitalOutBridgePanel(
-                    orb_e, molden_path=comp_mld, gbw_path=comp_gbw,
-                )
-                w_mo.setProperty("_ephemeral_tab", True)
-                w_mo.loadMoldenRequested.connect(lambda mp, _d=doc: self._load_orbital_into_current_doc(_d, mp))
-                w_mo.convertGbwRequested.connect(lambda gp, _d=doc: self._convert_gbw_into_current_doc(_d, gp))
-                w_mo.pickExternalRequested.connect(lambda _d=doc: self._pick_orbital_into_current_doc(_d))
-                tabs.append(("orbitals", "分子轨道", w_mo))
+                def make_levels():
+                    from modules.orbital_viewer.viewer import OrbitalOutBridgePanel
+                    w_mo = OrbitalOutBridgePanel(
+                        orb_e, molden_path=comp_mld, gbw_path=comp_gbw,
+                    )
+                    w_mo.loadMoldenRequested.connect(lambda mp, _d=doc: self._load_orbital_into_current_doc(_d, mp))
+                    w_mo.convertGbwRequested.connect(lambda gp, _d=doc: self._convert_gbw_into_current_doc(_d, gp))
+                    w_mo.pickExternalRequested.connect(lambda _d=doc: self._pick_orbital_into_current_doc(_d))
+                    return w_mo
+                tabs.append(("orbitals", "分子轨道", DeferredPage(make_levels)))
 
         # 3. 振动频率与动画面板
         if getattr(self, "_vib_modes", None) and getattr(self, "vib_panel", None) is not None:
@@ -753,11 +762,12 @@ class V2BridgeMixin:
 
         # 4. 分子动力学轨迹
         if d.get("md_steps") or (d.get("is_md") and d.get("frames")):
-            from modules.md_viewer import build_widget as build_md
-            w_md = build_md(d)
-            w_md.setProperty("_ephemeral_tab", True)
-            w_md.frame_selected.connect(self._goto_frame)
-            tabs.append(("md", "MD 轨迹", w_md))
+            def make_md():
+                from modules.md_viewer import build_widget as build_md
+                w_md = build_md(d)
+                w_md.frame_selected.connect(self._goto_frame)
+                return w_md
+            tabs.append(("md", "MD 轨迹", DeferredPage(make_md)))
 
         # 5. 热力学与组合计算（统一侧栏概要入口 + 展开振动频率校正详细窗口）
         candidates = doc.get("thermo_candidates") if doc else None
@@ -766,30 +776,33 @@ class V2BridgeMixin:
         if d.get("composite_thermochemistry") or d.get("thermochemistry") or candidates or has_detailed_thermo:
             from modules.thermochemistry import build_widget as build_thermo
             title = "热力学" if (d.get("thermochemistry") or has_detailed_thermo) else "组合候选" if candidates else "热力学组合"
-            w_th = build_thermo(dict(d, _auto_candidates=candidates or []))
-            w_th.setProperty("_ephemeral_tab", True)
-            if hasattr(w_th, "set_detailed_available"):
-                w_th.set_detailed_available(has_detailed_thermo)
-            if hasattr(w_th, "set_freq_scale") and vib_p is not None and hasattr(vib_p, "freq_scale"):
-                w_th.set_freq_scale(vib_p.freq_scale())
-            if hasattr(w_th, "detailed_thermo_requested"):
-                w_th.detailed_thermo_requested.connect(self._open_detailed_thermo)
-            tabs.append(("thermo", title, w_th))
+            def make_thermo():
+                w_th = build_thermo(dict(d, _auto_candidates=candidates or []))
+                if hasattr(w_th, "set_detailed_available"):
+                    w_th.set_detailed_available(has_detailed_thermo)
+                if hasattr(w_th, "set_freq_scale") and vib_p is not None and hasattr(vib_p, "freq_scale"):
+                    w_th.set_freq_scale(vib_p.freq_scale())
+                if hasattr(w_th, "detailed_thermo_requested"):
+                    w_th.detailed_thermo_requested.connect(self._open_detailed_thermo)
+                return w_th
+            tabs.append(("thermo", title, DeferredPage(make_thermo)))
 
         # 6. 原子电荷（GaussView 6 对标：3D 原子标数值、实时色标条与着色、偶极矩箭头、保留全部方案）
-        from modules.charge_analysis import build_widget as build_chg, extract_charges
+        from modules.charge_analysis import extract_charges
+        if doc is not None:
+            doc["_charge_widget"] = None
+        self._active_charge_widget = None
         if extract_charges(d) or d.get("dipole"):
-            w_chg = build_chg(d)
-            w_chg.setProperty("_ephemeral_tab", True)
-            self._wire_charge_widget(w_chg)
-            if doc is not None:
-                doc["_charge_widget"] = w_chg
-            self._active_charge_widget = w_chg
-            tabs.append(("charges", "电荷", w_chg))
-        else:
-            if doc is not None:
-                doc["_charge_widget"] = None
-            self._active_charge_widget = None
+            def make_charges():
+                from modules.charge_analysis import build_widget
+                widget = build_widget(d)
+                self._wire_charge_widget(widget)
+                if doc is not None:
+                    doc["_charge_widget"] = widget
+                if doc is self._doc_by_path(None):
+                    self._active_charge_widget = widget
+                return widget
+            tabs.append(("charges", "电荷", DeferredPage(make_charges)))
 
         # 7. NMR / Raman / UV-Vis 数据表
         nmr_w = getattr(self, "nmr_panel", None) or getattr(self, "nmr_table", None)
@@ -805,33 +818,36 @@ class V2BridgeMixin:
                 or d.get("maxcore_mb") is not None or d.get("memory_mb") is not None
                 or d.get("memory_modules") or d.get("nprocs") or d.get("timings")
                 or d.get("detailed_timings") or d.get("total_seconds") is not None):
-            from modules.compute_details import build_widget as build_comp
-            w_comp = build_comp(d)
-            w_comp.setProperty("_ephemeral_tab", True)
-            tabs.append(("compute", "计算详情", w_comp))
+            def make_compute():
+                from modules.compute_details import build_widget as build_comp
+                w_comp = build_comp(d)
+                return w_comp
+            tabs.append(("compute", "计算详情", DeferredPage(make_compute)))
 
         # 9. 电磁与磁共振性质
         from modules.em_properties import build_widget as build_em, has_em_data
         if has_em_data(d):
-            w_em = build_em(d)
-            w_em.setProperty("_ephemeral_tab", True)
-            w_em.color_requested.connect(self._v2_color_hfc)
-            w_em.clear_color_requested.connect(self._clear_color)
-            w_em.labels_requested.connect(self._v2_set_atom_labels)
-            w_em.atom_selected.connect(self._v2_highlight_atom)
-            if hasattr(w_em, "calc_input_requested"):
-                w_em.calc_input_requested.connect(lambda p: self._open_job_submit(preset_calc=p))
-            tabs.append(("em", "电磁/EPR", w_em))
+            def make_em():
+                w_em = build_em(d)
+                w_em.color_requested.connect(self._v2_color_hfc)
+                w_em.clear_color_requested.connect(self._clear_color)
+                w_em.labels_requested.connect(self._v2_set_atom_labels)
+                w_em.atom_selected.connect(self._v2_highlight_atom)
+                if hasattr(w_em, "calc_input_requested"):
+                    w_em.calc_input_requested.connect(lambda p: self._open_job_submit(preset_calc=p))
+                return w_em
+            tabs.append(("em", "电磁/EPR", DeferredPage(make_em)))
 
         # 10. 输入文件还原（还原提交时的 .inp；默认放右侧最后一位）
         from modules.input_viewer import build_widget as build_inp, reconstruct_input
         if reconstruct_input(d):
-            source_path = (doc or {}).get("path") or self._current_path
-            w_inp = build_inp(dict(d, source_path=source_path))
-            w_inp.edit_requested.connect(
-                lambda text, owner=doc: self._edit_recovered_input(owner, text))
-            w_inp.setProperty("_ephemeral_tab", True)
-            tabs.append(("input", "输入文件还原", w_inp))
+            def make_input():
+                source_path = (doc or {}).get("path") or self._current_path
+                w_inp = build_inp(dict(d, source_path=source_path))
+                w_inp.edit_requested.connect(
+                    lambda text, owner=doc: self._edit_recovered_input(owner, text))
+                return w_inp
+            tabs.append(("input", "输入文件还原", DeferredPage(make_input)))
 
         ids = {tab[0] for tab in tabs}
         primary = _preferred_result(d, ids)
@@ -1002,6 +1018,8 @@ class V2BridgeMixin:
         """双击 3D 视口右侧垂直色标时打开电荷色标编辑菜单并同步刷新列表与 3D 配色。"""
         doc = self._doc_by_path(None) if hasattr(self, "_doc_by_path") else None
         w_chg = (doc.get("_charge_widget") if doc else None) or getattr(self, "_active_charge_widget", None)
+        if w_chg is None and self._v2_priority_panel is not None:
+            w_chg = self._v2_priority_panel.widget_for_tab("charges")
         if w_chg is not None:
             w_chg.open_colorbar_menu(global_pos)
             return

@@ -439,105 +439,30 @@ def build_bond_mesh(symbols: list[str], coords: np.ndarray,
 
     bonds = [tuple(int(x) for x in b) for b in bonds]
     orders = _bond_orders_for(bonds, bond_orders)
-    sep = radius * 2.4  # 多线间距（中心到中心）
-
-    all_v, all_c = [], []
-    n_cyl = 0
-
-    def _emit(p, q, col):
-        """p→q 一段圆柱（单色）。追加顶点/颜色，返回段数（0 或 1）。"""
-        nonlocal n_cyl
-        axis = q - p
-        length = np.linalg.norm(axis)
-        if length < 1e-6:
-            return 0
-        w = axis / length
-        helper = np.array([0.0, 0.0, 1.0])
-        if abs(np.dot(w, helper)) > 0.9:
-            helper = np.array([1.0, 0.0, 0.0])
-        u = np.cross(w, helper)
-        u /= np.linalg.norm(u)
-        v = np.cross(w, u)
-        # 模板: (cos,sin,z) -> p + (u*cos + v*sin)*r + w*z*len
-        m = tpl_v[:, 0:1] * u + tpl_v[:, 1:2] * v  # 径向
-        pts = p[None, :] + m * radius + w[None, :] * (tpl_v[:, 2:3] * length)
-        all_v.append(pts)
-        all_c.append(np.tile(np.asarray(col, dtype=np.float64), (nv, 1)))
-        n_cyl += 1
-        return 1
-
-    def _emit_dashed(p, q, col, n_dash: int = 4):
-        """p→q 虚线：固定段数短圆柱（振动动画期间顶点数恒定，可直接更新 GPU 缓冲）。"""
-        axis = q - p
-        if np.linalg.norm(axis) < 1e-6:
-            return
-        step = 1.0 / n_dash
-        for d_i in range(n_dash):
-            t0 = d_i * step + 0.04
-            t1 = min((d_i + 1) * step - 0.06, 0.98)
-            if t1 > t0:
-                _emit(p + axis * t0, p + axis * t1, col)
-
-    for k, (i, j) in enumerate(bonds):
-        a, b = coords[i], coords[j]
-        axis = b - a
-        length = np.linalg.norm(axis)
-        if length < 1e-6:
-            continue
-        w = axis / length
-        helper = np.array([0.0, 0.0, 1.0])
-        if abs(np.dot(w, helper)) > 0.9:
-            helper = np.array([1.0, 0.0, 0.0])
-        u = np.cross(w, helper)
-        u /= np.linalg.norm(u)
-
-        order = orders[k]
-        # 端点向球内缩进（约 0.42 倍球半径，仍稳稳埋入球内无缝隙，但避免多键/近景穿模）
-        trim_i = min(atom_radius(symbols[i]) * 0.42, length * 0.28)
-        trim_j = min(atom_radius(symbols[j]) * 0.42, length * 0.28)
-        a_in = a + w * trim_i
-        b_in = b - w * trim_j
-        mid = 0.5 * (a_in + b_in)
-
-        if 0.0 < order < 0.85:
-            # 0.5 半键 / 过渡态部分成键：沿轴中心 4 段短圆柱（与 build_bond_fast_buffers 严格等长）
-            seg_vec = b_in - a_in
-            step = 0.25
-            for d_i in range(4):
-                t0 = d_i * step + 0.04
-                t1 = min((d_i + 1) * step - 0.06, 0.98)
-                _emit(a_in + seg_vec * t0, a_in + seg_vec * t1, cols[i] if d_i < 2 else cols[j])
-        elif 1.35 <= order < 1.80:
-            # 芳香键：实线 + 虚线（虚线用两端原子色平均，短圆柱段）
-            _emit(a_in - u * (sep / 2), mid - u * (sep / 2), cols[i])
-            _emit(mid - u * (sep / 2), b_in - u * (sep / 2), cols[j])
-            _emit_dashed(a_in + u * (sep / 2), b_in + u * (sep / 2),
-                         0.5 * (cols[i] + cols[j]))
-        elif 2.25 <= order < 2.75:
-            for sgn in (-1.0, 0.0):
-                off = sgn * (sep * 0.92)
-                _emit(a_in + u * off, mid + u * off, cols[i])
-                _emit(mid + u * off, b_in + u * off, cols[j])
-            _emit_dashed(a_in + u * (sep * 0.92), b_in + u * (sep * 0.92),
-                         0.5 * (cols[i] + cols[j]))
-        else:
-            n_lines = 3 if order >= 2.75 else (2 if order >= 1.80 else 1)
-            for line_i in range(n_lines):
-                if n_lines == 1:
-                    off = 0.0
-                elif n_lines == 2:
-                    off = (line_i - 0.5) * sep
-                else:
-                    off = (line_i - 1) * sep
-                _emit(a_in + u * off, mid + u * off, cols[i])
-                _emit(mid + u * off, b_in + u * off, cols[j])
-
-    if n_cyl == 0:
-        return {"vertices": np.zeros((0, 3), dtype=np.float32),
-                "faces": np.zeros((0, 3), dtype=np.uint32),
-                "colors": np.zeros((0, 3), dtype=np.float32)}
-    verts = np.vstack(all_v).astype(np.float32, copy=False)
-    colors = np.vstack(all_c).astype(np.float32, copy=False)
+    # Share the segment layout with animation and instancing. Construct all
+    # cylinder bases in one NumPy batch instead of two np.cross calls per dash.
+    ends, parent, segments = bond_segments(bonds, orders)
+    p, q = _cylinder_ends(coords, ends, parent, segments, radius, symbols)
+    lengths = np.linalg.norm(q-p, axis=1)
+    keep = lengths >= 1e-6
+    p, q = p[keep], q[keep]
+    n_cyl = len(p)
+    w = (q-p) / lengths[keep, None]
+    helper = np.where((np.abs(w[:, 2]) <= .9)[:, None], (0, 0, 1), (1, 0, 0))
+    u = np.cross(w, helper)
+    u /= np.linalg.norm(u, axis=1, keepdims=True)
+    v = np.cross(w, u)
+    ring = tpl_v[:radial, :2]
+    offsets = radius * (u[:, None] * ring[:, 0:1] + v[:, None] * ring[:, 1:2])
+    verts = np.concatenate((p[:, None] + offsets, q[:, None] + offsets), axis=1)
+    verts = verts.reshape(-1, 3).astype(np.float32)
+    pairs = ends[parent[keep]]
+    seg = segments[keep]
+    rgb = cols[np.where(seg[:, 1] >= .5, pairs[:, 1], pairs[:, 0])]
+    # Dashed parts of orders 1.5 / 2.5 have the average endpoint color.
+    mixed = (seg[:, 0] != 0) & (seg[:, 2] - seg[:, 1] < .25)
+    rgb[mixed] = cols[pairs[mixed]].mean(axis=1)
+    colors = np.repeat(rgb.astype(np.float32), nv, axis=0)
     faces = (tpl_f.astype(np.uint32)[None, :, :]
              + (np.arange(n_cyl, dtype=np.uint32) * np.uint32(nv))[:, None, None]).reshape(-1, 3)
     return {"vertices": verts, "faces": faces, "colors": colors}
@@ -570,21 +495,8 @@ def bond_segments(bonds, orders):
     return ends, parent, segments
 
 
-def build_bond_fast_buffers(coords: np.ndarray, bonds: list[tuple[int, int]],
-                            orders: list[float], radial: int,
-                            radius: float, symbols=None) -> tuple[np.ndarray, np.ndarray]:
-    """动画热路径：向量化生成所有化学键的 face-indexed 顶点与解析柱面法线 (float32)。
-
-    保证与 build_bond_mesh 顶点数和面序完全一致，可直接写入 GPU VertexBuffer，
-    跳过 MeshData.set_data 与 CPU get_vertex_normals（113 原子 < 1 ms）。
-    """
-    if not bonds:
-        empty = np.zeros((0, 3), dtype=np.float32)
-        return empty, empty
-
-    coords = np.asarray(coords, dtype=np.float64)
+def _cylinder_ends(coords, ends, parent, segments, radius, symbols):
     sep = radius * 2.4
-    ends, parent, segments = bond_segments(bonds, orders)
     a = coords[ends[:, 0]]
     delta = coords[ends[:, 1]] - a
     length = np.linalg.norm(delta, axis=1)
@@ -600,8 +512,25 @@ def build_bond_fast_buffers(coords: np.ndarray, bonds: list[tuple[int, int]],
         a += w * trims[:, :1]
         delta -= w * trims.sum(axis=1, keepdims=True)
     origin = a[parent] + u[parent] * segments[:, :1]
-    P = (origin + delta[parent] * segments[:, 1:2]).astype(np.float32)
-    Q = (origin + delta[parent] * segments[:, 2:3]).astype(np.float32)
+    return origin + delta[parent] * segments[:, 1:2], origin + delta[parent] * segments[:, 2:3]
+
+
+def build_bond_fast_buffers(coords: np.ndarray, bonds: list[tuple[int, int]],
+                            orders: list[float], radial: int,
+                            radius: float, symbols=None) -> tuple[np.ndarray, np.ndarray]:
+    """动画热路径：向量化生成所有化学键的 face-indexed 顶点与解析柱面法线 (float32)。
+
+    保证与 build_bond_mesh 顶点数和面序完全一致，可直接写入 GPU VertexBuffer，
+    跳过 MeshData.set_data 与 CPU get_vertex_normals（113 原子 < 1 ms）。
+    """
+    if not bonds:
+        empty = np.zeros((0, 3), dtype=np.float32)
+        return empty, empty
+
+    coords = np.asarray(coords, dtype=np.float64)
+    ends, parent, segments = bond_segments(bonds, orders)
+    p, q = _cylinder_ends(coords, ends, parent, segments, radius, symbols)
+    P, Q = p.astype(np.float32), q.astype(np.float32)
     axis = Q - P                                      # (M, 3)
     length = np.linalg.norm(axis, axis=1, keepdims=True)
     safe_len = np.where(length > 1e-6, length, 1.0)

@@ -74,6 +74,25 @@ Step        E(Eh)      dE(kcal/mol)  max(|G|)   RMS(G)
 
 
 class ParserTests(unittest.TestCase):
+    def test_large_curve_windows_keep_energy_and_path_metadata(self):
+        from core.optimization import orca_curve_text
+        for sample in (ORCA, IRC, ORCA.replace("Geometry convergence","GEOMETRY CONVERGENCE"),
+                       ORCA + "\nThe Calculated Surface using the 'Actual Energy'\n0.1 -100.0\n0.2 -101.0\n",
+                       ORCA + "\nImage Dist.(Ang.) E(Eh)\n0 0.00 -200.0 1\n1 0.25 -199.0 2\n"):
+            for enc in ("utf-8", "utf-16-le", "utf-16-be"):
+                text = "Program Version 6.0.1\n" + "z" * 524247 + "\n" + sample
+                compact = orca_curve_text(text.encode(enc), enc)
+                self.assertEqual(parse_output(compact).to_dict(), parse_output(text).to_dict())
+                self.assertLess(len(compact), 100000)
+
+    def test_later_job_excludes_the_first_curve(self):
+        from core.optimization import orca_curve_text
+        text = ORCA + "\n$$$$ JOB NUMBER 2 $$$$\n" + IRC
+        data = parse_output(orca_curve_text(text.encode(), split_jobs=True))
+        self.assertEqual(data.kind, "irc")
+        self.assertEqual(len(data.steps),5)
+        self.assertEqual(data.frequencies,[])
+
     def test_orca(self):
         result = parse_output(ORCA, "a.out")
         self.assertEqual(result.program, "ORCA")

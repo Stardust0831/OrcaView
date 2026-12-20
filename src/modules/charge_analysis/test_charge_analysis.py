@@ -14,6 +14,30 @@ def _app():
 
 
 class ChargeAnalysisTests(unittest.TestCase):
+    def test_large_charge_table_colors_and_numeric_sort(self):
+        from core import settings
+        from unittest.mock import patch
+        from PySide6.QtCore import Qt
+        _app()
+        doc = {"charges": {"mulliken": [dict(index=i,element="C",charge=i/100.,spin=-i/200.)
+                                        for i in range(500)]}}
+        w = build_widget(doc)
+        self.addCleanup(w.close)
+        with patch.object(settings,"get",wraps=settings.get) as reads:
+            w._refresh_table()
+            self.assertLessEqual(reads.call_count, 4)
+            count = reads.call_count
+            for row in range(500):
+                w.table.item(row,2)
+            self.assertEqual(reads.call_count,count)
+            self.assertLessEqual(len(w.table.values.cache),128)
+        w.table.sortItems(2, Qt.DescendingOrder)
+        self.assertEqual(w.table.item(0,0).data(Qt.UserRole),499)
+        selected = []
+        w.atom_selected.connect(selected.append)
+        w._on_row_clicked(0,2)
+        self.assertEqual(selected,[499])
+
     def test_extract_and_widget_features(self):
         _app()
         doc = {

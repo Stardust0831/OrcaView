@@ -124,7 +124,7 @@ class LoadingProgressOverlay(QWidget):
             self.setGeometry(area)
 
     def show_progress(self, percent: int | None, stage: str = "", *, title: str | None = None,
-                      opaque: bool | None = None, rect=None, task=None):
+                      opaque: bool | None = None, rect=None, task=None, immediate=False):
         now = time.monotonic()
         new = self._started is None or task != self._task
         if new:
@@ -159,13 +159,18 @@ class LoadingProgressOverlay(QWidget):
         area = rect if rect is not None else self.parentWidget().rect() if self.parentWidget() else self.rect()
         if new or area != self._area:
             self.place(area)
+        if immediate and self.isHidden():
+            self.show()
+            self.raise_()
+            # Submit a real first paint without entering a nested event loop.
+            self.repaint()
 
     def _tick(self):
         if self._started is None:
             return
         now = time.monotonic()
         elapsed = now - self._started
-        if elapsed < self.DELAY:
+        if self.isHidden() and elapsed < self.DELAY:
             return
         self.lbl_elapsed.setText(tr("已用 {time}", time=f"{int(elapsed)//60:02d}:{int(elapsed)%60:02d}"))
         wait = now - self._updated - (self.STALL if self._target else 0.)

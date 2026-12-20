@@ -16,6 +16,68 @@ from core import settings
 
 
 class WorkspaceInteractionTest(unittest.TestCase):
+    def test_no_stale_scale_callback_on_close_in_editor(self):
+        import sys
+        from display.editor_toolbar import CHOSEN
+        settings.set(CHOSEN, True)
+        self.open_file("methane.xyz")
+        w = self.window
+        w._enter_edit_mode()
+        self.app.processEvents()
+        canvas = w.canvas
+        with patch.object(sys, "excepthook") as errors:
+            w._close_doc(w._active)
+            QTest.qWait(130)
+            self.assertFalse(w._canvas_alive(canvas))
+            errors.assert_not_called()
+
+    def test_immediate_opaque_cover_and_lazy_results(self):
+        from core import i18n
+        w = self.window
+        self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)
+        i18n.set_language("en_US", persist=False)
+        root = Path(__file__).resolve().parents[2] / "tests/data"
+        w.open_file(str(root / "orca6/h2o_opt_freq_b3lyp.out"))
+        self.assertTrue(w._v2_overlay.isVisible())
+        self.assertTrue(w._v2_overlay._opaque)
+        self.assertNotRegex(w._v2_overlay.lbl_stage.text(), r"[\u4e00-\u9fff]")
+        end = time.monotonic() + 20
+        while time.monotonic()<end:
+            self.app.processEvents()
+            if w._docs[-1].get("loaded") and w._docs[-1].get("opt_widget"):
+                break
+            time.sleep(.01)
+        doc = w._docs[-1]
+        self.assertTrue(doc["meta"]["opt_curve"]["steps"])
+        tabs = w._v2_priority_panel
+        self.assertEqual(tabs.current_tab_id(),"vib")
+        self.assertIn("Frame", w.frame_dot_strip.lbl_info.text())
+        self.assertEqual(w.frame_dot_strip.btn_prev.toolTip(), "Previous frame")
+        self.assertIsNone(tabs.widget_for_tab("charges",create=False))
+        self.assertIsNone(tabs.widget_for_tab("orbitals",create=False))
+        self.assertIsNone(tabs.widget_for_tab("input",create=False))
+        w._show_result_tab("charges")
+        self.app.processEvents()
+        self.assertEqual(tabs.widget_for_tab("charges").table.rowCount(),3)
+        i18n.set_language("zh_CN", persist=False)
+        self.assertEqual(w.vib_panel.list.horizontalHeaderItem(0).text(),"模式")
+        w.open_file(str(root/"water.xyz"))
+        self.assertIsNot(w._body_stack.currentWidget(), w._page)
+        self.assertTrue(w._v2_overlay.isVisible())
+        w._close_doc(w._active)
+        self.app.processEvents()
+        self.assertIs(w._doc_by_path(None),doc)
+        self.assertIs(tabs.widget_for_tab("charges"),doc["_charge_widget"])
+
+    def test_molden_panel_waits_for_orbital_tab(self):
+        w = self.window
+        doc = self.open_file("water.molden")
+        self.assertIsNone(doc.get("orbital_panel"))
+        self.assertIsNone(doc.get("spectra_bundle"))
+        self.assertIn("orbitals", w._v2_priority_panel.available_tab_ids())
+        self.assertTrue(w._show_result_tab("orbitals"))
+        self.assertIsNotNone(doc.get("orbital_panel"))
+
     def test_status_line_translates_on_language_change(self):
         from core import i18n
         self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)

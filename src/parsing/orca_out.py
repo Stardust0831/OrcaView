@@ -33,6 +33,8 @@ from .orca_extras import (
     parse_xas_xps,
 )
 from .thermochemistry import parse_thermochemistry, parse_thermochemistry_mmap
+from core.optimization import curve_for_output
+from core.cancellation import parsing_checkpoint
 from .orca_states import JOB_MARKER_RE, job_bounds, parse_all as parse_states, split_jobs
 from .versions import rule_for, sniff_version
 
@@ -972,16 +974,31 @@ class _JobWindow:
             raise IndexError
         return self.source[self.start + key % self.size]
 
-    def _locate(self, search, needle, start, stop):
+    def _locate(self, needle, start, stop, reverse):
+        # mmap.find/rfind may hold the GIL for the whole search on Windows.
+        # Keep work bounded even when a marker is absent in a multi-GB file.
         a, b, _ = slice(start, stop).indices(self.size)
-        pos = search(needle, self.start+a, self.start+b)
-        return pos - self.start if pos >= 0 else -1
+        search = self.source.rfind if reverse else self.source.find
+        step = 2 * 1024 * 1024
+        overlap = max(0, len(needle)-1)
+        while b-a >= len(needle):
+            parsing_checkpoint()
+            lo = max(a, b-step-overlap) if reverse else a
+            hi = b if reverse else min(b, a+step+overlap)
+            pos = search(needle, self.start+lo, self.start+hi)
+            if pos >= 0:
+                return pos-self.start
+            if reverse:
+                b -= step
+            else:
+                a += step
+        return -1
 
     def find(self, needle, start=0, end=None):
-        return self._locate(self.source.find, needle, start, end)
+        return self._locate(needle, start, end, False)
 
     def rfind(self, needle, start=0, end=None):
-        return self._locate(self.source.rfind, needle, start, end)
+        return self._locate(needle, start, end, True)
 
 
 def _job_metadata(jobs, echo, read_head):
@@ -1112,6 +1129,7 @@ def _parse_text(text: str, encoding: str, path: Path,
         "source_file": path.name,
         "file_kind": "orca_out",
         "encoding": encoding,
+        "opt_curve": curve_for_output(text, path, meta, freqs, version=mver[1] if mver else None),
         "orca_version": mver.group(1) if mver else None,
         "orca_major": major,
         "final_energy": final_energy,
@@ -1217,6 +1235,7 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
             return _parse_text(text, report_enc, path, progress)
 
         input_echo = _input_echo_from_text(mm[:W(200_000)].decode(enc, errors="replace"))
+        mm = _JobWindow(mm, 0, len(mm))
         jobs = _mapped_jobs(mm, search_enc, cw)
         if jobs:
             def job_head(j):
@@ -1224,7 +1243,7 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
                 return mm[pos:pos + W(min(j["length"], 200_000))].decode(search_enc, errors="replace")
             meta = _job_metadata(jobs, input_echo, job_head)
             start = W(jobs[-1]["offset"])
-            mm = _JobWindow(mm, start, len(mm)-start)
+            mm = _JobWindow(mm.source, start, len(mm)-start)
         ep = mm.rfind(eb(marker))
         final_energy = None
         if ep != -1:
@@ -1469,11 +1488,15 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
             else:
                 inferred_task = "sp"
 
+        curve = curve_for_output(mm, path, meta, freqs, encoding=search_enc,
+                                 version=mver[1] if mver else None)
+
     return {
         "schema_version": SCHEMA_VERSION,
         "source_path": str(path),
         "source_file": path.name,
         "file_kind": "orca_out",
+        "opt_curve": curve,
         "encoding": report_enc,
         "orca_version": mver.group(1) if mver else None,
         "orca_major": major,

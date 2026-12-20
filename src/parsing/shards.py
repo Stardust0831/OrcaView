@@ -19,16 +19,33 @@ import threading
 from typing import Any
 
 from core.settings import cache_dir, source_cache_key
+from core.cancellation import parsing_checkpoint
 
-CACHE_REVISION = 8
+CACHE_REVISION = 9
 
 
 def _write_json_atomic(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    # Keep the JSON format, but put large rows on separate lines. The stdlib
+    # encoder/decoder can hold the GIL for a whole matrix if called on it at once.
+    key = {"opt": "frames", "md": "frames", "freq": "normal_modes"}.get(data.get("shard"))
+    records = data.get(key) if key else None
+
+    def encode(value):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp_shard")
     try:
-        tmp.write_bytes(raw)
+        with tmp.open("wb", buffering=512*1024) as stream:
+            if records and len(records) >= 32:
+                head = {k: v for k, v in data.items() if k != key}
+                stream.write(encode(head)[:-1] + b"," + encode(key) + b":[\n")
+                for i, item in enumerate(records):
+                    if i:
+                        stream.write(b",\n")
+                    stream.write(encode(item))
+                stream.write(b"\n]}")
+            else:
+                stream.write(encode(data))
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
@@ -40,7 +57,28 @@ def source_revision(src: Path) -> tuple[int, int, int]:
 
 
 def _read_part(path: Path, doc: dict, name: str) -> dict:
-    part = json.loads(path.read_text(encoding="utf-8"))
+    key = {"opt": "frames", "md": "frames", "freq": "normal_modes"}.get(name)
+    with path.open("rb", buffering=512*1024) as stream:
+        head = stream.readline()
+        if key and head.endswith(b',"' + key.encode("ascii") + b'":[\n'):
+            part = json.loads(head + b"]}")
+            records = part[key]
+            final = False
+            for line in stream:
+                parsing_checkpoint()
+                if final:
+                    if line != b"]}" or stream.read(1):
+                        raise ValueError("Invalid result array terminator")
+                    break
+                final = not line.endswith(b",\n")
+                records.append(json.loads(line if final else line[:-2]))
+            else:
+                raise ValueError("Incomplete result array")
+            expected = part.get("n_modes" if key == "normal_modes" else "n_frames")
+            if expected is not None and len(records) != expected:
+                raise ValueError("Incomplete result array")
+        else:
+            part = json.loads(head + stream.read())
     if not isinstance(part, dict) or part.get("shard") != name:
         raise ValueError("Invalid shard")
     if doc.get("cache_rev") == CACHE_REVISION and part.get("revision") != doc.get("revision"):
@@ -75,7 +113,7 @@ def write_sharded_json(doc: dict, source_path: str | Path, *,
     frames = doc.get("frames") or []
     irc_pts = doc.get("irc_points") or []
     is_md = bool(doc.get("is_md") or doc.get("md_steps"))
-    if not is_md and ((is_opt_like and (len(frames) > 1 or irc_pts)) or len(frames) > 3):
+    if not is_md and (doc.get("opt_curve") or (is_opt_like and (len(frames) > 1 or irc_pts)) or len(frames) > 3):
         opt_file = f"{stem}.opt.json"
         opt_payload = {
             "schema_version": 2,
@@ -87,6 +125,7 @@ def write_sharded_json(doc: dict, source_path: str | Path, *,
             "n_frames": len(frames),
             "frames": frames,
             "irc_points": irc_pts,
+            "opt_curve": summary.pop("opt_curve", None),
         }
         write_part(opt_file, opt_payload)
         shards["opt"] = opt_file
@@ -203,6 +242,7 @@ def read_cached_sharded_json(
                 return None
             opt_d = _read_part(sp, doc, "opt")
             doc["frames"] = opt_d.get("frames") or []
+            doc["opt_curve"] = opt_d.get("opt_curve")
             if "irc_points" in opt_d:
                 doc["irc_points"] = opt_d.get("irc_points") or []
         if "mo" in shards:

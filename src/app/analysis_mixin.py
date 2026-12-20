@@ -352,7 +352,7 @@ class AnalysisMixin:
             win.set_frequency_scale(float(value))
         pp = getattr(self, "_v2_priority_panel", None)
         if pp is not None and hasattr(pp, "widget_for_tab"):
-            w_th = pp.widget_for_tab("thermo")
+            w_th = pp.widget_for_tab("thermo", create=False)
             if w_th is not None and hasattr(w_th, "set_freq_scale"):
                 w_th.set_freq_scale(float(value))
 
@@ -416,7 +416,8 @@ class AnalysisMixin:
         # on the first paste and would stay alive for the entire session.
         self._bind_spectra_bundle(None)
 
-    def _create_spectra_bundle(self) -> dict:
+    def _create_spectra_bundle(self, data) -> dict:
+        from display.value_table import ValueTable
         """为单个标签页创建独立的数据面板组件（切换标签时 QStackedWidget 秒切，零重建）。"""
         body = QWidget()
         body.setObjectName("spectraPanel")
@@ -433,99 +434,104 @@ class AnalysisMixin:
         tabs.setElideMode(Qt.ElideRight)
         tabs.setStyleSheet("QTabWidget::pane { border: none; }")
 
-        # NMR 面板（核素筛选 + 可调 TMS 参考屏蔽 σ_ref + 3D 原子标注 δ）
-        nmr_panel = QWidget()
-        nmr_v = QVBoxLayout(nmr_panel)
-        nmr_v.setContentsMargins(8, 8, 8, 8)
-        nmr_v.setSpacing(6)
-        nmr_bar = QHBoxLayout()
-        nmr_bar.setContentsMargins(0, 0, 0, 0)
-        nmr_bar.setSpacing(5)
-        nmr_bar.addWidget(QLabel("核素"))
-        nmr_combo = QComboBox()
-        nmr_combo.setFixedHeight(23)
-        nmr_combo.setFixedWidth(64)
-        nmr_combo.addItem("全部", "ALL")
-        nmr_bar.addWidget(nmr_combo)
-        lbl_ref = QLabel("σ_ref")
-        lbl_ref.setToolTip("参考标准各向同性屏蔽值（如 TMS），δ = σ_ref − σ_iso (ppm)")
-        nmr_bar.addWidget(lbl_ref)
-        nmr_ref_spin = QDoubleSpinBox()
-        nmr_ref_spin.setRange(-2000.0, 5000.0)
-        nmr_ref_spin.setDecimals(2)
-        nmr_ref_spin.setSingleStep(0.5)
-        nmr_ref_spin.setFixedHeight(23)
-        nmr_ref_spin.setFixedWidth(74)
-        nmr_ref_spin.setEnabled(False)
-        nmr_bar.addWidget(nmr_ref_spin)
-        nmr_bar.addStretch(1)
-        nmr_v.addLayout(nmr_bar)
+        nmr_panel = nmr_table = vib_panel = raman_table = uv_table = None
+        if data.get("nmr"):
+            # NMR 面板（核素筛选 + 可调 TMS 参考屏蔽 σ_ref + 3D 原子标注 δ）
+            from core.i18n import attach_retranslator
+            nmr_panel = QWidget()
+            attach_retranslator(nmr_panel)
+            nmr_v = QVBoxLayout(nmr_panel)
+            nmr_v.setContentsMargins(8, 8, 8, 8)
+            nmr_v.setSpacing(6)
+            nmr_bar = QHBoxLayout()
+            nmr_bar.setContentsMargins(0, 0, 0, 0)
+            nmr_bar.setSpacing(5)
+            nmr_bar.addWidget(QLabel(tr("核素")))
+            nmr_combo = QComboBox()
+            nmr_combo.setFixedHeight(23)
+            nmr_combo.setFixedWidth(64)
+            nmr_combo.addItem(tr("全部"), "ALL")
+            nmr_bar.addWidget(nmr_combo)
+            lbl_ref = QLabel("σ_ref")
+            lbl_ref.setToolTip(tr("参考标准各向同性屏蔽值（如 TMS），δ = σ_ref − σ_iso (ppm)"))
+            nmr_bar.addWidget(lbl_ref)
+            nmr_ref_spin = QDoubleSpinBox()
+            nmr_ref_spin.setRange(-2000.0, 5000.0)
+            nmr_ref_spin.setDecimals(2)
+            nmr_ref_spin.setSingleStep(0.5)
+            nmr_ref_spin.setFixedHeight(23)
+            nmr_ref_spin.setFixedWidth(74)
+            nmr_ref_spin.setEnabled(False)
+            nmr_bar.addWidget(nmr_ref_spin)
+            nmr_bar.addStretch(1)
+            nmr_v.addLayout(nmr_bar)
 
-        nmr_bar2 = QHBoxLayout()
-        nmr_bar2.setContentsMargins(0, 0, 0, 0)
-        nmr_bar2.setSpacing(8)
-        nmr_chk_3d = QCheckBox("3D 标 δ")
-        nmr_chk_3d.setToolTip("在三维视图中于对应核上直接标注化学位移 δ (ppm)")
-        nmr_bar2.addWidget(nmr_chk_3d)
-        nmr_chk_pin = QCheckBox(tr("叠加显示"))
-        nmr_chk_pin.setChecked(False)
-        nmr_chk_pin.setToolTip("切换分析页时保留 NMR 化学位移三维标注")
-        nmr_chk_pin.setStyleSheet("font-size: 10.5px; color: #64748B;")
-        nmr_bar2.addWidget(nmr_chk_pin)
-        nmr_bar2.addStretch(1)
-        nmr_v.addLayout(nmr_bar2)
+            nmr_bar2 = QHBoxLayout()
+            nmr_bar2.setContentsMargins(0, 0, 0, 0)
+            nmr_bar2.setSpacing(8)
+            nmr_chk_3d = QCheckBox(tr("3D 标 δ"))
+            nmr_chk_3d.setToolTip(tr("在三维视图中于对应核上直接标注化学位移 δ (ppm)"))
+            nmr_bar2.addWidget(nmr_chk_3d)
+            nmr_chk_pin = QCheckBox(tr("叠加显示"))
+            nmr_chk_pin.setChecked(False)
+            nmr_chk_pin.setToolTip(tr("切换分析页时保留 NMR 化学位移三维标注"))
+            nmr_chk_pin.setStyleSheet("font-size: 10.5px; color: #64748B;")
+            nmr_bar2.addWidget(nmr_chk_pin)
+            nmr_bar2.addStretch(1)
+            nmr_v.addLayout(nmr_bar2)
 
-        nmr_table = QTableWidget(0, 4)
-        nmr_table.setHorizontalHeaderLabels(["原子", "元素", "σ /ppm", "δ /ppm"])
-        self._setup_table(nmr_table)
-        nmr_table.cellClicked.connect(lambda row, _col: self._select_nmr_atom(nmr_table, row))
-        nmr_v.addWidget(nmr_table, 1)
+            nmr_table = ValueTable(4)
+            nmr_table.set_header_sources(["原子", "元素", "σ /ppm", "δ /ppm"])
+            self._setup_table(nmr_table)
+            nmr_table.cellClicked.connect(lambda row, _col: self._select_nmr_atom(nmr_table, row))
+            nmr_v.addWidget(nmr_table, 1)
 
-        nmr_state = {"rows": [], "refs": dict(_NMR_REF), "table": nmr_table,
-                     "combo": nmr_combo, "spin": nmr_ref_spin, "chk": nmr_chk_3d,
-                     "pin": nmr_chk_pin}
-        nmr_panel._nmr_state = nmr_state
-        nmr_combo.currentIndexChanged.connect(lambda _i, st=nmr_state: self._on_nmr_nuclide_changed(st))
-        nmr_ref_spin.valueChanged.connect(lambda _v, st=nmr_state: self._on_nmr_ref_changed(st))
-        nmr_chk_3d.toggled.connect(lambda _c, st=nmr_state: self._sync_nmr_3d_labels(st))
+            nmr_state = {"rows": [], "refs": dict(_NMR_REF), "table": nmr_table,
+                         "combo": nmr_combo, "spin": nmr_ref_spin, "chk": nmr_chk_3d,
+                         "pin": nmr_chk_pin}
+            nmr_panel._nmr_state = nmr_state
+            nmr_combo.currentIndexChanged.connect(lambda _i, st=nmr_state: self._on_nmr_nuclide_changed(st))
+            nmr_ref_spin.valueChanged.connect(lambda _v, st=nmr_state: self._on_nmr_ref_changed(st))
+            nmr_chk_3d.toggled.connect(lambda _c, st=nmr_state: self._sync_nmr_3d_labels(st))
+            tabs.addTab(nmr_panel, "NMR")
 
-        from modules.vibration_viewer import VibrationPanel
-        vib_panel = VibrationPanel()
-        vib_panel.stateChanged.connect(self._on_vibration_changed)
-        vib_panel.saveRequested.connect(self._save_current_structure)
-        vib_panel.jumpLastFrameRequested.connect(self._jump_to_last_frame_for_vib)
-        vib_panel.vectorsVisibilityChanged.connect(self._on_vib_vectors_toggled)
-        from core import settings as _settings
-        vib_panel.chk_vectors.setChecked(bool(_settings.get("vib_vectors_on", True)))
-        try:
-            vib_panel.spin_arrow.setValue(float(_settings.get("vib_arrow_scale", 1.0)))
-        except (TypeError, ValueError):
-            pass
-        vib_panel.currentModeChanged.connect(self._sync_vib_vectors)
-        vib_panel.currentModeChanged.connect(self._sync_spectrum_to_mode)
-        vib_panel.arrowScaleChanged.connect(self._on_vib_arrow_scale)
-        vib_panel.scaleChanged.connect(lambda v, p=vib_panel: self._on_vib_freq_scale(v, p))
-        vib_panel.spectrumRequested.connect(lambda: self._open_spectrum("IR"))
+        if data.get("frequencies") or data.get("raman") or data.get("thermochemistry"):
+            from modules.vibration_viewer import VibrationPanel
+            vib_panel = VibrationPanel()
+            vib_panel.stateChanged.connect(self._on_vibration_changed)
+            vib_panel.saveRequested.connect(self._save_current_structure)
+            vib_panel.jumpLastFrameRequested.connect(self._jump_to_last_frame_for_vib)
+            vib_panel.vectorsVisibilityChanged.connect(self._on_vib_vectors_toggled)
+            from core import settings as _settings
+            vib_panel.chk_vectors.setChecked(bool(_settings.get("vib_vectors_on", True)))
+            try:
+                vib_panel.spin_arrow.setValue(float(_settings.get("vib_arrow_scale", 1.0)))
+            except (TypeError, ValueError):
+                pass
+            vib_panel.currentModeChanged.connect(self._sync_vib_vectors)
+            vib_panel.currentModeChanged.connect(self._sync_spectrum_to_mode)
+            vib_panel.arrowScaleChanged.connect(self._on_vib_arrow_scale)
+            vib_panel.scaleChanged.connect(lambda v, p=vib_panel: self._on_vib_freq_scale(v, p))
+            vib_panel.spectrumRequested.connect(lambda: self._open_spectrum("IR"))
+            tabs.addTab(vib_panel, tr("振动"))
 
-        raman_table = QTableWidget(0, 4)
-        raman_table.setHorizontalHeaderLabels(
-            ["模式", "频率 /cm⁻¹", "活性", "去偏振"])
-        self._setup_table(raman_table)
-        raman_table.cellClicked.connect(self._on_raman_clicked)
+        if data.get("raman"):
+            raman_table = ValueTable(4)
+            raman_table.set_header_sources(["模式", "频率 /cm⁻¹", "活性", "去偏振"])
+            self._setup_table(raman_table)
+            raman_table.cellClicked.connect(self._on_raman_clicked)
+            tabs.addTab(raman_table, "Raman")
 
-        uv_table = QTableWidget(0, 6)
-        uv_table.setHorizontalHeaderLabels(
-            ["跃迁", "λ /nm", "E /eV", "fosc", "R (CD)", "主轨道跃迁"])
-        self._setup_table(uv_table)
-        for col in range(1, 5):
-            uv_table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeToContents)
-        uv_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        uv_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.Stretch)
+        if data.get("uvvis"):
+            uv_table = ValueTable(6)
+            uv_table.set_header_sources(["跃迁", "λ /nm", "E /eV", "fosc", "R (CD)", "主轨道跃迁"])
+            self._setup_table(uv_table)
+            for col in range(1, 5):
+                uv_table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeToContents)
+            uv_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+            uv_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.Stretch)
+            tabs.addTab(uv_table, "UV-Vis")
 
-        tabs.addTab(nmr_panel, "NMR")
-        tabs.addTab(vib_panel, "振动")
-        tabs.addTab(raman_table, "Raman")
-        tabs.addTab(uv_table, "UV-Vis")
         v.addWidget(tabs)
         return {
             "body": body,
@@ -554,6 +560,7 @@ class AnalysisMixin:
     def _setup_table(table: QTableWidget):
         from display.ui_kit import ValueColorDelegate
         table.setItemDelegate(ValueColorDelegate(table))
+        table.horizontalHeader().setResizeContentsPrecision(24)
         table.verticalHeader().setVisible(False)
         table.setEditTriggers(QTableWidget.NoEditTriggers)
         table.setSelectionBehavior(QTableWidget.SelectRows)
@@ -575,6 +582,15 @@ class AnalysisMixin:
             self.canvas.selected = [idx]
             self.canvas._draw_selection()
 
+    def _prepare_spectra_bundle(self, doc, data):
+        if self._workspace is None:
+            self._build_view()
+        if not doc.get("spectra_bundle"):
+            bundle = self._create_spectra_bundle(data)
+            self._spectra_stack.addWidget(bundle["body"])
+            doc["spectra_bundle"] = bundle
+        self._bind_spectra_bundle(doc["spectra_bundle"])
+
     def _show_spectra(self, data: dict) -> None:
         """按解析结果填充 NMR / 振动 / Raman / UV-Vis；全无则隐藏。"""
         self._stop_vibration()
@@ -582,7 +598,15 @@ class AnalysisMixin:
         raman = data.get("raman") or []
         uvvis = data.get("uvvis") or []
         from modules.vibration_viewer import build_modes
-        self._vib_modes = build_modes(data)
+        prepared = data.pop("_prepared_modes", None)
+        self._vib_modes = prepared if prepared is not None else build_modes(data)
+        if not (nmr or raman or uvvis or self._vib_modes or data.get("thermochemistry")):
+            return
+        if self.vib_panel is None:
+            doc = self._doc_by_path(None)
+            if doc is None:
+                return
+            self._prepare_spectra_bundle(doc, data)
         if self._vib_modes:
             self.vib_panel.set_modes(self._vib_modes)
             # 打开文件时保持原结构（不自动位移/播放，避免“怎么一打开就变形”）
@@ -602,7 +626,7 @@ class AnalysisMixin:
             combo = st["combo"]
             combo.blockSignals(True)
             combo.clear()
-            combo.addItem("全部", "ALL")
+            combo.addItem(tr("全部"), "ALL")
             seen_el: list[str] = []
             for s in nmr:
                 el = str(s.get("element", ""))
@@ -615,22 +639,11 @@ class AnalysisMixin:
             st["chk"].setChecked(False)
             st["chk"].blockSignals(False)
             self._on_nmr_nuclide_changed(st)
-        else:
-            self.nmr_table.setRowCount(len(nmr))
-            for r, s in enumerate(nmr):
-                el = s["element"]
-                iso = s["isotropic"]
-                ref = _NMR_REF.get(el)
-                d_txt = f"{ref - iso:.2f}" if ref is not None else "—"
-                for c, val in enumerate((str(s["index"] + 1), el,
-                                         f"{iso:.2f}", d_txt)):
-                    item = QTableWidgetItem(val)
-                    item.setTextAlignment(Qt.AlignCenter)
-                    self.nmr_table.setItem(r, c, item)
-                self.nmr_table.item(r, 0).setData(Qt.UserRole, s["index"])
 
-        self._populate_raman_table(raman)
-        self._populate_uv_table(uvvis, data.get("ecd") or [])
+        if self.raman_table is not None:
+            self._populate_raman_table(raman)
+        if self.uv_table is not None:
+            self._populate_uv_table(uvvis, data.get("ecd") or [])
 
         # 所有结果标签统一交由右侧单一 PriorityResultPanel 顶部标签页管理，左侧绝不再显示数据 dock
         if getattr(self, "spectra_panel", None) is not None:
@@ -638,11 +651,14 @@ class AnalysisMixin:
 
     def _populate_raman_table(self, raman: list[dict]) -> None:
         from PySide6.QtGui import QColor
-        from core.table_colors import intensity_colors
+        from core.table_colors import intensity_colors, is_enabled
+        coloring = is_enabled() if raman else False
         self._raman_rows = list(raman or [])
         max_act = max((float(s.get("activity") or 0.0) for s in self._raman_rows), default=0.0)
-        self.raman_table.setRowCount(len(self._raman_rows))
-        for r, s in enumerate(self._raman_rows):
+        rows = self._raman_rows
+        def render_row(r):
+            cells = []
+            s = rows[r]
             act = float(s["activity"])
             vals = (str(s["mode"]), f"{s['freq']:.2f}",
                     f"{act:.3f}", f"{s['depolarization']:.3f}")
@@ -650,19 +666,23 @@ class AnalysisMixin:
                 item = QTableWidgetItem(val)
                 item.setTextAlignment(Qt.AlignCenter)
                 if c == 2:
-                    cols = intensity_colors(act, max_act)
+                    cols = intensity_colors(act, max_act, enabled=coloring)
                     if cols is not None:
                         item.setBackground(QColor(*cols[0]))
                         item.setForeground(QColor(*cols[1]))
-                self.raman_table.setItem(r, c, item)
-            self.raman_table.item(r, 0).setData(Qt.UserRole, s["mode"])
+                cells.append(item)
+            cells[0].setData(Qt.UserRole, s["mode"])
+            return cells
+        self.raman_table.replace_rows(len(rows), render_row)
 
     def _populate_uv_table(self, uvvis: list[dict], ecd: list[dict]) -> None:
         from PySide6.QtGui import QColor
-        from core.table_colors import diverging_colors, intensity_colors
+        from core.table_colors import diverging_colors, intensity_colors, is_enabled, get_charge_preset_key, is_charge_inverted
+        coloring = is_enabled() if uvvis else False
+        palette = dict(preset=get_charge_preset_key(), inverted=is_charge_inverted()) if ecd else {}
         self._uv_rows = list(uvvis or [])
         self._ecd_rows = list(ecd or [])
-        self.uv_table.setRowCount(len(self._uv_rows))
+        rows = self._uv_rows
         # ECD(CD) 旋转强度按激发态序号合并进 UV-Vis 表（ORCA 的 ECD 与吸收谱出自同一次 TD-DFT）
         rot_by_state: dict[int, float] = {}
         for e in self._ecd_rows:
@@ -683,9 +703,11 @@ class AnalysisMixin:
         max_fosc = max((float(s["fosc"]) for s in self._uv_rows if s.get("fosc") is not None), default=0.0)
         max_rot = max((abs(v) for v in rot_by_state.values()), default=0.0)
         has_dom = any(bool(s.get("dominant")) for s in self._uv_rows)
-        for r, s in enumerate(self._uv_rows):
+        def render_row(r):
+            cells = []
+            s = rows[r]
             fosc = s.get("fosc")
-            f_txt = ("禁阻" if fosc is None else
+            f_txt = (tr("禁阻") if fosc is None else
                      (f"{fosc:.4g}" if fosc < 1e-3 else f"{fosc:.3f}"))
             st = _state_of(s.get("transition", ""))
             rot = rot_by_state.get(st) if st is not None else None
@@ -698,16 +720,18 @@ class AnalysisMixin:
                 item.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter if c == 5 else Qt.AlignCenter)
                 item.setToolTip(val)
                 if c == 3 and fosc is not None:
-                    cols = intensity_colors(float(fosc), max_fosc)
+                    cols = intensity_colors(float(fosc), max_fosc, enabled=coloring)
                     if cols is not None:
                         item.setBackground(QColor(*cols[0]))
                         item.setForeground(QColor(*cols[1]))
                 elif c == 4 and rot is not None:
-                    cols = diverging_colors(rot, max_rot)
+                    cols = diverging_colors(rot, max_rot, enabled=coloring, **palette)
                     if cols is not None:
                         item.setBackground(QColor(*cols[0]))
                         item.setForeground(QColor(*cols[1]))
-                self.uv_table.setItem(r, c, item)
+                cells.append(item)
+            return cells
+        self.uv_table.replace_rows(len(rows), render_row)
         self.uv_table.setColumnHidden(4, not bool(rot_by_state))
         self.uv_table.setColumnHidden(5, not has_dom)
 
@@ -716,16 +740,16 @@ class AnalysisMixin:
         if getattr(self, "vib_panel", None) is not None and hasattr(self.vib_panel, "refresh_table_colors"):
             self.vib_panel.refresh_table_colors()
         if hasattr(self, "_raman_rows") and getattr(self, "raman_table", None) is not None:
-            self._populate_raman_table(self._raman_rows)
+            self._populate_raman_table(self._meta.get("raman") or [])
         if hasattr(self, "_uv_rows") and getattr(self, "uv_table", None) is not None:
-            self._populate_uv_table(self._uv_rows, getattr(self, "_ecd_rows", []))
+            self._populate_uv_table(self._meta.get("uvvis") or [], self._meta.get("ecd") or [])
         nmr_p = getattr(self, "nmr_panel", None)
         if nmr_p is not None and hasattr(nmr_p, "_nmr_state"):
             self._refresh_nmr_table(nmr_p._nmr_state)
         pp = getattr(self, "_v2_priority_panel", None)
         if pp is not None and hasattr(pp, "available_tab_ids") and hasattr(pp, "widget_for_tab"):
             for tid in pp.available_tab_ids():
-                w = pp.widget_for_tab(tid)
+                w = pp.widget_for_tab(tid, create=False)
                 if w is not None and hasattr(w, "refresh_table_colors"):
                     w.refresh_table_colors()
 
@@ -754,7 +778,8 @@ class AnalysisMixin:
 
     def _refresh_nmr_table(self, st: dict) -> None:
         from PySide6.QtGui import QColor
-        from core.table_colors import shift_colors
+        from core.table_colors import shift_colors, is_enabled
+        coloring = is_enabled() if st["rows"] else False
         sel = str(st["combo"].currentData() or "ALL")
         tbl = st["table"]
         rows = [s for s in st["rows"] if sel == "ALL" or s.get("element") == sel]
@@ -768,8 +793,9 @@ class AnalysisMixin:
             d = ref - float(s["isotropic"])
             lo, hi = bounds.get(el, (d, d))
             bounds[el] = (min(lo, d), max(hi, d))
-        tbl.setRowCount(len(rows))
-        for r, s in enumerate(rows):
+        def render_row(r):
+            cells = []
+            s = rows[r]
             el = s["element"]
             iso = float(s["isotropic"])
             ref = st["refs"].get(el)
@@ -780,12 +806,14 @@ class AnalysisMixin:
                 item.setTextAlignment(Qt.AlignCenter)
                 if c == 3 and delta is not None and el in bounds:
                     lo, hi = bounds[el]
-                    cols = shift_colors(delta, lo, hi)
+                    cols = shift_colors(delta, lo, hi, enabled=coloring)
                     if cols is not None:
                         item.setBackground(QColor(*cols[0]))
                         item.setForeground(QColor(*cols[1]))
-                tbl.setItem(r, c, item)
-            tbl.item(r, 0).setData(Qt.UserRole, s["index"])
+                cells.append(item)
+            cells[0].setData(Qt.UserRole, s["index"])
+            return cells
+        tbl.replace_rows(len(rows), render_row)
 
     def _sync_nmr_3d_labels(self, st: dict) -> None:
         if self.canvas is None or not hasattr(self.canvas, "set_custom_atom_labels"):
@@ -847,7 +875,7 @@ class AnalysisMixin:
 
     def _on_vibration_changed(self):
         """面板偏移变化 → 多模式位移叠加；播放中按各自频率振荡，否则冻结。"""
-        if self.canvas is None or not len(self.canvas.symbols):
+        if self.canvas is None or not len(self.canvas.symbols) or self.vib_panel is None:
             return
         st = self.vib_panel.state()
         offsets = st.get("offsets") or {}
@@ -973,8 +1001,15 @@ class AnalysisMixin:
         from parsing.formats import parse_xyz_frames
         from parsing.orca_out import scan_point_frames
 
+        # Main parsing and its cache already contain the full, per-cycle curve.
+        # Keep trajectory resolution in the worker for scan/NEB/IRC sidecars.
+        meta = self._meta if doc is self._doc_by_path(None) else (doc or {}).get("meta", {})
+        cached = (meta or {}).get("opt_curve")
+        generation = (doc or {}).get("_load_gen")
+        load_token = (doc or {}).get("_load_token")
+
         def load_curve(source):
-            data = opt_parse(source)
+            data = dict(cached) if cached else opt_parse(source)
             filename = data.get("trajectory_name")
             if filename:
                 candidate = Path(source).with_name(Path(filename).name)
@@ -992,14 +1027,15 @@ class AnalysisMixin:
 
         def _done(data, err):
             if doc is not None:
-                if not any(d is doc for d in self._docs):
+                if (not any(d is doc for d in self._docs) or doc.get("_load_gen") != generation
+                        or doc.get("_load_token") is not load_token):
                     return
                 doc["_opt_loading"] = False
             if err is not None or not data:
                 if doc is not None:
                     doc["_opt_failed"] = True
                 if err is not None and self._doc_by_path(None) is doc:
-                    self.lbl_status.setText(f"优化曲线解析失败：{err}")
+                    self.lbl_status.setText(tr("优化曲线解析失败：{error}", error=str(err)))
                     if hasattr(self, "_sync_result_actions"):
                         self._sync_result_actions()
                 return
@@ -1037,7 +1073,7 @@ class AnalysisMixin:
 
                 widget.frame_selected.connect(jump_to_step)
                 if len(step_to_frame) < len(steps):
-                    widget.hint.setText("点击曲线查看数据；有对应结构的优化步可定位到画布")
+                    widget.hint.setText(tr("点击曲线查看数据；有对应结构的优化步可定位到画布"))
             else:
                 frames = data.pop("path_frames", [])
                 expected = [atom["symbol"] for atom in (doc.get("meta", {}).get("geometry") or [])] if doc else []
@@ -1059,9 +1095,9 @@ class AnalysisMixin:
                         self._goto_frame(init_idx)
                         self._save_active_state()
                     widget.frame_selected.connect(lambda num: self._goto_frame(num - 1))
-                    widget.hint.setText("点击曲线可定位对应结构帧")
+                    widget.hint.setText(tr("点击曲线可定位对应结构帧"))
                 else:
-                    widget.hint.setText("点击曲线可查看能量 · 未找到与路径点逐一对应的结构帧")
+                    widget.hint.setText(tr("点击曲线可查看能量 · 未找到与路径点逐一对应的结构帧"))
             if doc is not None:
                 doc["opt_widget"] = widget
                 doc["has_opt"] = True
@@ -1075,7 +1111,7 @@ class AnalysisMixin:
                 self._set_opt_widget(widget, default_width=True, doc=doc)
                 self._update_frame_label()
 
-        run_in_background(load_curve, (path,), on_done=_done)
+        run_in_background(load_curve, (path,), on_done=_done, token=load_token)
 
     def _clear_opt_widget(self) -> None:
         """切换到非 opt / 非 IRC 文件时移除右侧「优化曲线」标签页（不销毁其他标签页已缓存的曲线）。"""
@@ -1095,9 +1131,12 @@ class AnalysisMixin:
         if panel is not None and dock is not None:
             if doc is None and hasattr(self, "_doc_by_path"):
                 doc = self._doc_by_path(None)
+            from app.v2_bridge_mixin import _preferred_result
             should_select = (
                 panel.current_tab_id() is None
                 or (doc is not None and doc.get("_reload_preferred_tab") == "opt")
+                or (doc is not None and not doc.get("_user_picked_right_tab")
+                    and _preferred_result(doc.get("meta") or {}, set(panel.available_tab_ids()) | {"opt"}) == "opt")
             )
             prev_auto = getattr(self, "_auto_selecting_tab", False)
             self._auto_selecting_tab = True

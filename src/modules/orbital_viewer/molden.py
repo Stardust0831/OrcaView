@@ -636,6 +636,53 @@ def _save_molden_index_cache(
         pass
 
 
+def _index_records(fh, block_size=256 * 1024):
+    """Yield exact byte ranges. In [MO] group numeric runs into one record.
+
+    Headers start with '[' and metadata contains '='. A complete coefficient
+    run can be skipped in C without creating a Python object per coefficient.
+    Read through the last newline so byte offsets also work for CRLF files.
+    """
+    from core.cancellation import parsing_checkpoint
+    in_mo = False
+    while True:
+        parsing_checkpoint()
+        if not in_mo:
+            line = fh.readline()
+            if not line:
+                return
+            yield line
+            in_mo = line.strip().lower().startswith(b"[mo]")
+            continue
+        data = fh.read(block_size)
+        if not data:
+            return
+        if not data.endswith(b"\n"):
+            data += fh.readline()
+        cursor = 0
+        while cursor < len(data):
+            if in_mo:
+                if cursor == 0:
+                    section = data.find(b"[")
+                elif 0 <= section < cursor:
+                    section = data.find(b"[", cursor)
+                eq = data.find(b"=", cursor)
+                header = section if eq < 0 or 0 <= section < eq else eq
+                boundary = len(data) if header < 0 else data.rfind(b"\n", cursor, header) + 1
+                if boundary > cursor:
+                    yield data[cursor:boundary]
+                    cursor = boundary
+                if cursor == len(data):
+                    break
+            end = data.find(b"\n", cursor)
+            end = end + 1 if end >= 0 else len(data)
+            line = data[cursor:end]
+            yield line
+            if line.lstrip().startswith(b"["):
+                in_mo = line.strip().lower().startswith(b"[mo]")
+            cursor = end
+
+
 def _parse_file_lazy(
     path: Path,
     enc: str,
@@ -719,7 +766,7 @@ def _parse_file_lazy(
 
     with open(path, "rb", buffering=1024 * 1024) as fh:
         pos = 0
-        for raw_b in fh:
+        for raw_b in _index_records(fh):
             if line_no % 1024 == 0:
                 checkpoint()
             line_start = pos

@@ -4,7 +4,8 @@ from __future__ import annotations
 from concurrent.futures import CancelledError
 from contextlib import contextmanager
 from contextvars import ContextVar
-from threading import Event
+from threading import Event, local
+from time import monotonic, sleep
 
 _current = ContextVar("orca_cancelled", default=None)
 
@@ -13,6 +14,18 @@ def checkpoint() -> None:
     cancelled = _current.get()
     if cancelled is not None and cancelled():
         raise CancelledError()
+
+
+_slices = local()
+
+
+def parsing_checkpoint():
+    """Let pending GUI callbacks run even when a worker chains many native searches."""
+    checkpoint()
+    if _current.get() is not None and monotonic() >= getattr(_slices, "deadline", 0.0):
+        sleep(.001)
+        _slices.deadline = monotonic() + .016
+        checkpoint()
 
 
 def capture_checkpoint():

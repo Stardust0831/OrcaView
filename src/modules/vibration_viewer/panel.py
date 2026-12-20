@@ -15,12 +15,13 @@ from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDoubleSpinBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
     QSlider, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from core import ui_tokens as T
 from core.i18n import tr
-from core.table_colors import intensity_colors
+from core.table_colors import intensity_colors, is_enabled
+from display.value_table import ValueTable
 from display.ui_kit import PrimaryButton, SecondaryButton, make_font
 from modules.vibration_viewer.model import Mode
 
@@ -68,14 +69,14 @@ class _ModeDelegate(QStyledItemDelegate):
 
 
 
-class _SqueezeTable(QTableWidget):
+class _SqueezeTable(ValueTable):
     """列保持自然宽度：容器变窄时从右往左「吞掉」裁剪（只留最左列），变宽时按比例均分。
 
     满足老板要求——挤压到最小只剩「模式」列可读，拉宽时各列同步变宽（不只最后一列）。
     """
 
     def __init__(self, natural: list[int], parent=None):
-        super().__init__(0, len(natural), parent)
+        super().__init__(len(natural), parent)
         self._natural = list(natural)
         self._offset_visible = False
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -178,12 +179,12 @@ class VibrationPanel(QWidget):
         # 偏移列默认隐藏：只有拖动滑杆/改数值时才弹出这一列
         self.list.set_offset_visible(False)
         self.list.setStyleSheet(
-            f"QTableWidget {{ border:1px solid {BORDER}; border-radius:{T.RADIUS_CONTROL}px;"
+            f"QTableView {{ border:1px solid {BORDER}; border-radius:{T.RADIUS_CONTROL}px;"
             f" background:{T.SURFACE}; font-size:12px; color:{TXT}; padding:0px; }}"
-            f" QTableWidget::item {{ padding:3px 6px; border:none;"
+            f" QTableView::item {{ padding:3px 6px; border:none;"
             f" border-bottom:1px solid {T.BORDER_SUBTLE}; }}"
-            f" QTableWidget::item:hover {{ background:{T.HOVER}; }}"
-            f" QTableWidget::item:selected {{ background:{ACCENT_SOFT}; color:{TXT}; }}"
+            f" QTableView::item:hover {{ background:{T.HOVER}; }}"
+            f" QTableView::item:selected {{ background:{ACCENT_SOFT}; color:{TXT}; }}"
             f" QHeaderView::section {{ background:{T.SURFACE_ALT}; color:{DIM};"
             f" border:none; border-bottom:1px solid {BORDER};"
             f" padding:5px 6px; font-size:11px; font-weight:600; }}")
@@ -368,8 +369,8 @@ class VibrationPanel(QWidget):
         self.hint.setText(tr("可以叠加") if self._motion_available else tr("请切到末帧后播放或编辑振动位移"))
         if hasattr(self, "_last_stats"):
             self.set_stats(*self._last_stats)
-        for row in range(len(self.modes)):
-            self._refresh_row(row)
+        self.list.setHorizontalHeaderLabels([tr(label) for label in _HEADERS])
+        self.list.invalidate()
 
     def has_thermo_context(self) -> bool:
         return bool(self._thermo_ctx)
@@ -389,9 +390,9 @@ class VibrationPanel(QWidget):
         self.list.setUpdatesEnabled(False)
         prev_block = self.list.blockSignals(True)
         try:
-            self.list.setRowCount(len(modes))
-            for i, m in enumerate(modes):
-                self._fill_row(i, m)
+            self._color_enabled = is_enabled()
+            self.list.replace_rows(len(modes), self._mode_items)
+            self.list.set_offset_visible(False)
         finally:
             self.list.blockSignals(prev_block)
             self.list.setUpdatesEnabled(True)
@@ -407,13 +408,11 @@ class VibrationPanel(QWidget):
         self._suspend = False
         self._emit()
         if modes and 0 <= default < len(modes):
-            QTimer.singleShot(0, lambda r=default: self._scroll_to_row(r))
+            QTimer.singleShot(0, self, lambda r=default: self._scroll_to_row(r))
 
     def _scroll_to_row(self, row: int):
         if 0 <= row < self.list.rowCount():
-            it = self.list.item(row, 0)
-            if it is not None:
-                self.list.scrollToItem(it, QAbstractItemView.PositionAtCenter)
+            self.list.scrollTo(self.list.model().index(row, 0), QAbstractItemView.PositionAtCenter)
 
     def _mode_cell(self, m: Mode) -> str:
         return str(m.index)
@@ -424,14 +423,7 @@ class VibrationPanel(QWidget):
         return f"{m.freq * self._freq_scale:.1f}"
 
     def _apply_scale_refresh(self) -> None:
-        self.list.setUpdatesEnabled(False)
-        prev_block = self.list.blockSignals(True)
-        try:
-            for row in range(len(self.modes)):
-                self._refresh_row(row)
-        finally:
-            self.list.blockSignals(prev_block)
-            self.list.setUpdatesEnabled(True)
+        self.list.invalidate()
         if self.thermo_dialog is not None:
             self.thermo_dialog.set_freq_scale(self._freq_scale)
         self.scaleChanged.emit(self._freq_scale)
@@ -508,7 +500,8 @@ class VibrationPanel(QWidget):
         off = self.offsets.get(m.index, 0.0)
         return f"{off:+.2f}" if abs(off) > 1e-9 else ""
 
-    def _fill_row(self, row: int, m: Mode):
+    def _mode_items(self, row: int):
+        m = self.modes[row]
         off = self.offsets.get(m.index, 0.0)
         if m.is_transrot:
             base = QBrush(QColor(DIM))
@@ -523,7 +516,6 @@ class VibrationPanel(QWidget):
         c0.setForeground(base)
         c0.setData(Qt.UserRole, m.index)
         c0.setData(_ROLE_IMAGINARY, m.imaginary)
-        self.list.setItem(row, 0, c0)
 
         c1 = QTableWidgetItem(self._freq_cell(m))
         c1.setTextAlignment(Qt.AlignCenter)
@@ -536,12 +528,11 @@ class VibrationPanel(QWidget):
             c1.setToolTip(tr("原始谐频 {frequency:.2f} cm⁻¹ × {scale:.4f}", frequency=m.freq, scale=self._freq_scale))
         if not m.is_transrot and not m.has_vectors:
             c1.setToolTip(tr("输出文件提供了频率，缺少此模式的位移向量。"))
-        self.list.setItem(row, 1, c1)
 
         c2 = QTableWidgetItem(self._ir_cell(m))
         c2.setTextAlignment(Qt.AlignCenter)
         ir_cols = (
-            intensity_colors(m.intensity, self._max_ir)
+            intensity_colors(m.intensity, self._max_ir, enabled=self._color_enabled)
             if (not m.is_transrot and not m.imaginary and m.intensity is not None)
             else None
         )
@@ -551,21 +542,20 @@ class VibrationPanel(QWidget):
             c2.setForeground(QBrush(QColor(*fg_rgb)))
         else:
             c2.setForeground(base)
-        self.list.setItem(row, 2, c2)
 
         c3 = QTableWidgetItem(self._off_cell(m))
         c3.setTextAlignment(Qt.AlignCenter)
         c3.setForeground(off_brush)
-        self.list.setItem(row, 3, c3)
+        return c0, c1, c2, c3
 
     def _refresh_row(self, row: int):
         if 0 <= row < len(self.modes):
-            self._fill_row(row, self.modes[row])
+            self.list.invalidate(row)
 
     def refresh_table_colors(self) -> None:
         """响应系统设置「表格数值按化学意义着色」开关即时刷新列表配色。"""
-        for row in range(len(self.modes)):
-            self._refresh_row(row)
+        self._color_enabled = is_enabled()
+        self.list.invalidate()
 
     def is_pinned(self) -> bool:
         return bool(self.chk_pin.isChecked())
@@ -610,10 +600,11 @@ class VibrationPanel(QWidget):
     def reset_offsets(self, emit: bool = True):
         """一键回到平衡：所有模式偏移与预览清零。"""
         self._suspend = True
+        changed = bool(self.offsets) or self._preview_mode is not None
         self.offsets.clear()
         self._preview_mode = None
-        for row in range(len(self.modes)):
-            self._refresh_row(row)
+        if changed:
+            self.list.invalidate()
         self.slider.setValue(0)
         self.spin.setValue(0.0)
         self.btn_play.setChecked(False)

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from core.cancellation import checkpoint
 
 CM_TO_HZ = 2.99792458e10
 
@@ -56,13 +57,15 @@ def build_modes(data: dict) -> list[Mode]:
     n_atoms = len(geometry)
 
     freq_by_mode = {int(f["mode"]): f for f in (data.get("frequencies") or [])}
-    vec_by_mode = {int(nm["mode"]): np.asarray(nm["vectors"], dtype=np.float64)
-                   for nm in (data.get("normal_modes") or [])}
+    vec_by_mode = {int(nm["mode"]): nm["vectors"] for nm in (data.get("normal_modes") or [])}
     out: list[Mode] = []
     for idx in sorted(freq_by_mode):
         f = freq_by_mode[idx]
         kind = str(f.get("kind", "vibration"))
+        checkpoint()
         vec = vec_by_mode.get(idx)
+        if vec is not None:
+            vec = np.asarray(vec, dtype=np.float64)
         if vec is None or vec.shape != (n_atoms, 3):
             vec = np.zeros((n_atoms, 3))
         peak = float(np.linalg.norm(vec, axis=1).max())

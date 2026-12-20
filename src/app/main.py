@@ -2573,7 +2573,8 @@ class MainWindow(
         vc._refresh_lighting()
 
         def _match_edit_scale(target_vc=vc, target_ppa=old_ppa):
-            if getattr(target_vc, "_closed", False) or target_ppa <= 1e-6:
+            if (getattr(target_vc, "_closed", False) or target_ppa <= 1e-6
+                    or self._editor_vc is not target_vc or not self._canvas_alive(target_vc.canvas)):
                 return
             w, h = target_vc.canvas.size
             if w < 120 or h < 120:
@@ -2584,8 +2585,8 @@ class MainWindow(
                 target_vc._refresh_lighting()
 
         from PySide6.QtCore import QTimer
-        QTimer.singleShot(0, _match_edit_scale)
-        QTimer.singleShot(50, _match_edit_scale)
+        QTimer.singleShot(0, self, _match_edit_scale)
+        QTimer.singleShot(50, self, _match_edit_scale)
 
         # 右下角信息条保持原样不动，仅左下角状态提示切换为「编辑模式」
         self._view_stats_before_edit = self.lbl_stats.text()
@@ -2679,6 +2680,16 @@ class MainWindow(
                 hill_formula(symbols) if symbols else "",
                 n_atoms=vc.struct.n_atoms,
             )
+
+    def _canvas_alive(self, canvas):
+        from shiboken6 import isValid
+        if not isValid(self) or canvas is None or getattr(canvas, "_backend", None) is None:
+            return False
+        try:
+            native = canvas.native
+            return native is not None and isValid(native)
+        except (RuntimeError, AttributeError):
+            return False
 
     def _exit_edit_mode(self):
         """完成编辑：把编辑结果写回查看画布（并记住到当前文档），无损恢复视角与查看模式。"""
@@ -2792,7 +2803,8 @@ class MainWindow(
             self.canvas._refresh_lighting()
 
             def _match_view_scale(cv=self.canvas, target_ppa=edit_ppa):
-                if cv is None or target_ppa <= 1e-6:
+                if (cv is not self.canvas or self._editing or target_ppa <= 1e-6
+                        or not self._canvas_alive(cv)):
                     return
                 w, h = cv.size
                 if w < 120 or h < 120:
@@ -2803,8 +2815,8 @@ class MainWindow(
                     cv._refresh_lighting()
 
             from PySide6.QtCore import QTimer
-            QTimer.singleShot(0, _match_view_scale)
-            QTimer.singleShot(50, _match_view_scale)
+            QTimer.singleShot(0, self, _match_view_scale)
+            QTimer.singleShot(50, self, _match_view_scale)
         doc = self._doc_by_path(self._current_path)
         if doc is not None:
             from copy import deepcopy
@@ -2886,7 +2898,7 @@ class MainWindow(
             self._exit_edit_mode()
         self._generate_input(symbols, coords)
 
-    def _attach_orbital_panel(self, doc: dict, path: str, parsed, *, select_tab: bool = True):
+    def _attach_orbital_panel(self, doc: dict, path: str, parsed, *, select_tab: bool = True, mount=True):
         """将分子轨道控制面板挂载至当前文档的右侧统一标签页，并直接在主 3D 画布渲染轨道。"""
         from modules.orbital_viewer import build_panel
 
@@ -3006,7 +3018,11 @@ class MainWindow(
         doc["orbitals_activated"] = False
         doc["orbital_panel"] = panel
         doc["orbital_path"] = os.path.abspath(path)
-        if self._doc_by_path(None) is doc:
+        if mount:
+            page = doc.pop("orbital_page", None)
+            if page is not None:
+                page.deleteLater()
+        if mount and self._doc_by_path(None) is doc:
             self._refresh_v2_priority_panel(self._meta, doc=doc)
             if select_tab:
                 self._show_result_tab("orbitals")
@@ -3334,6 +3350,7 @@ def run_app(app: QApplication | None = None, splash=None):
         def _warm_parsing():
             try:
                 import parsing  # noqa: F401
+                from modules.structure_viewer import viewer  # noqa: F401
             except Exception:  # noqa: BLE001
                 swallowed("app.main._warm_parsing")
         run_in_background(_warm_parsing)

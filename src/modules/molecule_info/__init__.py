@@ -491,10 +491,11 @@ class MoleculeInfoWidget(QWidget):
         mb_row.addWidget(self.btn_calc_bo)
         self.missing_bo_card.hide()
         bl.addWidget(self.missing_bo_card)
-        self.tbl_bo = QTableWidget(0, 4)
+        from display.value_table import ValueTable
+        self.tbl_bo = ValueTable(4)
         from display.ui_kit import ValueColorDelegate
         self.tbl_bo.setItemDelegate(ValueColorDelegate(self.tbl_bo))
-        self.tbl_bo.setHorizontalHeaderLabels(["原子 1", "原子 2", "键长 (Å)", "键级"])
+        self.tbl_bo.set_header_sources(["原子 1", "原子 2", "键长 (Å)", "键级"])
         self.tbl_bo.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         bl.addWidget(self.tbl_bo, 1)
         self.tabs.addTab(bo_page, "多种键级")
@@ -531,6 +532,7 @@ class MoleculeInfoWidget(QWidget):
             self.tabs.tabBar().hide()
         if doc:
             self.set_document(doc)
+        attach_retranslator(self)
 
     def set_document(self, doc: dict):
         self._doc = doc or {}
@@ -580,13 +582,13 @@ class MoleculeInfoWidget(QWidget):
         data = self.combo_bo.currentData()
         if not data:
             self.missing_bo_card.hide()
-            self.tbl_bo.setRowCount(0)
+            self.tbl_bo.replace_rows(0, None)
             return
         kind, rows = data
         is_uncomputed = (kind != "perceived" and not rows)
         self.missing_bo_card.setVisible(is_uncomputed)
         if is_uncomputed:
-            self.tbl_bo.setRowCount(0)
+            self.tbl_bo.replace_rows(0, None)
             return
         items: list[tuple[int, int, float]] = []
         if kind == "perceived":
@@ -597,9 +599,12 @@ class MoleculeInfoWidget(QWidget):
             items = [(int(r["i"]), int(r["j"]), float(r["order"])) for r in (rows or [])]
 
         from PySide6.QtGui import QColor
-        from core.table_colors import bond_order_colors
-        self.tbl_bo.setRowCount(len(items))
-        for row_i, (i, j, ov) in enumerate(items):
+        from core.table_colors import bond_order_colors, is_enabled
+        coloring = is_enabled()
+
+        def row_items(row_i):
+            i, j, ov = items[row_i]
+            cells = []
             s1 = f"{i + 1} {self._symbols[i]}" if 0 <= i < len(self._symbols) else str(i + 1)
             s2 = f"{j + 1} {self._symbols[j]}" if 0 <= j < len(self._symbols) else str(j + 1)
             dist = bond_length(self._coords, i, j) if (0 <= i < len(self._coords) and 0 <= j < len(self._coords)) else 0.0
@@ -607,11 +612,14 @@ class MoleculeInfoWidget(QWidget):
                 it = QTableWidgetItem(txt)
                 it.setTextAlignment(Qt.AlignCenter)
                 if c == 3:
-                    bo_cols = bond_order_colors(ov)
+                    bo_cols = bond_order_colors(ov, enabled=coloring)
                     if bo_cols is not None:
                         it.setBackground(QColor(*bo_cols[0]))
                         it.setForeground(QColor(*bo_cols[1]))
-                self.tbl_bo.setItem(row_i, c, it)
+                cells.append(it)
+            return cells
+
+        self.tbl_bo.replace_rows(len(items), row_items)
 
     def refresh_table_colors(self) -> None:
         if self.section != "internals":
