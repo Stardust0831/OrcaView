@@ -42,7 +42,8 @@ def sanitize_jobs_for_template(jobs: list[dict]) -> list[dict]:
         cfg["scan"] = None
         # 仅保留元素级混合基组，剔除绑定特定原子序号的条目
         raw_cb = cfg.get("custom_basis") or []
-        cfg["custom_basis"] = [e for e in raw_cb if e.get("atom_index") is None]
+        from .mixed_basis import atom_rule
+        cfg["custom_basis"] = [e for e in raw_cb if not atom_rule(e)]
         if idx == 0:
             cfg["inherit_geometry"] = False
         cleaned.append(cfg)

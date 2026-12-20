@@ -465,7 +465,8 @@ def build_bond_mesh(symbols: list[str], coords: np.ndarray,
     colors = np.repeat(rgb.astype(np.float32), nv, axis=0)
     faces = (tpl_f.astype(np.uint32)[None, :, :]
              + (np.arange(n_cyl, dtype=np.uint32) * np.uint32(nv))[:, None, None]).reshape(-1, 3)
-    return {"vertices": verts, "faces": faces, "colors": colors}
+    return {"vertices": verts, "faces": faces, "colors": colors,
+            "color_ids": (pairs, seg[:,1] >= .5, mixed)}
 
 
 def bond_segments(bonds, orders):

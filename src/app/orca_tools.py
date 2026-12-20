@@ -186,95 +186,10 @@ def _make_file_picker_row(
 
 def run_orca_2mkl_dialog(main_win) -> None:
     """图形化运行 orca_2mkl：将 .gbw / .qro / .uno 转为 .molden.input / .emolden / .mkl。"""
-    runner = resolve_orca_tool_runner(main_win, "orca_2mkl", main_win._ensure_orca_dir)
-    if runner is None:
-        return
-    mode, bin_path = runner
+    from app.wave_tasks import start
+    from core.wave import Request
     prefill = companion_file_for_current(getattr(main_win, "_current_path", None), (".gbw", ".qro", ".uno", ".uco"))
-
-    dlg = QDialog(main_win)
-    dlg.setWindowTitle(tr("orca_2mkl — 波函数转 Molden 轨道文件"))
-    dlg.setMinimumWidth(460)
-    lay = QVBoxLayout(dlg)
-    lay.setSpacing(10)
-
-    desc = QLabel(
-        tr("调用 ORCA 官方 orca_2mkl 工具将二进制波函数（.gbw / .qro / .uno）转换为可视化轨道文件。"),
-        dlg,
-    )
-    desc.setWordWrap(True)
-    desc.setStyleSheet(f"color: {T.TEXT_2}; font-size: 12px;")
-    lay.addWidget(desc)
-
-    form = QFormLayout()
-    form.setSpacing(8)
-    fp_row, edit_fp = _make_file_picker_row(
-        dlg, prefill, tr("选择波函数文件"), tr("ORCA 波函数 (*.gbw *.qro *.uno *.uco);;所有文件 (*)")
-    )
-    form.addRow(tr("波函数文件："), fp_row)
-
-    combo_fmt = QComboBox(dlg)
-    combo_fmt.addItem(tr("标准 Molden (.molden.input，推荐)"), "-molden")
-    combo_fmt.addItem(tr("扩展 Molden (-emolden)"), "-emolden")
-    combo_fmt.addItem(tr("Molekel 格式 (-mkl)"), "-mkl")
-    form.addRow(tr("输出格式："), combo_fmt)
-
-    chk_load = QCheckBox(tr("转换完成后立即在三维窗口载入分子与轨道"), dlg)
-    chk_load.setChecked(True)
-    form.addRow("", chk_load)
-    lay.addLayout(form)
-
-    btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, dlg)
-    btns.button(QDialogButtonBox.Ok).setText(tr("开始转换"))
-    btns.button(QDialogButtonBox.Cancel).setText(tr("取消"))
-    btns.accepted.connect(dlg.accept)
-    btns.rejected.connect(dlg.reject)
-    lay.addWidget(btns)
-
-    if dlg.exec() != QDialog.Accepted:
-        return
-    src_path = Path(edit_fp.text().strip())
-    if not src_path.is_file():
-        QMessageBox.warning(main_win, tr("文件不存在"), tr("请选择有效的波函数文件。"))
-        return
-
-    flag = str(combo_fmt.currentData() or "-molden")
-    want_open = bool(chk_load.isChecked())
-    cwd = str(src_path.parent)
-    is_gbw = src_path.suffix.lower() == ".gbw"
-    out_ext = ".molden.input" if "molden" in flag else ".mkl"
-    if is_gbw:
-        base_arg = src_path.stem
-        cli_args = [base_arg, flag]
-    else:
-        base_arg = src_path.name
-        cli_args = [src_path.stem, flag, "-anyorbs", base_arg]
-    expected_out = src_path.with_name(f"{src_path.stem}{out_ext}")
-
-    main_win.lbl_status.setText(tr("正在运行 orca_2mkl：{name} …").format(name=src_path.name))
-
-    def _work():
-        res = _run_tool_cmd(mode, bin_path, cli_args, cwd=cwd)
-        out_file = expected_out
-        if not out_file.is_file():
-            alt = src_path.with_suffix(".molden")
-            if alt.is_file():
-                out_file = alt
-        if res.returncode != 0 and not out_file.is_file():
-            err_msg = (res.stderr or res.stdout or f"exit code {res.returncode}").strip()
-            raise RuntimeError(err_msg[-400:])
-        return str(out_file)
-
-    def _done(out_str, err):
-        if err is not None or not out_str:
-            main_win.lbl_status.setText(tr("orca_2mkl 转换失败"))
-            QMessageBox.warning(main_win, tr("orca_2mkl 转换失败"), str(err))
-            return
-        main_win.lbl_status.setText(tr("已生成：{path}").format(path=out_str))
-        if want_open and os.path.isfile(out_str) and out_str.lower().endswith((".molden", ".input")):
-            main_win.open_file(out_str)
-
-    run_in_background(_work, on_done=_done)
+    start(main_win, Request(str(prefill or "")), manual=True)
 
 
 def run_orca_plot_dialog(main_win) -> None:

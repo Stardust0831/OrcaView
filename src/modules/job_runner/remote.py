@@ -35,6 +35,7 @@ class RemoteOutput:
         self.failures = 0
         self._verify_at = 0
         self._final_at = 0
+        self._pending = None
 
     @property
     def identity(self):
@@ -53,9 +54,11 @@ class RemoteOutput:
         self.transport.close()
         self.transport = SFTP(self.profile)
         self._verify_at = self._final_at = 0
+        self._pending = None
 
     def stop(self):
         self.transport.cancel()
+        self._pending = None
 
     def close(self):
         self.transport.close()
@@ -93,34 +96,57 @@ class RemoteOutput:
             try:
                 handle, size, mtime = io.open_output(self.path)
             except FilePending:
+                self._pending=None
                 if self.offset and not io.cancelled.is_set():
                     self.local.write_bytes(b"")
                     self.offset = self.total = self._verify_at = self._final_at = 0
                 self.failures = 0
                 return tr("正在等待远程输出文件…"), False
-            keep = self._matches(io, handle, size, mtime)
-            offset = self.offset if keep else 0
-            count = min(self.CHUNK, size - offset)
-            block = io.read(handle, offset, count)
-            # Before publishing a newly observed termination, check the whole
-            # previous prefix. Never accept a mixed old/new completed output.
-            if (keep and offset > 65536 and block
-                    and b"ORCA TERMINATED NORMALLY" in self.tail[-24:] + block):
-                start = self._final_at
-                length = min(self.CHUNK, offset - start)
-                with self.local.open("rb") as local:
-                    local.seek(start)
-                    consistent = io.read(handle, start, length) == local.read(length)
-                if not consistent:
-                    keep = False
-                    count = min(self.CHUNK, size)
-                    offset = 0
-                    block = io.read(handle, 0, count)
-                elif start + length < offset:
-                    io.close_handle(handle)
-                    self._final_at += length
-                    return tr("正在核对远程输出 {pct}%", pct=int(self._final_at * 100 / offset)), True
-            self._final_at = 0
+            revision=(self.offset,size,mtime)
+            pending=self._pending
+            if pending is None or pending[0]!=revision:
+                self._pending=None
+                self._final_at=0
+                pending=None
+            keep=self._matches(io,handle,size,mtime)
+            offset=self.offset if keep else 0
+            count=min(self.CHUNK,size-offset)
+            if keep and pending:
+                block=pending[1]
+            else:
+                block=io.read(handle,offset,count)
+            if len(block)!=count or io.cancelled.is_set():
+                self._pending=None
+                io.close_handle(handle)
+                raise SSHError(tr("读取期间文件发生变化，将重新同步。"))
+            if keep and offset>65536 and block:
+                tail=(self.tail[-64:]+block).upper()
+                if any(marker in tail for marker in (b"ORCA TERMINATED NORMALLY",b"ERROR TERMINATION",
+                            b"ERROR IN TERMINATION",b"FATAL ERROR",b"ORCA TERMINATED ABNORMALLY",b"ABORTING")):
+                    start=self._final_at
+                    length=min(self.CHUNK,offset-start)
+                    with self.local.open("rb") as local:
+                        local.seek(start)
+                        consistent=io.read(handle,start,length)==local.read(length)
+                    if consistent and start+length<offset:
+                        io.close_handle(handle)
+                        if io.cancelled.is_set():
+                            self._pending=None
+                            raise SSHError(tr("连接已取消。"))
+                        self._pending=(revision,block)
+                        self._final_at=start+length
+                        return tr("正在核对远程输出 {pct}%",pct=int(self._final_at*100/offset)),True
+                    # Confirm once after the prefix scan, even on servers with
+                    # one-second timestamps. Never publish an old pending tail.
+                    if consistent and pending:
+                        consistent=io.read(handle,offset,count)==block
+                    if not consistent:
+                        keep=False
+                        count=min(self.CHUNK,size)
+                        offset=0
+                        block=io.read(handle,0,count)
+            self._pending=None
+            self._final_at=0
             io.close_handle(handle)
             if len(block) != count:
                 raise SSHError(tr("读取期间文件发生变化，将重新同步。"))

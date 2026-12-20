@@ -990,6 +990,12 @@ class JobRunnerWindow(
         if self._on_sync_result is None:
             self.btn_sync.hide()
         rl.addWidget(self.btn_sync)
+        self.wave_button = QPushButton(tr("从超算加载轨道") if self.remote else tr("轨道转换"), right_wrap)
+        self.wave_button.setObjectName("jmHeaderGhostBtn")
+        self.wave_button.setVisible(bool(self.remote))
+        rl.addWidget(self.wave_button)
+        self.wave_result = None
+        self._wave_token = None
 
         btn_dir = QPushButton("", right_wrap)
         btn_dir.setObjectName("jmHeaderIconBtn")
@@ -2050,6 +2056,10 @@ class JobRunnerWindow(
             self._started_at = time.monotonic()
             self._t0 = self._started_at
             self._2mkl_started = False
+            if self._wave_token:
+                self._wave_token.cancel()
+            self.wave_button.hide()
+            self.wave_result = None
             self._ever_launched_local = True
             self._monitor_saw_running = True
             self._auto_opened_out = False
@@ -2354,9 +2364,25 @@ class JobRunnerWindow(
                 self._2mkl_started = True
                 mode = settings.get("auto_molden", "molden")
                 if mode:
-                    run_in_background(
-                        runner.run_orca_2mkl, (self.inp_path,), kwargs={"molden_mode": mode}
-                    )
+                    from core.cancellation import CancellationToken
+                    from core import wave
+                    from shiboken6 import isValid
+                    self._wave_token = token = CancellationToken()
+
+                    def converted(pair, error):
+                        if not isValid(self) or self._closed or self._wave_token is not token:
+                            return
+                        if not pair:
+                            pair = (wave.Request(str(Path(self.inp_path).with_suffix(".gbw"))),
+                                    wave.Result(category="invalid"))
+                        self.wave_result = pair
+                        result = pair[1]
+                        self.wave_button.setText(tr("查看轨道") if result.ok else tr("转换未完成 · 重试"))
+                        self.wave_button.setToolTip(tr("查看轨道") if result.ok else wave.message(result.category))
+                        self.wave_button.show()
+
+                    run_in_background(runner.run_orca_2mkl, (self.inp_path,),
+                                      kwargs={"molden_mode": mode, "detailed": True}, token=token, on_done=converted)
             if (
                 self._monitor_saw_running
                 and not self._auto_opened_out
@@ -2568,6 +2594,11 @@ class JobRunnerWindow(
                     _fmt_val(raw.get("max_grad")),
                 ]
                 for c_i, text in enumerate(vals):
+                    prior=self._irc_table.item(r_i,c_i)
+                    if (prior is not None and prior.text()==text and
+                            (c_i!=0 or prior.data(Qt.UserRole)==sid) and
+                            bool(prior.foreground().style()!=Qt.NoBrush)==bool(raw.get("is_ts"))):
+                        continue
                     it = QTableWidgetItem(text)
                     if c_i == 0:
                         it.setData(Qt.ItemDataRole.UserRole, sid)
@@ -2689,6 +2720,11 @@ class JobRunnerWindow(
                     st_txt,
                 ]
                 for c_i, text in enumerate(vals):
+                    prior=self._scan_table.item(r_i,c_i)
+                    if (prior is not None and prior.text()==text and
+                            (c_i!=0 or prior.data(Qt.UserRole)==step_no) and
+                            bool(prior.foreground().style()!=Qt.NoBrush)==bool(False)):
+                        continue
                     it = QTableWidgetItem(text)
                     if c_i == 0:
                         it.setData(Qt.ItemDataRole.UserRole, step_no)
@@ -2871,6 +2907,11 @@ class JobRunnerWindow(
                     _fmt_val(im.get("max_fp")),
                 ]
                 for c_i, text in enumerate(vals):
+                    prior=self._neb_table.item(r_i,c_i)
+                    if (prior is not None and prior.text()==text and
+                            (c_i!=0 or prior.data(Qt.UserRole)==im_no) and
+                            bool(prior.foreground().style()!=Qt.NoBrush)==bool(im.get("is_ts") or im.get("is_ci"))):
+                        continue
                     it = QTableWidgetItem(text)
                     if c_i == 0:
                         it.setData(Qt.ItemDataRole.UserRole, im_no)
@@ -3024,6 +3065,11 @@ class JobRunnerWindow(
                     f"{float(fosc):.5f}" if fosc is not None else "—",
                 ]
                 for c_i, text in enumerate(cells):
+                    prior=self._tddft_table.item(r_i,c_i)
+                    if (prior is not None and prior.text()==text and
+                            (c_i!=0 or prior.data(Qt.UserRole)==None) and
+                            bool(prior.foreground().style()!=Qt.NoBrush)==bool(False)):
+                        continue
                     it = QTableWidgetItem(text)
                     if c_i in (1, 2, 3):
                         it.setFont(mono)
@@ -3292,6 +3338,11 @@ class JobRunnerWindow(
                     f"{pr.get('disk_write_total_mb', 0.0):.1f}",
                 ]
                 for c_i, text in enumerate(vals):
+                    prior=self._proc_table.item(r_i,c_i)
+                    if (prior is not None and prior.text()==text and
+                            (c_i!=0 or prior.data(Qt.UserRole)==None) and
+                            bool(prior.foreground().style()!=Qt.NoBrush)==bool(False)):
+                        continue
                     it = QTableWidgetItem(text)
                     if c_i != 1:
                         it.setFont(mono)
@@ -3346,6 +3397,8 @@ class JobRunnerWindow(
             if clicked is btn_stop:
                 self.stop_orca()
         self._closed = True
+        if getattr(self, "_wave_token", None):
+            self._wave_token.cancel()
         self._detach_queue()
         self._timer.stop()
         if self.remote:

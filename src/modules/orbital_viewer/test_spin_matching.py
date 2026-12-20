@@ -51,6 +51,99 @@ class SpinMatchingTests(unittest.TestCase):
             o.spin = "Beta" if o.spin == "Alpha" else "Alpha"
         self.assertEqual(set(match_wavefunction(m).unpaired), {1, 2})
 
+    def test_somo_thresholds_do_not_change_coefficients_or_render(self):
+        from .spin_matching import SpinMatch
+        app=QApplication.instance() or QApplication([])
+        widget=OrbitalLevelListWidget()
+        self.addCleanup(widget.close)
+        _,entries=inverted()
+        entries[10].occupation=0.
+        widget.set_entries(entries)
+        match=SpinMatch({}, {},weights={4:.98,3:.87,2:.12,1:.03})
+        widget._spin_match=match
+        calls=[]
+        widget.orbitalSelected.connect(calls.append)
+        widget.set_thresholds(90,70,persist=False)
+        self.assertEqual(widget._summary["somo_indices"],{4})
+        self.assertEqual(widget._summary["candidate_indices"],{3})
+        self.assertIn("α4?",widget._m_right_val.text())
+        self.assertIn("12.0%",widget._entry_tooltip(entries[2]))
+        widget.set_thresholds(87,12,persist=False)
+        self.assertEqual(widget._summary["somo_indices"],{3,4})
+        self.assertEqual(widget._summary["candidate_indices"],{2})
+        self.assertFalse(calls)
+        with self.assertRaises(ValueError):
+            widget.set_thresholds(50,50,persist=False)
+        a,b,s=match_wavefunction(inverted()[0]).uco
+        self.assertEqual((a.shape,b.shape),((9,5),(9,4)))
+        self.assertTrue(np.allclose(s,1.))
+        np.testing.assert_allclose(a[:,:4],b,atol=1.e-12)
+        app.processEvents()
+
+    def test_mouse_release_commits_only_the_pressed_id(self):
+        from PySide6.QtCore import QPoint,Qt
+        from PySide6.QtTest import QTest
+        app=QApplication.instance() or QApplication([])
+        m,entries=inverted()
+        w=OrbitalLevelListWidget()
+        self.addCleanup(w.close)
+        w.resize(460,280)
+        w.set_entries(entries)
+        w._spin_match=match_wavefunction(m)
+        w._update_pairs()
+        w.show()
+        events=[]
+        w.orbitalSelected.connect(events.append)
+        table=w.table_dual
+        for mode in ("auto","energy","index"):
+            w.set_align_mode(mode)
+            for folded in (True,False):
+                w.set_frontier_only(folded)
+                for role in ("homo_beta","lumo_beta"):
+                    idx=w._summary[role].index
+                    pos=table.model().index(*w._dual_cell_by_idx[idx])
+                    table.scrollTo(pos,table.ScrollHint.PositionAtCenter)
+                    app.processEvents()
+                    pt=table.visualRect(pos).center()
+                    scroll=table.verticalScrollBar().value()
+                    events.clear()
+                    QTest.mousePress(table.viewport(),Qt.LeftButton,pos=pt)
+                    self.assertFalse(events)
+                    QTest.mouseMove(table.viewport(),pt+QPoint(0,1))
+                    QTest.mouseRelease(table.viewport(),Qt.LeftButton,pos=pt+QPoint(0,1))
+                    self.assertEqual(events,[idx])
+                    self.assertEqual(scroll,table.verticalScrollBar().value())
+        events.clear()
+        QTest.mousePress(table.viewport(),Qt.LeftButton,pos=pt)
+        w.set_align_mode("auto")
+        QTest.mouseRelease(table.viewport(),Qt.LeftButton,pos=pt)
+        self.assertFalse(events)
+        QTest.mousePress(table.viewport(),Qt.LeftButton,pos=pt)
+        QTest.mouseRelease(table.viewport(),Qt.LeftButton,pos=pt+QPoint(0,18))
+        self.assertFalse(events)
+
+    def test_homo_somo_uses_occupied_projection_even_for_mixed_virtuals(self):
+        m,_=inverted()
+        a,b=m.orbitals[2],m.orbitals[4]
+        a.energy,b.energy=b.energy,a.energy
+        result=match_wavefunction(m)
+        self.assertEqual(result.virtual[2][0],16)
+        # An unpaired occupied subspace can be localized while the opposite
+        # virtual subspace has no unique corresponding canonical orbital.
+        p,q=m.orbitals[16:18]
+        x,y=p.transient_coeffs(),q.transient_coeffs()
+        p.coeffs,q.coeffs=(x+y)/np.sqrt(2),(x-y)/np.sqrt(2)
+        result=match_wavefunction(m)
+        self.assertIn(2, result.unpaired)
+        self.assertNotIn(2, result.virtual)
+
+    def test_occupied_degeneracy_does_not_fix_a_canonical_somo(self):
+        m,_=inverted()
+        m.orbitals[2].energy=m.orbitals[1].energy
+        self.assertFalse(match_wavefunction(m).unpaired)
+        m.complete=False
+        self.assertIsNone(match_wavefunction(m))
+
     def test_mixed_and_broken_symmetry_states_do_not_assign_by_count(self):
         m, _ = inverted()
         p, q = m.orbitals[2:4]

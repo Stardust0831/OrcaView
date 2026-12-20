@@ -300,6 +300,30 @@ def read_bare_coords(text: str) -> Structure:
 
 
 # ── 统一入口 ──────────────────────────────────────────────────────────
+def load_frames(path, *, strict=False):
+    """Parse structure and trajectory in one pass; reject an incomplete reload."""
+    from parsing.structure_formats import parse_structure_file
+    p=Path(path)
+    try:
+        parsed=parse_structure_file(p)
+        if strict and not parsed.get("complete",True):
+            raise ValueError(tr("原子数不一致"))
+        frames=parsed.get("frames") or []
+        if frames:
+            atoms=frames[-1]["atoms"]
+            if strict and p.suffix.lower()==".xyz":
+                with p.open(encoding="utf-8-sig",errors="replace") as fh:
+                    first=fh.readline().split()
+                    if first and first[0].isdigit() and len(atoms)!=int(first[0]):
+                        raise ValueError(tr("原子数不一致"))
+            struct=Structure([Atom(_norm_sym(a["symbol"]),a["x"],a["y"],a["z"]) for a in atoms])
+            return struct, frames if len(frames)>1 else []
+    except (ValueError,KeyError,IndexError):
+        if strict:
+            raise
+    return load(p), []
+
+
 def load(path: str | Path) -> Structure:
     """按内容识别并读取结构（全量支持 .xyz/.mol/.sdf/.mol2/.pdb/.cif/.c3d/ORCA/Molden 等）。
 

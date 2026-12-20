@@ -1027,7 +1027,83 @@ class OrbitalCanvas(SceneCanvas):
 # 主窗口
 # ---------------------------------------------------------------------------
 
-class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
+class _OrbitalMode:
+    _uco_active = False
+
+    def _switch_orbital_mode(self, uco):
+        from dataclasses import replace
+        from core.molden import Orbital
+        if self._closed or self._uco_active==uco:
+            return
+        levels=self.levels_widget
+        match=levels._spin_match
+        if uco and (not match or not match.uco):
+            return
+        # Preserve the revision that was read, even when the file has been
+        # replaced between completion of the overlap analysis and this click.
+        next_disk = OrbitalDiskCache(self.path) if uco else self._canonical_disk
+        if not self._disk_cache.valid() or not next_disk.valid():
+            from PySide6.QtCore import QSignalBlocker
+            with QSignalBlocker(levels.orbital_mode):
+                levels.orbital_mode.setCurrentIndex(int(self._uco_active))
+            self._invalidate_render()
+            self._prefetch_gen += 1
+            self._displayed_idx = -1
+            self._present_surfaces([], False)
+            self._end_progress()
+            self.lbl_status.setText(tr("波函数文件已更改，请重新载入。"))
+            self.lbl_status.show()
+            return
+        self._invalidate_render()
+        self._prefetch_gen += 1
+        self._displayed_idx = -1
+        self._present_surfaces([], False)
+        self._end_progress()
+        if uco:
+            self._canonical_idx = self._current
+            self._canonical_expanded = not levels._frontier_only
+            self._canonical_disk = self._disk_cache
+            a,b,singular=match.uco
+            full=list(self.molden.orbitals)
+            entries=[]
+            for spin, coeffs in (("Alpha",a),("Beta",b)):
+                for i in range(coeffs.shape[1]):
+                    idx=len(full)
+                    pair=f"{singular[i]:.5f}" if i<len(singular) else "—"
+                    full.append(Orbital(idx, pair, float("nan"), 1.,spin,coeffs[:,i]))
+                    entries.append(OrbitalEntry(idx,i+1,float("nan"),1.,spin,pair,spin_resolved=True))
+            self._uco_entries=entries
+            self.evaluator=MOEvaluator(replace(self.molden,orbitals=full))
+            self._disk_cache=next_disk
+            self._disk_cache.bind(self.molden)
+            self._disk_cache._sig += "_uco_"+match.signature
+            target=max(entries,key=lambda e:e.label_no).index
+        else:
+            self._disk_cache.cancel_pending()
+            self._disk_cache=next_disk
+            self.evaluator=MOEvaluator(self.molden)
+            target=self._canonical_idx
+        self._current=-1
+        self._uco_active=levels._uco=uco
+        self._populate()
+        if not uco and self._canonical_expanded:
+            levels.set_frontier_only(False)
+        if not levels.select_orbital(target,emit=True):
+            self._select_initial()
+
+    def _populate(self):
+        if self._uco_active:
+            entries=self._uco_entries
+            for e in entries:
+                e.cached=self._disk_cache.has(e.index,self.grid)
+        else:
+            entries=_molden_to_entries(self.molden,self._disk_cache,self.grid)
+        self.levels_widget.set_entries(entries, wavefunction=self.molden, default_expanded=self._uco_active)
+        if self._uco_active:
+            self.levels_widget.btn_scope.hide()
+
+
+class OrbitalWindow(_OrbitalMode, OrbitalRenderQueue, QMainWindow):
     """拖入 .molden 后打开的轨道查看窗口。"""
 
     def __init__(self, path: str, molden: Molden | None = None, parent=None,
@@ -1045,6 +1121,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
         self._surf_cache: OrderedDict[tuple[int, int], list[Surface]] = OrderedDict()
         self._cache_lock = threading.Lock()
         self._disk_cache = OrbitalDiskCache(self.path)
+        self._disk_cache.bind(self.molden)
         self._current = -1
         self._values: np.ndarray | None = None
         self._iso = ISO_DEFAULT
@@ -1095,6 +1172,8 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
         self._invalidate_render()
         if getattr(self, "_disk_cache", None) is not None:
             self._disk_cache.cancel_pending()
+        if getattr(self, "_uco_active", False):
+            self._canonical_disk.cancel_pending()
         if getattr(self, "_iso_timer", None) is not None:
             self._iso_timer.stop()
         with self._cache_lock:
@@ -1102,6 +1181,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
             self._surf_cache.clear()
         self._values = None
         self.evaluator = None
+        self._uco_entries = []
         self.molden = None
         super().closeEvent(event)
 
@@ -1149,6 +1229,7 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
 
         self.levels_widget = OrbitalLevelListWidget(left, interactive=True, compact=False)
         self.levels_widget.orbitalSelected.connect(self._on_orbital_selected)
+        self.levels_widget.orbitalModeChanged.connect(self._switch_orbital_mode)
         self.list = self.levels_widget.list_single
         lv.addWidget(self.levels_widget, 1)
 
@@ -1344,12 +1425,10 @@ class OrbitalWindow(OrbitalRenderQueue, QMainWindow):
         import os
         return os.path.basename(self.path)
 
-    def _populate(self):
-        entries = _molden_to_entries(self.molden, self._disk_cache, self.grid)
-        self.levels_widget.set_entries(entries, wavefunction=self.molden)
-
     def _select_initial(self):
-        idx = self.molden.homo_index()
+        idx = getattr(self, "_restore_orbital", None)
+        if idx is None:
+            idx = self.molden.homo_index()
         if idx is None:
             idx = 0
         self.levels_widget.select_orbital(idx, emit=True)
@@ -1678,6 +1757,7 @@ from modules.orbital_viewer.appearance import AppearanceMixin
 
 
 class OrbitalPanel(
+    _OrbitalMode,
     AppearanceMixin,
     OrbitalRenderQueue,
     QWidget,
@@ -1715,6 +1795,7 @@ class OrbitalPanel(
         self._surf_cache: OrderedDict[tuple[int, int], list[Surface]] = OrderedDict()
         self._cache_lock = threading.Lock()
         self._disk_cache = OrbitalDiskCache(self.path)
+        self._disk_cache.bind(self.molden)
         self._current = -1
         self._values: np.ndarray | None = None
         self._iso = ISO_DEFAULT
@@ -1764,6 +1845,31 @@ class OrbitalPanel(
         retranslate_tree(self)
         retranslate_tree(self.advanced_widget)
 
+    def set_auto_molden(self, path=""):
+        """Show provenance only after successful, verified companion binding."""
+        self._auto_molden_path = path
+        self.molden_status.setVisible(bool(path))
+        self._fit_molden_status()
+
+    def _fit_molden_status(self):
+        if not getattr(self,"_auto_molden_path",""):
+            return
+        label = tr("已自动导入同名 Molden")
+        self.molden_status.setToolTip(label+"\n"+self._auto_molden_path)
+        self.molden_status.setAccessibleName(label)
+        self.molden_status.setText(self.molden_status.fontMetrics().elidedText(
+            label, Qt.ElideRight, max(20, self.molden_status.width()-2)))
+
+    def on_language_changed(self):
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(0,self,self._fit_molden_status)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if getattr(self,"_auto_molden_path",""):
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0,self,self._fit_molden_status)
+
     def activate_initial(self) -> None:
         """首次挂载到画布后同步当前经典 VMD 样式，仅渲染 HOMO 并后台预计算 HOMO-3..LUMO+3（8 条）。"""
         self._initializing_style = True
@@ -1806,6 +1912,8 @@ class OrbitalPanel(
         self._invalidate_render()
         if getattr(self, "_disk_cache", None) is not None:
             self._disk_cache.cancel_pending()
+        if getattr(self, "_uco_active", False):
+            self._canonical_disk.cancel_pending()
         if getattr(self, "_iso_timer", None) is not None:
             self._iso_timer.stop()
         with self._cache_lock:
@@ -1813,6 +1921,7 @@ class OrbitalPanel(
             self._surf_cache.clear()
         self._values = None
         self.evaluator = None
+        self._uco_entries = []
         self.molden = None
         adv = getattr(self, "advanced_widget", None)
         if adv is not None and adv.parentWidget() is None:
@@ -1847,6 +1956,7 @@ class OrbitalPanel(
         # 1. 能级表作为视觉主体（去除冗长文件名/化学式/基函数脚本式文本堆砌）
         self.levels_widget = OrbitalLevelListWidget(self, interactive=True, compact=True)
         self.levels_widget.orbitalSelected.connect(self._on_orbital_selected)
+        self.levels_widget.orbitalModeChanged.connect(self._switch_orbital_mode)
         self.list = self.levels_widget.list_single
         lv.addWidget(self.levels_widget, 1)
 
@@ -1983,7 +2093,15 @@ class OrbitalPanel(
         self.cb_pin.setToolTip(tr("切换分析页时保留轨道三维图层，便于叠加对比"))
         self.cb_pin.setStyleSheet(f"font-size: 11px; color: {DIM};")
         toggle_row.addWidget(self.cb_pin)
-        toggle_row.addStretch(1)
+        from PySide6.QtWidgets import QSizePolicy
+        from core import ui_tokens as T
+        self.molden_status = QLabel(self)
+        self.molden_status.setTextFormat(Qt.PlainText)
+        self.molden_status.setStyleSheet(f"color:{T.SUCCESS_HOVER};font-size:11px;background:transparent;")
+        self.molden_status.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
+        self.molden_status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.molden_status.hide()
+        toggle_row.addWidget(self.molden_status,1)
         lv.addLayout(toggle_row)
 
         act_row = QHBoxLayout()
@@ -1998,7 +2116,6 @@ class OrbitalPanel(
         self.btn_more.toggled.connect(self._on_more_btn_toggled)
         self._refresh_more_btn_visual()
         act_row.addWidget(self.btn_more)
-
         act_row.addStretch(1)
         self.btn_export = QPushButton(tr("导出图像"))
         self.btn_export.setFixedHeight(26)
@@ -2105,6 +2222,43 @@ class OrbitalPanel(
             lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             lbl.setStyleSheet(f"font-size: 10px; color: {T.TEXT_MUTED};")
             return lbl
+
+        if self.molden.is_unrestricted:
+            from PySide6.QtWidgets import QSpinBox
+            from PySide6.QtCore import QSignalBlocker
+            lay.addWidget(_make_sec_title(tr("SOMO 投影权重")))
+            confirm,candidate = self.levels_widget._thresholds
+            self.somo_confirm, self.somo_candidate = QSpinBox(), QSpinBox()
+            for label, spin, value in ((tr("确认阈值"),self.somo_confirm,confirm),
+                                       (tr("候选阈值"),self.somo_candidate,candidate)):
+                spin.setRange(1,100)
+                spin.setValue(round(100*value))
+                spin.setSuffix("%")
+                spin.setKeyboardTracking(False)
+                row=QHBoxLayout()
+                row.addWidget(_make_lbl(label),1)
+                row.addWidget(spin)
+                lay.addLayout(row)
+            def changed(*_):
+                a,b=self.somo_confirm.value(),self.somo_candidate.value()
+                self.somo_confirm.setMinimum(b+1)
+                self.somo_candidate.setMaximum(a-1)
+                self.levels_widget.set_thresholds(a,b)
+            def reset():
+                with QSignalBlocker(self.somo_confirm),QSignalBlocker(self.somo_candidate):
+                    self.somo_confirm.setRange(2,100)
+                    self.somo_candidate.setRange(1,99)
+                    self.somo_confirm.setValue(90)
+                    self.somo_candidate.setValue(70)
+                changed()
+            self.somo_confirm.setMinimum(self.somo_candidate.value()+1)
+            self.somo_candidate.setMaximum(self.somo_confirm.value()-1)
+            self.somo_confirm.valueChanged.connect(changed)
+            self.somo_candidate.valueChanged.connect(changed)
+            self.reset_somo=QPushButton(tr("恢复默认阈值"))
+            self.reset_somo.clicked.connect(reset)
+            lay.addWidget(self.reset_somo)
+            lay.addWidget(_make_divider())
 
         # ---- 1. 精细程度 ----
         lay.addWidget(_make_sec_title(tr("精细程度")))
@@ -2396,12 +2550,10 @@ class OrbitalPanel(
             self.slider_fov.setEnabled(not self._proj_ortho)
 
 
-    def _populate(self):
-        entries = _molden_to_entries(self.molden, self._disk_cache, self.grid)
-        self.levels_widget.set_entries(entries, wavefunction=self.molden)
-
     def _select_initial(self):
-        idx = self.molden.homo_index()
+        idx = getattr(self, "_restore_orbital", None)
+        if idx is None:
+            idx = self.molden.homo_index()
         if idx is None:
             idx = 0
         self.levels_widget.select_orbital(idx, emit=True)
@@ -2591,6 +2743,8 @@ class OrbitalOutBridgePanel(QWidget):
 
     loadMoldenRequested = Signal(str)
     convertGbwRequested = Signal(str)
+    remoteRequested = Signal()
+    toolRequested = Signal()
     pickExternalRequested = Signal()
 
     def __init__(
@@ -2650,6 +2804,13 @@ class OrbitalOutBridgePanel(QWidget):
             self.btn_pick.setStyleSheet(_PRIMARY_BLUE_BTN_QSS)
         self.btn_pick.clicked.connect(self.pickExternalRequested.emit)
         lv.addWidget(self.btn_pick)
+        row = QHBoxLayout()
+        for label, signal in [(tr("转换方式"), self.toolRequested),
+                              (tr("从超算加载轨道"), self.remoteRequested)]:
+            action = QPushButton(label, self)
+            action.clicked.connect(signal.emit)
+            row.addWidget(action)
+        lv.addLayout(row)
 
         if not has_companion:
             self.lbl_no_wf_hint = QLabel(

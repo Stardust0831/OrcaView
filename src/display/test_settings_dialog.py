@@ -51,6 +51,8 @@ class SettingsAndI18nTests(unittest.TestCase):
         i18n.set_language("en_US")
         self.assertEqual(i18n.get_language(), "en_US")
         self.assertEqual(i18n.tr("打开文件"), "Open File")
+        self.assertEqual(i18n.tr("等值面"), "Surface")
+        self.assertEqual(i18n.tr("等值阈值"), "Isovalue")
         self.assertEqual(i18n.tr("工具 ▾"), "Tools ▾")
         self.assertEqual(i18n.tr("{size} · {count} 个文件", size="1.2 MB", count=3), "1.2 MB · 3 file(s)")
         self.assertEqual(i18n.tr("未注册的自定义提示"), "未注册的自定义提示")
@@ -337,6 +339,62 @@ class SettingsAndI18nTests(unittest.TestCase):
             worker.call_args.kwargs["on_done"](pending, None)
             pending.cancel.assert_called_once()
             pending.apply.assert_not_called()
+
+    def test_wave_tools_are_independent_bilingual_and_preserve_entered_data(self):
+        from core import wave
+        from display.wave_dialog import WaveDialog
+        from PySide6.QtWidgets import QAbstractButton, QLabel
+        from core import i18n
+        self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)
+        i18n.set_language("zh_CN", persist=False)
+        tool = wave.Tool(mode="ssh", path="/opt/orca 7/orca_2mkl", version="7.0")
+        dlg = WaveDialog(None, wave.Request("demo.gbw", tool), wave.Result(mode="ssh", category="version"))
+        self.addCleanup(dlg.close)
+        dlg.form.advanced.setChecked(True)
+        dlg.form.queue.setText("batch")
+        dlg.form.init.setText("module load example")
+        snapshot = dlg.form.value()
+        i18n.set_language("en_US", persist=False)
+        self.assertEqual(snapshot, dlg.form.value())
+        self.assertIn("incompatible", dlg.failure_note.text())
+        self.assertNotIn("/opt/", dlg.details.toPlainText())
+        for w in dlg.findChildren(QAbstractButton) + dlg.findChildren(QLabel):
+            if not w.isHidden():
+                self.assertNotRegex(w.text(), r"[\u4e00-\u9fff]")
+        original = settings.get("orca_dir")
+        dlg.form.mode.setCurrentIndex(0)
+        dlg.form.mode.setCurrentIndex(2)
+        self.assertEqual(dlg.form.queue.text(), "batch")
+        self.assertEqual(dlg.form.path.text(), tool.path)
+        self.assertEqual(settings.get("orca_dir"), original)
+
+    def test_load_orbitals_action_only_for_gbw_errors(self):
+        from core.wave import Request,Result
+        from display.wave_dialog import WaveDialog
+        for src,error,visible in (("job.gbw",None,False),("a.molden",Result(category="invalid"),False),
+                                 ("job.GBW",Result(category="exit"),True)):
+            dialog=WaveDialog(None,Request(src),error)
+            self.assertEqual(not dialog.load_orbitals.isHidden(),visible)
+            dialog.close()
+
+    def test_both_windows_modes_skip_setup_and_continue_progress(self):
+        from core import updater
+        dlg = SettingsDialog(initial_tab="update")
+        self.addCleanup(dlg.close)
+        for mode in ("installed", "portable"):
+            with patch("sys.platform", "win32"), patch("sys.frozen", True, create=True), \
+                    patch.object(updater, "detect_install_mode", return_value=mode), \
+                    patch.object(dlg, "_prepare_portable_update") as prepare, \
+                    patch("display.settings_dialog.QMessageBox.question") as question:
+                dlg.prog_update.setValue(0)
+                dlg._on_update_download_progress(50, 100)
+                first = dlg.prog_update.value()
+                dlg._on_update_download_progress(100, 100)
+                self.assertLess(first, dlg.prog_update.value())
+                self.assertLess(dlg.prog_update.value(), 90)
+                dlg._on_update_download_done("portable.zip")
+                prepare.assert_called_once_with(Path("portable.zip"))
+                question.assert_not_called()
 
     def test_update_tab_check_and_download_flow(self):
         from PySide6.QtWidgets import QMessageBox

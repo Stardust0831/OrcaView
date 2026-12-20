@@ -117,8 +117,7 @@ class Compositor:
 
     def draw(self, canvas, draw_scene, bgcolor, slots):
         reset_state(canvas.context)
-        if (getattr(canvas, "_exporting_high_res", False)
-                or getattr(canvas, "_hibernated_secondary", False)):
+        if getattr(canvas, "_hibernated_secondary", False):
             draw_scene(bgcolor=bgcolor)
             return
         if not self.failed and (self.oit or self.ssao):
@@ -129,7 +128,8 @@ class Compositor:
                 try:
                     ctx = QOpenGLContext.currentContext()
                     if ctx and not ctx.isOpenGLES() and ctx.format().version() >= (3, 3):
-                        vp = canvas._vp_stack[-1] if canvas._vp_stack else (0, 0, *canvas.physical_size)
+                        size=getattr(canvas,"_export_pixels",None)
+                        vp = (0,0,*size) if size else (canvas._vp_stack[-1] if canvas._vp_stack else (0,0,*canvas.physical_size))
                         if tuple(vp[:2]) == (0, 0) and self._ensure(*vp[2:], bool(phases)):
                             self._compose(canvas, draw_scene, bgcolor, phases)
                             return

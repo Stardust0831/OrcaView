@@ -653,7 +653,23 @@ void prepare_glass_surface() {
 """
 
 # 参数化分子表面 / 轨道等值面材质预设（支持 0..1 连续菲涅尔插值、GGX 微表面高光与双遍分层半透明）
+def _matte(label, ambient, diffuse, spec, gloss, ao):
+    return dict(label=label, ambient=ambient, diffuse=diffuse, spec_scale=spec,
+                shininess=gloss, ao_strength=ao, outline=0., outline_width=.1, transmode=0.,
+                base_alpha=1., fresnel_gain=0., fresnel_power=2., rim_bright=0.)
+
+
 SURFACE_STYLE_PRESETS: dict[str, dict] = {
+    "esp_glass": dict(_matte("Clear", .43, .63, .62, 65., .12),
+                      transmode=.72, outline=.34, outline_width=.34, base_alpha=.55,
+                      fresnel_gain=.86, fresnel_power=1.85, rim_bright=.04),
+    "esp_spectrum": dict(_matte("Spectrum", .52, .54, .48, 72., .10),
+                         transmode=.46, outline=.24, outline_width=.32, base_alpha=.77,
+                         fresnel_gain=.52, fresnel_power=2.10, rim_bright=.03),
+    "scientific": _matte("Scientific matte", .64, .40, .065, 18., .14),
+    "studio": _matte("Soft studio", .50, .53, .15, 34., .24),
+    "uniform": _matte("Uniform translucent", .68, .36, .07, 22., .11),
+    "raw": _matte("Unlit colors", 1., 0., 0., 16., 0.),
     "vmd_semi_rb": {
         "label": "Translucent Red-Blue Gloss",
         "transmode": 0.22,
@@ -905,6 +921,11 @@ void shade_glass_surface() {
     }
 
     vec3 base_col = gl_FragColor.rgb;
+    if ($u_diffuse == 0.0 && $u_spec_scale == 0.0) {
+        float alpha = $u_pass_mode < -0.5 ? 0.0 : $u_opacity;
+        gl_FragColor = vec4(base_col * alpha, alpha);
+        return;
+    }
     float amb_eff = $u_ambient * $u_ambient_scale;
     float diff = clamp(amb_eff * (0.76 + 0.36 * sky) + $u_diffuse * (0.78 * d0 + 0.78 * d1 + 0.85 * d2), 0.08, 1.15);
     if (is_back) {

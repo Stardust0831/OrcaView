@@ -218,7 +218,7 @@ class AnalysisMixin:
         values = np.zeros(n)
         if kind == "spin":
             rows = data.get("spin_population") or []
-            title, unit = "自旋", "spin"
+            title, unit = tr("自旋"), "μ_B"
         elif kind == "nbo":
             rows = (data.get("charges") or {}).get("nbo") or (data.get("nbo") or {}).get("charges") or []
             title, unit = "NBO", "e"
@@ -233,10 +233,9 @@ class AnalysisMixin:
             rows = (data.get("charges") or {}).get(key) or []
             unit = "e"
         field = "spin" if kind == "spin" else "charge"
+        base = min((int(r.get("index", 0)) for r in rows),default=0)
         for r in rows:
-            idx = int(r.get("index", 0))
-            if kind == "nbo" and idx > 0:
-                idx -= 1
+            idx = int(r.get("index", 0))-base
             if 0 <= idx < n:
                 values[idx] = float(r.get(field, 0.0))
         vmax = float(np.abs(values).max()) or 1.0
@@ -245,7 +244,8 @@ class AnalysisMixin:
         self._last_charge_color_args = ("kind", kind)
         self.canvas.set_attribute_colors(map_diverging(values, vmax=vmax, lut=lut))
         self._show_colorbar(lut, -vmax, vmax, title, unit)
-        self.lbl_status.setText(f"原子着色：{title}（{neg_lbl}=负 / {pos_lbl}=正，范围 ±{vmax:.3f} {unit}）")
+        self.lbl_status.setText(tr("原子着色：{label}（{neg}=负 / {pos}=正，范围 [{lo:+.3f}, {hi:+.3f}] {unit}）",
+                                   label=title,neg=neg_lbl,pos=pos_lbl,lo=-vmax,hi=vmax,unit=unit))
 
     def _clear_color(self) -> None:
         """恢复元素配色（同时清除属性着色与 ESP 表面着色）。"""
@@ -254,12 +254,13 @@ class AnalysisMixin:
             if getattr(self.canvas, "_surface_kind", None) == "esp":
                 self.canvas.set_surface(None)
         self._hide_colorbar()
-        self.lbl_status.setText("已取消着色并恢复默认元素配色")
+        self.lbl_status.setText(tr("已取消着色并恢复默认元素配色"))
 
     def _show_colorbar(self, lut, vmin: float, vmax: float,
                        title: str, unit: str, *, ticks=None) -> None:
         if getattr(self, "colorbar", None) is not None:
-            self.colorbar.set_data(lut, vmin, vmax, title=title, unit=unit, ticks=ticks)
+            self.colorbar.set_data(lut, vmin, vmax, title=title, unit=unit, ticks=ticks,
+                                   compact=unit in ("e", "μ_B"))
             self.colorbar.show()
 
     def _hide_colorbar(self) -> None:

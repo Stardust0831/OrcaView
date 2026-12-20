@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .builder import n_electrons, parity_ok
-from .data import basis_covers
+from core.i18n import tr
 from modules.job_submit.form_rules import TASK_KEYWORDS, _BAD_COMBO_QSS, _BAD_SPIN_QSS, _FREQ_TASKS, _NEB_TASKS, _OPT_TASKS, _TD_TASKS, _TS_TASKS
 
 
@@ -22,30 +22,38 @@ class InputGenerationMixin:
             self.charge_spin.setStyleSheet(_BAD_SPIN_QSS)
             self.mult_spin.setStyleSheet(_BAD_SPIN_QSS)
             self.err_label.setText(
-                f"电荷与多重度奇偶不一致：当前电子数 = {ne}，"
-                f"多重度应为 {'奇' if ne % 2 == 0 else '偶'}数"
+                tr("{n} 个电子需使用奇数多重度。", n=ne)
+                if ne % 2 == 0 else tr("{n} 个电子需使用偶数多重度。", n=ne)
             )
         self._set_submit_enabled(ok)
         return ok
 
     def _validate_basis_covers(self) -> bool:
-        if self._basis_hidden or self._custom_basis:
-            self.basis_combo.setStyleSheet("")
-            return self._validate_charge_mult()
-        basis = self.basis_combo.currentData()
-        if not basis:
-            return True
-        ok, missing = basis_covers(basis, self.structure["symbols"])
-        if not ok:
-            self.basis_combo.setStyleSheet(_BAD_COMBO_QSS)
-            self.err_label.setText(
-                f"基组 {basis} 未覆盖元素 {', '.join(missing)}，请更换基组或配置混合/自定义基组"
-            )
-            self._set_submit_enabled(False)
-        else:
-            self.basis_combo.setStyleSheet("")
-            self._validate_charge_mult()
-        return ok
+        ok = self.basis_advice.refresh()
+        if self._custom_basis:
+            from .mixed_basis import summary,summary_error
+            self.custom_label.setText(summary(self._custom_basis,self.structure["symbols"]))
+            cfg=dict(custom_basis=self._custom_basis,basis=self.basis_combo.currentData(),
+                     inherit_geometry=bool(getattr(self,"inherit_geom_check",None) and self.inherit_geom_check.isChecked()))
+            message=summary_error(cfg,self.structure,getattr(self,"_active_job_idx",0),self.current_orca_version())
+            if message:
+                self.basis_advice.warning.setText(message)
+                self.basis_advice.warning.show()
+                ok=False
+        self.basis_combo.setStyleSheet("" if ok else _BAD_COMBO_QSS)
+        self._update_aux_label()
+        return self._validate_charge_mult() and ok
+
+    def _update_aux_label(self):
+        from .basis_advice import auxiliary
+        from core.i18n import tr
+        adv = self.chk_adv_method.isChecked()
+        cfg = dict(basis=self.basis_combo.currentData(), method=self.method_combo.currentData(),
+                   def2j=self.def2j_check.isChecked(), ri_approx=self.ri_combo.currentData() if adv else "",
+                   autoaux=adv and self.autoaux_check.isChecked(), relativistic=self.rel_combo.currentData() if adv else "")
+        auto = auxiliary(cfg) if getattr(self, "_aux_auto", True) else ""
+        self.aux_label.setText(self._aux_basis or (tr("自动 · {name}", name=auto)
+                                                  if auto else tr("未指定")))
 
     # ------------------------------------------------------------ 收集设置
 
@@ -79,6 +87,7 @@ class InputGenerationMixin:
             "maxcore": self.maxcore_spin.value(),
             "charge": self.charge_spin.value(),
             "mult": self.mult_spin.value(),
+            **self.method_options.params(),
             "method": str(self.method_combo.currentData() or self.method_combo.currentText()),
             "dispersion": self.dispersion_combo.currentData(),
             "ref_type": self.ref_type_combo.currentData() if adv_method else "",
@@ -89,6 +98,7 @@ class InputGenerationMixin:
             "ri_approx": self.ri_combo.currentData() if adv_method else "",
             "autoaux": self.autoaux_check.isChecked() if adv_method else False,
             "aux_basis": self._aux_basis,
+            "aux_auto": getattr(self, "_aux_auto", True),
             "custom_basis": self._custom_basis,
             "title": self.title_edit.text(),
             "coord_mode": "int" if self.rb_int.isChecked() else "xyz",

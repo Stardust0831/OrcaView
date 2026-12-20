@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 from vispy.scene import visuals
-from vendor.orcaview.colormap import ESP_COLORMAPS, get_esp_lut, map_esp_range
+from vendor.orcaview.colormap import ESP_COLORMAPS
 from vendor.orcaview.lighting import IndexedOrbitalVisual, SURFACE_STYLE_PRESETS, apply_glass_surface, apply_matcap, compute_orbital_ao, compute_surface_ao, create_depth_prepass_mesh, extract_wireframe_edges
 from core import settings
 from core.i18n import tr
@@ -13,16 +13,80 @@ from modules.structure_viewer.geometry import atom_radius, icosphere
 
 
 class SurfaceLayerMixin:
-    def set_surface_context(self, source_path: str | None = None,
-                            charges: dict | None = None) -> None:
-        """注入当前文档路径与解析电荷，供 ESP 表面计算并同步写出 `<stem>_esp.cube`。"""
+    def set_surface_context(self, source_path=None, charges=None, *, net=None, reference=None):
+        from .esp_field import Request
         self._surface_source_path = source_path
         self._surface_charges = charges
+        self._esp_reference = np.array(reference,float) if reference is not None else None
+        self._esp_pick=None
+        self._esp_request = Request(net=net,charge_origin="output" if net is not None else "")
         self._surface_result = None
+        self._surface_generation += 1
+
+    def configure_esp(self, request, mode, limits, unit):
+        from core.esp import scale
+        changed = request != self._esp_request
+        color = (mode,limits,unit) != (self._esp_scale_mode,self._esp_limits,self._esp_unit)
+        old = self._surface_result
+        if mode=="fixed" and (not limits or limits[0]>=limits[1]):
+            raise ValueError(tr("范围必须递增并覆盖实际正负号。"))
+        if mode=="fixed" and old and "esp_values" in old:
+            scale(old["esp_values"],old.get("weights"),mode,limits)
+        self._esp_scale_mode,self._esp_limits,self._esp_unit=mode,limits,unit
+        self._esp_request=request
+        if changed:
+            self._surface_result=None
+            if self._surface_kind=="esp":
+                self._schedule_surface()
+        elif color and self._surface_kind=="esp" and old:
+            self._apply_surface_visual()
+
+    def cancel_surface(self):
+        self._surface_generation+=1
+        self._surface_timer.stop()
+        self._esp_busy=False
+        if self.surface_progress:
+            self.surface_progress(self._surface_generation,None)
+        if self._esp_notify:
+            self._esp_notify(self._surface_result,tr("已取消"))
+
+    def _esp_hit(self,pos,mark=False):
+        import time
+        from core import esp
+        r=self._surface_result
+        if self._surface_kind!="esp" or not r or "esp_values" not in r or not self.surface_status_changed:
+            return False
+        t=time.monotonic()
+        if not mark and t-r.get("_hover",0)<.06:
+            return False
+        r["_hover"]=t
+        pts=self.view.scene.transform.map(r["vertices"])
+        proj=pts[:,:3]/np.where(abs(pts[:,3:])>1.e-10,pts[:,3:],1.)
+        dist=np.sum((proj[:,:2]-pos)**2,axis=1)
+        candidates=np.flatnonzero(dist<=max(25.,float(dist.min())+1.))
+        if not len(candidates) or dist.min()>100:
+            return False
+        idx=candidates[np.argmin(proj[candidates,2])]
+        unit=self._esp_unit
+        value=float(r["esp_values"][idx])*esp.UNITS[unit]
+        x,y,z=r["vertices"][idx]
+        self.surface_status_changed(f"ESP  {value:+.6g} {unit}   ·   ({x:.3f}, {y:.3f}, {z:.3f}) Å")
+        if mark:
+            r["_mark"]=int(idx)
+            self._rebuild_esp_extrema()
+            self.update()
+        return True
 
     def set_surface(self, kind):
         if kind == "none":
             kind = None
+        if kind=="esp" and self._surface_kind!="esp":
+            self._esp_before_atoms=self._atoms_visible
+            if self._esp_pick is None:
+                self._esp_pick=self._surface_opacity<.995
+        elif kind!="esp" and self._esp_before_atoms is not None:
+            self.show_atoms(self._esp_before_atoms)
+            self._esp_before_atoms=None
         if kind is not None and self.has_orbitals:
             self.clear_orbital_surfaces()
             if self.orbitals_cleared_by_surface is not None:
@@ -36,6 +100,7 @@ class SurfaceLayerMixin:
             or self._surface_mesh is not None
             or self._surface_wire is not None
             or self._surface_timer.isActive()
+            or self._esp_busy
         ):
             return
         self._surface_kind = kind
@@ -43,10 +108,10 @@ class SurfaceLayerMixin:
         if (kind is not None and self._surface_result is not None
                 and self._surface_result.get("_kind") == kind
                 and self._surface_result.get("_quality") == self._surface_quality
-                and abs(float(self._surface_result.get("_probe", 1.4)) - self._surface_probe_radius) < 1e-4):
+                and (kind not in ("sas","ses") or abs(float(self._surface_result.get("_probe", 1.4)) - self._surface_probe_radius)<1e-4)):
             self._apply_surface_visual()
             return
-        self._schedule_surface()
+        self._schedule_surface(explicit=True)
 
     def set_surface_mode(self, kind):
         """兼容 surface_viewer 统一表面模式切换接口。"""
@@ -58,7 +123,6 @@ class SurfaceLayerMixin:
         if abs(r - self._surface_probe_radius) < 1e-4:
             return
         self._surface_probe_radius = r
-        self._surface_result = None
         self.appearance["surface_probe_radius"] = r
         if self._surface_kind in ("sas", "ses"):
             self._schedule_surface()
@@ -325,6 +389,8 @@ class SurfaceLayerMixin:
     def set_surface_opacity(self, opacity: float) -> None:
         """即时调节表面不透明度（0.05~1.0，零重算网格；半透明自动启用深度预通玻璃菲涅尔质感）。"""
         op = float(np.clip(opacity, 0.05, 1.0))
+        if op==self._surface_opacity:
+            return
         self._surface_opacity = op
         self.appearance["surface_opacity"] = op
         try:
@@ -346,9 +412,21 @@ class SurfaceLayerMixin:
                 self._surface_mesh.order = 6
             self.update()
 
+    def set_surface_light(self, values):
+        previous = self._surface_light
+        self._surface_light = dict(values)
+        if self._surface_mesh is None:
+            return
+        if previous.get("ao") != values.get("ao"):
+            self._apply_surface_visual()
+        self._apply_global_render_to_glass_filter(self._surface_mesh.shading_filter)
+        self.update()
+
     def set_surface_style(self, style: str) -> None:
-        """零网格重算切换分子表面光学材质（支持 7 套 GLSL 材质 + Wireframe 网格线框）。"""
+        """零网格重算切换分子表面光学材质与线框。"""
         if style not in SURFACE_STYLE_PRESETS and style != "wireframe":
+            return
+        if style==self._surface_style:
             return
         prev = self._surface_style
         self._surface_style = str(style)
@@ -360,13 +438,14 @@ class SurfaceLayerMixin:
         if self._surface_result is None or self._surface_kind is None:
             return
         # 若从玻璃材质切到另一套玻璃材质且 AO 状态不变，可直接秒改 Uniform
-        ao_prev = prev not in ("wireframe", "glass_bubble")
-        ao_now = self._surface_style not in ("wireframe", "glass_bubble")
+        ao_prev = SURFACE_STYLE_PRESETS.get(prev,{}).get("ao_strength",0)
+        ao_now = SURFACE_STYLE_PRESETS.get(style,{}).get("ao_strength",0)
         if (prev != "wireframe" and self._surface_style != "wireframe"
                 and ao_prev == ao_now and self._surface_mesh is not None):
             f = self._surface_mesh.shading_filter
             if f is not None and hasattr(f, "set_style"):
                 f.set_style(self._surface_style)
+                self._apply_global_render_to_glass_filter(f)
                 self.update()
                 return
         self._apply_surface_visual()
@@ -439,13 +518,19 @@ class SurfaceLayerMixin:
                 swallowed("structure_viewer._clear_surface_visuals")
         self._surface_extrema_meshes = []
 
-    def _schedule_surface(self, delay=0):
-        if (self._surface_kind is None and self._surface_mesh is None
+    def _schedule_surface(self, delay=0, *, explicit=False):
+        # Frame, settings and geometry notifications invalidate a quantum map
+        # but must not launch a new calculation or operate on stale coordinates.
+        if self._surface_kind == "esp" and not explicit:
+            self.set_surface(None)
+            return
+        if (not self._esp_busy and self._surface_kind is None and self._surface_mesh is None
                 and self._surface_wire is None and not self._surface_timer.isActive()):
             if self.surface_colorbar_changed:
                 self.surface_colorbar_changed(None)
             return
         self._surface_generation += 1
+        self._esp_busy=False
         if getattr(self, "surface_progress", None):
             self.surface_progress(self._surface_generation, None)
         self._surface_timer.stop()
@@ -453,9 +538,11 @@ class SurfaceLayerMixin:
             self._esp_extrema_info = None
         else:
             self._surface_result = None
+        if self._esp_notify:
+            self._esp_notify(None,"")
         self._clear_surface_visuals()
         self.update()
-        if self._surface_kind != "esp" and self.surface_colorbar_changed:
+        if self.surface_colorbar_changed:
             self.surface_colorbar_changed(None)
         if self._surface_kind and not self._anim_mode and len(self.coords):
             self._surface_timer.start(delay)
@@ -468,7 +555,7 @@ class SurfaceLayerMixin:
                 swallowed("structure_viewer._rebuild_esp_extrema")
         self._surface_extrema_meshes = []
         res = self._surface_result
-        if (not self._esp_show_extrema or res is None or self._surface_kind != "esp"
+        if (res is None or self._surface_kind != "esp"
                 or "esp_values" not in res or not len(res["esp_values"])):
             return
         vals = np.asarray(res["esp_values"], dtype=np.float64)
@@ -479,7 +566,11 @@ class SurfaceLayerMixin:
         idx_max = int(np.argmax(vals))
         tv, tf = icosphere(2)
         rad = np.float32(0.18)
-        for idx, col in ((idx_min, (0.92, 0.16, 0.16, 1.0)), (idx_max, (0.10, 0.42, 0.96, 1.0))):
+        marks = {idx_min,idx_max} if self._esp_show_extrema else set()
+        if "_mark" in res:
+            marks.add(res["_mark"])
+        for idx in marks:
+            col=tuple(res["colors"][idx])+(1.,)
             center = verts[idx]
             sv = (tv.astype(np.float32) * rad + center[None, :])
             m = visuals.Mesh(vertices=sv, faces=tf.astype(np.uint32), color=col, shading=None)
@@ -493,42 +584,48 @@ class SurfaceLayerMixin:
         """按当前 style / colormap / ±vmax / opacity / extrema 零重算渲染缓存的分子表面网格。"""
         res = self._surface_result
         kind = self._surface_kind
-        self._clear_surface_visuals()
-        if res is None or not kind or not len(res.get("faces", ())):
+        if res is None or not kind or not len(res.get("faces",())):
+            self._clear_surface_visuals()
             self.update()
             return
-
-        verts = np.asarray(res["vertices"], dtype=np.float32)
+        from vendor.orcaview.esp_surface import recolor
+        verts = np.asarray(res["vertices"],dtype=np.float32)
         faces = res["faces"]
-        use_ao = self._surface_style not in ("wireframe", "glass_bubble")
-        ao = None
-        if use_ao and res.get("vertex_normals") is not None and len(self.coords):
-            ao = res.get("_ao_factor")
-            if ao is None:
-                radii = np.array([lookup(s)["rvdw"] for s in self.symbols], dtype=np.float32)
-                ao = compute_surface_ao(
-                    verts, res["vertex_normals"], self.coords, radii, strength=0.22,
-                )
-                res["_ao_factor"] = ao
-
-        if kind == "esp" and "esp_values" in res:
-            esp_vals = np.asarray(res["esp_values"], dtype=np.float64)
-            auto_vmax = float(res.get("esp_vmax", 0.05))
-            vmax = self._esp_vmax_override if self._esp_vmax_override > 1e-6 else auto_vmax
-            lut = get_esp_lut(self._esp_colormap)
-            vcols = map_esp_range(esp_vals, -vmax, vmax, lut).astype(np.float32)
-            self._surface_esp_vmax = vmax
-            self._surface_cube_path = res.get("cube_path")
-            self._esp_extrema_info = (float(esp_vals.min()), float(esp_vals.max())) if len(esp_vals) else None
+        strength=self._surface_light.get("ao", SURFACE_STYLE_PRESETS.get(self._surface_style,{}).get("ao_strength",0.))
+        if getattr(self._effects,"ssao",False):
+            strength=0.
+        ao=None
+        if strength and res.get("vertex_normals") is not None and len(self.coords):
+            if "_ao_factor" not in res:
+                radii=np.array([lookup(s)["rvdw"] for s in self.symbols],dtype=np.float32)
+                res["_ao_factor"]=compute_surface_ao(verts,res["vertex_normals"],self.coords,radii,strength=1.)
+            ao=1.-strength*(1.-res["_ao_factor"])
+        if kind=="esp" and "esp_values" in res:
+            mode,limits=self._esp_scale_mode,self._esp_limits
+            if self._esp_vmax_override>0 and mode=="smart":
+                mode,limits="fixed",(-self._esp_vmax_override,self._esp_vmax_override)
+            res["colors"]=recolor(res,mode,limits,self._esp_colormap)
+            vcols=res["colors"]
+            self._surface_esp_vmax=res["esp_vmax"]
+            self._surface_cube_path=res.get("cube_path")
+            self._esp_extrema_info=(res["scale"].minimum,res["scale"].maximum)
         else:
-            vcols = np.tile(np.array(self._surface_color, dtype=np.float32), (len(verts), 1))
-            self._surface_esp_vmax = None
-            self._surface_cube_path = None
-            self._esp_extrema_info = None
-
-        if ao is not None and len(ao) == len(vcols):
-            vcols = np.clip(vcols * ao[:, None], 0.0, 1.0).astype(np.float32)
-
+            vcols=np.tile(np.asarray(self._surface_color,dtype=np.float32),(len(verts),1))
+            self._surface_esp_vmax=None
+            self._esp_extrema_info=None
+        if ao is not None:
+            vcols=np.clip(vcols*ao[:,None],0.,1.).astype("f4")
+        if self._surface_mesh is not None and self._surface_style != "wireframe" and res.get("_applied_style")==self._surface_style:
+            # The back pass has its own vertex buffer. A stale copy tints
+            # transparent surfaces with the previous colour limits.
+            for mesh in (self._surface_mesh, self._surface_depth_mesh):
+                if mesh is not None:
+                    mesh.mesh_data.set_vertex_colors(vcols)
+                    mesh.mesh_data_changed()
+            self._update_surface_legend(res)
+            return
+        res["_applied_style"]=self._surface_style
+        self._clear_surface_visuals()
         if self._surface_style == "wireframe":
             seg_pos, seg_col = extract_wireframe_edges(verts, faces, vcols, max_segments=28_000)
             if len(seg_pos):
@@ -564,23 +661,24 @@ class SurfaceLayerMixin:
             self.view.add(self._surface_depth_mesh)
             self.view.add(self._surface_mesh)
 
+        self._update_surface_legend(res)
+
+    def _update_surface_legend(self,res):
         self._rebuild_esp_extrema()
         self.update()
         if self.surface_colorbar_changed:
-            if kind == "esp" and self._surface_esp_vmax is not None:
-                self.surface_colorbar_changed((self._surface_esp_vmax, "ESP", "a.u.", self._esp_colormap))
-            else:
-                self.surface_colorbar_changed(None)
+            self.surface_colorbar_changed((res["scale"],self._esp_unit,res["legend_lut"]) if "scale" in res else None)
+        if self._esp_notify:
+            self._esp_notify(res,"")
 
     def _build_surface(self):
-        from pathlib import Path as _Path
         from core.tasks import run_in_background
         from .surfaces import SURFACE_LABELS, SURFACE_QUALITIES, molecular_surface
 
         kind = self._surface_kind
         quality = self._surface_quality
         generation = self._surface_generation
-        visible = [i for i in range(len(self.symbols)) if i not in self._hidden]
+        visible = list(range(len(self.symbols)))
         if not kind or not visible:
             return
         q_label = SURFACE_QUALITIES.get(quality, SURFACE_QUALITIES["medium"])["label"]
@@ -595,68 +693,56 @@ class SurfaceLayerMixin:
             notify(generation, tr("正在计算静电势…") if kind == "esp" else tr("正在生成分子表面…"))
 
         # 过滤出可见原子对应的电荷子集
-        charges_arg = None
-        if kind == "esp" and isinstance(self._surface_charges, dict):
-            n_all = len(self.symbols)
-            if len(visible) == n_all:
-                charges_arg = self._surface_charges
-            else:
-                charges_arg = {}
-                for ck, entries in self._surface_charges.items():
-                    if entries and len(entries) == n_all:
-                        charges_arg[ck] = [entries[i] for i in visible]
-
-        probe_r = float(getattr(self, "_surface_probe_radius", 1.40))
-
         from core.cancellation import cancellation_scope
-        syms = [self.symbols[i] for i in visible]
-        coords = self.coords[visible].copy()
-        source = self._surface_source_path
+        self._esp_busy=True
+        if self._esp_notify:
+            self._esp_notify(None,"")
+        charges_arg=self._surface_charges
+        probe_r=self._surface_probe_radius
+        syms=list(self.symbols)
+        coords=self.coords.copy()
+        source=self._surface_source_path
+        request=self._esp_request
+        reference=self._esp_reference
+        checked = self._esp_checked
+        def report():
+            if checked and generation==self._surface_generation:
+                checked(generation)
 
         def _compute():
-            with cancellation_scope(lambda: generation != self._surface_generation):
-                return molecular_surface(
-                    syms, coords, kind, quality=quality, charges=charges_arg,
-                    source_path=source, probe_radius=probe_r,
-                )
-
-        def ready(result, error):
-            if generation != self._surface_generation:
+            with cancellation_scope(lambda:generation!=self._surface_generation):
+                if kind=="esp" and request and request.mode not in ("estimate","cube") and reference is not None:
+                    if coords.shape!=reference.shape or not np.allclose(coords,reference,rtol=0,atol=.002):
+                        raise ValueError(tr("当前帧与电荷来源不匹配，请回到对应结构。"))
+                return molecular_surface(syms,coords,kind,quality=quality,charges=charges_arg,
+                                         source_path=source,probe_radius=probe_r,request=request,checked=report)
+        def finish(result, error):
+            if generation!=self._surface_generation or kind!=self._surface_kind:
                 return
-            if error is not None or not result or not len(result["faces"]):
-                self._surface_result = None
+            self._esp_busy=False
+            try:
+                if error or not result or not len(result["faces"]):
+                    raise ValueError(str(error) if error else tr("未生成有效表面。"))
+                result.update(_kind=kind,_quality=quality,_probe=probe_r)
+                self._surface_result=result
+                if kind=="esp" and self._esp_pick is not None:
+                    self.show_atoms(self._esp_pick)
+                self._apply_surface_visual()
+                if self.surface_status_changed:
+                    self.surface_status_changed(f"{kind.upper()} · {result.get('esp_source','')} · {len(result['faces']):,}")
+            except (ValueError,RuntimeError) as exc:
+                self._surface_result=None
+                if self._esp_before_atoms is not None:
+                    self.show_atoms(self._esp_before_atoms)
                 if self.surface_colorbar_changed:
                     self.surface_colorbar_changed(None)
                 if self.surface_status_changed:
-                    self.surface_status_changed(f"未生成分子表面：{error or '网格为空'}")
-                return
-            result["_kind"] = kind
-            result["_quality"] = quality
-            result["_probe"] = probe_r
-            self._surface_result = result
-            self._apply_surface_visual()
-            if self.surface_status_changed:
-                if kind == "esp":
-                    src_tag = result.get("esp_source", "")
-                    cpath = result.get("cube_path") or self._surface_cube_path
-                    cube_suffix = f" · {_Path(cpath).name}" if cpath else ""
-                    ext = ""
-                    if self._esp_extrema_info is not None:
-                        mn, mx = self._esp_extrema_info
-                        ext = f" · 极值 [{mn * 627.509:+.1f}, {mx * 627.509:+.1f}] kcal/mol"
-                    self.surface_status_changed(
-                        f"静电势 (ESP · {q_label} · {src_tag}){ext}{cube_suffix}")
-                else:
-                    suffix = f"，探针 {probe_r:.2f} Å" if kind != "vdw" else ""
-                    self.surface_status_changed(f"{SURFACE_LABELS[kind]} 表面（{q_label}{suffix}）")
-
-        def finish(result, error):
-            try:
-                ready(result, error)
+                    self.surface_status_changed(str(exc))
+                if self._esp_notify:
+                    self._esp_notify(None,str(exc))
             finally:
-                if generation == self._surface_generation and notify:
-                    notify(generation, None)
-
+                if generation==self._surface_generation and notify:
+                    notify(generation,None)
         run_in_background(_compute, (), on_done=finish)
 
     # ------------------------------------------------------------ 振动模式

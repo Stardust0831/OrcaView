@@ -21,7 +21,7 @@ from typing import Any
 from core.settings import cache_dir, source_cache_key
 from core.cancellation import parsing_checkpoint
 
-CACHE_REVISION = 9
+CACHE_REVISION = 10
 
 
 def _write_json_atomic(path: Path, data: Any) -> None:

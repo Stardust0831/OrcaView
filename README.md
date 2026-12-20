@@ -7,7 +7,7 @@
 **所算即所见**<br>
 <sub>面向量子化学程序 ORCA 2.0 – 7.0 的可视化 · 建模 · 作业工作台</sub>
 
-<a href="https://github.com/supereigen/OrcaView/releases/download/v1.1.2/ORCA-View-v1.1.2-win64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows-2563EB?style=for-the-badge&logo=windows&logoColor=white"></a>
+<a href="https://github.com/supereigen/OrcaView/releases/download/v1.1.3/ORCA-View-v1.1.3-win64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows-2563EB?style=for-the-badge&logo=windows&logoColor=white"></a>
 &nbsp;
 <a href="https://github.com/supereigen/OrcaView/releases/download/v1.1.2/ORCA-View-v1.1.2-linux64-setup.tar.gz"><img alt="Download for Linux" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Linux-334155?style=for-the-badge&logo=linux&logoColor=white"></a>
 <br>
@@ -50,7 +50,7 @@
 </table>
 
 > [!NOTE]
-> OrcaView 目前是**公开测试版（v1.1.2）**，功能还在持续迭代。欢迎在 [Issues](https://github.com/supereigen/OrcaView/issues) 反馈问题或建议。
+> OrcaView 目前是**公开测试版（v1.1.3）**，功能还在持续迭代。欢迎在 [Issues](https://github.com/supereigen/OrcaView/issues) 反馈问题或建议。
 
 ## 功能
 
@@ -102,7 +102,7 @@
 
 <img src="assets/screenshots/job-monitor.png" width="100%" alt="实时作业监控">
 
-- **输入向导**　涵盖常见计算任务，提供计算模板与关键词说明，也可由已有输出文件生成输入文件。
+- **输入向导**　涵盖常见计算任务，提供计算模板与关键词说明，也可由已有输出文件生成输入文件。详见[基组选择](docs/ssh-monitor.zh-CN.md#基组选择)。
 - **超算集群**　通过 SSH 提交作业、查看队列并跟踪 ORCA 输出。内置 Slurm、PBS、LSF 模板，也可自定义调度命令。
 - **实时监控**　查看几何优化、SCF 收敛曲线和[频率计算进度](docs/ssh-monitor.zh-CN.md#频率计算进度)。选中优化步可联动三维结构。
 - **ORCA 配套工具**　可调用本机已安装的 `orca_2mkl`、`orca_plot` 等程序，支持 WSL。
@@ -111,8 +111,8 @@
 
 | 平台 | 安装包 | 大小 | |
 | :-- | :-- | :-: | :-- |
-| Windows | [`win64-setup.exe`](https://github.com/supereigen/OrcaView/releases/download/v1.1.2/ORCA-View-v1.1.2-win64-setup.exe) | 52 MB | 安装向导，**推荐** |
-| Windows | [`win64-portable.zip`](https://github.com/supereigen/OrcaView/releases/download/v1.1.2/ORCA-View-v1.1.2-win64-portable.zip) | 49 MB | 免安装，解压即用 |
+| Windows | [`win64-setup.exe`](https://github.com/supereigen/OrcaView/releases/download/v1.1.3/ORCA-View-v1.1.3-win64-setup.exe) | 53 MB | 安装向导，**推荐** |
+| Windows | [`win64-portable.zip`](https://github.com/supereigen/OrcaView/releases/download/v1.1.3/ORCA-View-v1.1.3-win64-portable.zip) | 49 MB | 免安装，解压即用 |
 | Linux | [`linux64-setup.tar.gz`](https://github.com/supereigen/OrcaView/releases/download/v1.1.2/ORCA-View-v1.1.2-linux64-setup.tar.gz) | 69 MB | x86_64 |
 
 ```bash
@@ -121,7 +121,7 @@ tar -xzf ORCA-View-v1.1.2-linux64-setup.tar.gz
 cd ORCA-View-v1.1.2-linux64-setup && ./setup.sh
 ```
 
-> **Windows v1.1.2 · Linux v1.1.2**　其他版本见 [Releases](https://github.com/supereigen/OrcaView/releases)。
+> **Windows v1.1.3 · Linux v1.1.2**　其他版本见 [Releases](https://github.com/supereigen/OrcaView/releases)。
 
 <details>
 <summary>系统要求</summary>
@@ -222,11 +222,13 @@ src/
 ├── file_output/    图像 / 矢量 / 表格导出
 ├── parsing/        ORCA 2.0–7.0 及结构 / 波函数格式解析
 ├── modules/        24 个互相独立的功能模块
-└── vendor/         渲染内核与 C++20 加速库（ov_ff / ov_iso）
+└── vendor/         渲染内核与 C++20 加速库（ov_ff / ov_iso / ov_ray）
 tools/ · tests/ · docs/ · assets/ · installer/ · licenses/
 ```
 
 </details>
+
+在 Windows 上修改等值面或静电势内核后，用 x64 MSVC 开发者命令提示符运行 `src\vendor\orcaview\iso_native\build.cmd`。
 
 提交 Pull Request 前，请先在本地跑通 `tools/run_tests.ps1`。
 

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import QDockWidget, QHBoxLayout, QLabel, QMainWindow, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDockWidget, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QStackedWidget, QVBoxLayout, QWidget
 from core.i18n import tr
 from app import theme
 from app.window_constants import BG, BORDER, VIEW_BG
@@ -65,19 +65,33 @@ class WorkspaceMixin:
         from vendor.orcaview.colorbar import ColorBar
         holder = QWidget()
         holder.setStyleSheet(f"background: {VIEW_BG};")
-        h = QHBoxLayout(holder)
+        h = QGridLayout(holder)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(0)
 
         from modules.structure_viewer import StructureCanvas
         canvas = StructureCanvas(bg=VIEW_BG)
-        h.addWidget(canvas.native, 1)
+        h.addWidget(canvas.native, 0, 0)
 
         colorbar = ColorBar()
-        colorbar.clearRequested.connect(self._clear_color)
+        def clear_visible_map():
+            if self.canvas is not canvas:
+                return
+            if colorbar._compact:
+                doc = self._doc_by_path(None)
+                charges = (doc or {}).get("_charge_widget")
+                if charges is not None and charges.chk_color_atoms.isChecked():
+                    charges.chk_color_atoms.setChecked(False)
+                else:
+                    self._clear_charge_overlay()
+            else:
+                self._clear_color()
+        colorbar.clearRequested.connect(clear_visible_map)
         colorbar.doubleClicked.connect(self._on_viewport_colorbar_double_clicked)
         colorbar.hide()
-        h.addWidget(colorbar)
+        # An overlay must not change the GL viewport or its camera projection.
+        h.addWidget(colorbar, 0, 0, alignment=Qt.AlignRight)
+        colorbar.raise_()
 
         canvas.selection_changed = self._on_selection_changed
         canvas.edit_requested = self._enter_edit_mode
@@ -102,13 +116,11 @@ class WorkspaceMixin:
                 if cv._attr_colors is None:
                     cb.hide()
                 return
-            from vendor.orcaview.colormap import get_esp_lut
-            if len(info) >= 4:
-                vmax, title, unit, cmap_key = info[0], info[1], info[2], info[3]
-            else:
-                vmax, title, unit = info
-                cmap_key = "bwr"
-            cb.set_data(get_esp_lut(cmap_key), -vmax, vmax, title=title, unit=unit)
+            from core import esp
+            scale,unit,lut=info
+            factor=esp.UNITS[unit]
+            cb.set_data(lut,scale.low*factor,scale.high*factor,title="ESP",unit=unit,
+                        fmt="{:.4g}",ticks=[(value*factor,pos) for value,pos in esp.ticks(scale)])
             cb.show()
 
         canvas.surface_colorbar_changed = _on_surface_colorbar

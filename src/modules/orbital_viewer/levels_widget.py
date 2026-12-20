@@ -7,7 +7,7 @@ from itertools import zip_longest
 import re
 from typing import Sequence
 
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal, QPersistentModelIndex
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QToolTip, QVBoxLayout, QWidget,
 )
 
-from core import ui_tokens as T
+from core import settings, ui_tokens as T
 from core.i18n import tr, attach_retranslator
 from core.cancellation import CancellationToken
 from core.tasks import run_in_background
@@ -75,8 +75,11 @@ def summarize_frontier(entries: Sequence[OrbitalEntry], match: SpinMatch | None 
     somo = {e.index for e in entries if not unrestricted and abs(e.occupation - 1.) <= 1e-6}
     partial = {e.index for e in entries if e.index not in somo and
                min(abs(e.occupation), abs(e.occupation - (1. if unrestricted else 2.))) > 1e-6}
-    if unrestricted and match is not None and not partial:
-        somo.update(e.index for e in entries if e.index in match.unpaired and abs(e.occupation - 1.) <= 1.e-6)
+    if unrestricted and match is not None and not partial and all(channels.values()):
+        delta = sum(e.occupation for e in channels["alpha"]) - sum(e.occupation for e in channels["beta"])
+        majority = channels["alpha" if delta > 0 else "beta"]
+        if 0 < len(match.unpaired) <= abs(round(delta)):
+            somo.update(e.index for e in majority if e.index in match.unpaired and abs(e.occupation - 1.) <= 1.e-6)
     result = dict(unrestricted=unrestricted, somo_indices=somo, fractional_indices=partial,
                   candidate_indices=set(),
                   homo_indices=set(), lumo_indices=set(), spin_excess=None)
@@ -358,8 +361,48 @@ class _LevelTable(QTableView):
         self.levels = _LevelModel(columns, self)
         self.setModel(self.levels)
         self.verticalHeader().setDefaultSectionSize(26)
+        self._press = None
+        self._commit_cell = changed
         self.selectionModel().currentChanged.connect(
             lambda i, prev: changed(i.row(), i.column(), prev.row(), prev.column()))
+
+    def mousePressEvent(self, event):
+        self._press = None
+        if event.button() == Qt.LeftButton:
+            pos = event.position().toPoint()
+            idx = self.indexAt(pos)
+            target = idx.data(Qt.UserRole)
+            if isinstance(target, int) and idx.flags() & Qt.ItemIsEnabled:
+                self._press = QPersistentModelIndex(idx), target, pos, self.verticalScrollBar().value()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        self.mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() & Qt.LeftButton:
+            if self._press and (event.position().toPoint()-self._press[2]).manhattanLength()>3:
+                self._press = None
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        pending, self._press = self._press, None
+        if event.button()!=Qt.LeftButton:
+            return super().mouseReleaseEvent(event)
+        event.accept()
+        if not pending:
+            return
+        idx, target, origin, top = pending
+        pos=event.position().toPoint()
+        if (not idx.isValid() or idx.data(Qt.UserRole)!=target or
+                (pos-origin).manhattanLength()>3 or not self.viewport().rect().contains(pos)
+                or self.verticalScrollBar().value()!=top):
+            return
+        self._commit_cell(idx.row(),idx.column(),-1,-1)
 
     def rowCount(self):
         return self.levels.count
@@ -379,6 +422,7 @@ class _LevelTable(QTableView):
 class OrbitalLevelListWidget(QWidget):
     """通用分子轨道能级列表组件（自动适配闭壳单列与开壳 α/β 双列）。"""
 
+    orbitalModeChanged = Signal(bool)
     orbitalSelected = Signal(int)  # emits entry.index
 
     def __init__(self, parent=None, *, interactive: bool = True, compact: bool = False):
@@ -395,6 +439,12 @@ class OrbitalLevelListWidget(QWidget):
         self._match_token = None
         self._spin_match = None
         self._auto_rows = []
+        self._uco = False
+        self._thresholds = (.9,.7)
+        pair = settings.get("somo_thresholds", [90,70])
+        if (isinstance(pair, (list,tuple)) and len(pair)==2 and all(type(v)==int for v in pair)
+                and 0<pair[1]<pair[0]<=100):
+            self._thresholds = (pair[0]/100,pair[1]/100)
         self._selected_index: int | None = None
         self._syncing: bool = False
 
@@ -632,6 +682,16 @@ class OrbitalLevelListWidget(QWidget):
             lambda _i: self.set_align_mode(self.combo_align.currentData()))
         self.combo_align.hide()
         hlay.insertWidget(0, self.combo_align)
+        self.orbital_mode = QComboBox(hdr_bar)
+        self.orbital_mode.addItems([tr("原始轨道"), tr("对应轨道 (UCO)")])
+        self.orbital_mode.setToolTip(tr("对应轨道仅变换占据空间，数值为配对重叠。"))
+        self.orbital_mode.setFixedHeight(23)
+        self.orbital_mode.setMinimumContentsLength(5)
+        self.orbital_mode.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.orbital_mode.setStyleSheet(self.combo_unit.styleSheet())
+        self.orbital_mode.hide()
+        self.orbital_mode.currentIndexChanged.connect(lambda i:self.orbitalModeChanged.emit(i==1))
+        hlay.insertWidget(0,self.orbital_mode,1)
         hlay.addWidget(self.combo_unit, 0)
 
         self._hdr_spacer = QWidget(hdr_bar)
@@ -653,7 +713,9 @@ class OrbitalLevelListWidget(QWidget):
         tc_lay.addWidget(hdr_bar)
 
         self.stack = QStackedWidget(table_card)
-        self.stack.setMinimumHeight(210 if compact else 260)
+        # The in-panel view must shrink with its parent under high DPI.
+        # A clipped viewport can scroll to a row the user cannot see.
+        self.stack.setMinimumHeight(64 if compact else 260)
         mono = QFont()
         mono.setFamilies(["Cascadia Mono", "Consolas", "Microsoft YaHei UI"])
         mono.setPointSize(9 if not compact else 8.5)
@@ -817,6 +879,11 @@ class OrbitalLevelListWidget(QWidget):
             self.edit_jump.setEnabled(False)
             self.btn_jump.setEnabled(False)
 
+        for btn in (self.btn_homo,self.btn_lumo,self.btn_beta_homo,self.btn_beta_lumo):
+            btn.setVisible(not self._uco and (unres or btn in (self.btn_homo,self.btn_lumo)))
+        self.combo_unit.setVisible(not self._uco)
+        self.combo_align.setVisible(unres and not self._uco)
+        self.btn_export_energies.setVisible(not self._uco)
         self._update_gap_card()
         self._fit_navigation()
         self._rebuild_view()
@@ -845,7 +912,7 @@ class OrbitalLevelListWidget(QWidget):
 
     def export_energies(self, out_path: str | None = None) -> bool:
         """导出全部轨道能量数据（CSV / TSV），经由唯一写出层 file_output.export_table 落盘。"""
-        if not self._entries:
+        if not self._entries or self._uco:
             return False
         path = out_path
         if not path:
@@ -906,6 +973,7 @@ class OrbitalLevelListWidget(QWidget):
             self._match_token = None
         self._wavefunction = None
         self._spin_match = None
+        self.orbital_mode.hide()
 
     def _start_matching(self, wavefunction):
         token = self._match_token = CancellationToken()
@@ -931,6 +999,7 @@ class OrbitalLevelListWidget(QWidget):
                             anchor = item.data(Qt.UserRole)
                             break
                 self._spin_match = result
+                self.orbital_mode.setVisible(bool(result.uco) and self._interactive)
                 self._update_pairs()
                 self._rebuild_view()
                 if anchor in self._dual_cell_by_idx:
@@ -939,10 +1008,30 @@ class OrbitalLevelListWidget(QWidget):
 
         run_in_background(match_wavefunction, (wavefunction,), on_done=ready, token=token)
 
+    def set_thresholds(self, confirm, candidate, *, persist=True):
+        if not 0 < candidate < confirm <= 100:
+            raise ValueError(tr("候选阈值必须低于确认阈值。"))
+        self._thresholds = (confirm/100.,candidate/100.)
+        if persist:
+            settings.set("somo_thresholds", [int(confirm),int(candidate)])
+        if not self._uco and self._entries:
+            self._update_pairs()
+            self._update_gap_card()
+            self._rebuild_view()
+
     def _update_pairs(self):
         self._summary = s = summarize_frontier(self._entries, self._spin_match)
         self._auto_rows = []
+        if self._uco:
+            s.update(unrestricted=True, somo_indices=set(), homo_indices=set(), lumo_indices=set(),
+                     homo_alpha=None, homo_beta=None, lumo_alpha=None, lumo_beta=None)
+            self._auto_rows = self._pair_rows("index")
+            return
         if s["unrestricted"]:
+            if self._spin_match and not s["fractional_indices"] and s["spin_excess"]:
+                confirmed, maybe = self._spin_match.assignments(*self._thresholds)
+                s["somo_indices"]=confirmed
+                s["candidate_indices"]=maybe
             self._auto_rows = self._pair_rows("auto")
             if self._spin_match is None and not s["fractional_indices"]:
                 s["candidate_indices"] = possible_somos(self._auto_rows, s["spin_excess"])
@@ -986,7 +1075,7 @@ class OrbitalLevelListWidget(QWidget):
     def current_orbital_index(self) -> int | None:
         return self._selected_index
 
-    def select_orbital(self, orb_index: int, *, emit: bool = True) -> bool:
+    def select_orbital(self, orb_index: int, *, emit: bool = True, center: bool = True) -> bool:
         if orb_index not in self._entry_by_index:
             return False
         # 若目标不在当前前线筛选内，自动展开全部以便定位
@@ -999,6 +1088,8 @@ class OrbitalLevelListWidget(QWidget):
             if not in_view:
                 self.set_frontier_only(False)
 
+        table = self.table_dual if self.is_unrestricted else self.table_single
+        prior = table.verticalScrollBar().value()
         self._selected_index = orb_index
         self._syncing = True
         try:
@@ -1008,7 +1099,7 @@ class OrbitalLevelListWidget(QWidget):
                     return False
                 self.table_dual.setCurrentCell(pos[0], pos[1])
                 it = self.table_dual.item(pos[0], pos[1])
-                if it is not None:
+                if center and it is not None:
                     self.table_dual.scrollTo(self.table_dual.currentIndex(), QAbstractItemView.PositionAtCenter)
             else:
                 row = self._single_row_by_idx.get(orb_index)
@@ -1017,10 +1108,12 @@ class OrbitalLevelListWidget(QWidget):
                 self.table_single.selectRow(row)
                 self.table_single.setCurrentCell(row, 0)
                 it = self.table_single.item(row, 0)
-                if it is not None:
+                if center and it is not None:
                     self.table_single.scrollTo(self.table_single.currentIndex(), QAbstractItemView.PositionAtCenter)
         finally:
             self._syncing = False
+        if not center:
+            table.verticalScrollBar().setValue(prior)
         e_sel = self._entry_by_index.get(orb_index)
         if e_sel is not None:
             self.edit_jump.blockSignals(True)
@@ -1057,6 +1150,8 @@ class OrbitalLevelListWidget(QWidget):
         if entry is None:
             return "MO"
         suffix = entry.spin_key[0] if self.is_unrestricted else ""
+        if self._uco:
+            return f"UCO{entry.label_no}{suffix}"
         role = _role(entry, self._summary)
         if role == "SOMO?":
             role = ""
@@ -1139,6 +1234,16 @@ class OrbitalLevelListWidget(QWidget):
             self.lbl_gap.setText(tr("暂无分子轨道能级"))
             return
         s = self._summary
+        if self._uco:
+            self._m_left_cap.setText("UCO")
+            self._m_left_val.setText(tr("占据空间"))
+            self._m_mid_cap.setText(tr("配对重叠"))
+            self._m_mid_val.setText("⟨α|β⟩")
+            self._m_sep2.hide()
+            self._m_right_box.hide()
+            self.gap_card.setToolTip(tr("对应轨道仅变换占据空间，数值为配对重叠。"))
+            self.lbl_gap.setText("UCO")
+            return
         unres = s["unrestricted"]
         self._m_mid_box.show()
         self._m_sep1.show()
@@ -1160,23 +1265,33 @@ class OrbitalLevelListWidget(QWidget):
                 tip.append(tr("按空间重叠对齐同占据轨道，未匹配处留空。"))
             else:
                 tip.append(tr("按相近能量排版，同行不代表空间配对。"))
-            ids = s["somo_indices"] or s["candidate_indices"]
+            ids = s["somo_indices"] | s["candidate_indices"]
             if ids:
                 mark = "SOMO" if s["somo_indices"] else "SOMO?"
-                names = [("α" if e.spin_key == "alpha" else "β") + str(e.label_no)
-                         for e in self._entries if e.index in ids]
+                names = [("α" if e.spin_key=="alpha" else "β")+str(e.label_no)
+                         + ("?" if e.index in s["candidate_indices"] else "")
+                         for e in sorted((self._entry_by_index[i] for i in ids),
+                                         key=lambda e:e.label_no,reverse=True)]
                 tip.append(mark + " " + ", ".join(names))
                 self._m_sep2.show()
                 self._m_right_box.show()
                 self._m_right_cap.setText(mark)
-                self._m_right_val.setText(names[0] if len(names) == 1 else f"× {len(names)}")
+                self._m_right_val.setText(", ".join(names[:3]) + (f" +{len(names)-3}" if len(names)>3 else ""))
                 self._m_right_val.setStyleSheet(
                     f"font-size: 11.5px; color: {_SOMO_COL if mark == 'SOMO' else _DIM}; font-weight: 700;")
-                if s["candidate_indices"]:
+                if s["candidate_indices"] and self._spin_match is None:
                     tip.append(tr("SOMO? 为能量表中的候选，需波函数核实。"))
+            if self._spin_match and self._spin_match.weights:
+                tip.append(tr("未配对子空间的投影权重（非概率）"))
+                for idx,weight in sorted(self._spin_match.weights.items(), key=lambda v:-v[1])[:6]:
+                    e = self._entry_by_index.get(idx)
+                    if e and weight>.0001:
+                        tip.append(f"{'α' if e.spin_key=='alpha' else 'β'}{e.label_no}  {weight:.2%}")
+                if self._spin_match.ambiguous or any(.01<w<.9 for w in self._spin_match.weights.values()):
+                    tip.append(tr("轨道混合或简并时，单条轨道的归属可能不唯一。"))
             excess = s["spin_excess"]
             if excess is not None:
-                tip.append(f"Nα − Nβ = {excess:g}")
+                tip.append(f"|Nα − Nβ| = {abs(excess):g}")
             self.lbl_gap.setText(f"α ΔE {self._m_left_val.text()} · β ΔE {self._m_mid_val.text()}")
             if ids:
                 self.lbl_gap.setText(self.lbl_gap.text() + " · " + mark + " " + ", ".join(names))
@@ -1197,7 +1312,7 @@ class OrbitalLevelListWidget(QWidget):
                 self._m_right_cap.setText("SOMO")
                 self._m_right_val.setStyleSheet(
                     f"font-size: 11.5px; color: {_SOMO_COL}; font-weight: 700;")
-                self._m_right_val.setText(names[0] if len(names) == 1 else f"× {len(names)}")
+                self._m_right_val.setText(", ".join(names[:3]) + (f" +{len(names)-3}" if len(names)>3 else ""))
         if s["fractional_indices"]:
             tip.append(tr("存在分数占据，对应通道不标注前线能隙。"))
         for spin, channel in (("α", "alpha"), ("β", "beta")):
@@ -1218,8 +1333,22 @@ class OrbitalLevelListWidget(QWidget):
             mark, _MUTED if e.occupation <= 1e-6 else _TXT)
         return mark, QColor(color), bool(mark)
 
+    def _spin_evidence(self, idx):
+        evidence = []
+        if idx in self._summary["homo_indices"]:
+            evidence.append(tr("该轨道同时是本自旋通道的 HOMO。"))
+        evidence.append(tr("未配对子空间权重 {weight:.1%}", weight=(self._spin_match.weights or self._spin_match.unpaired)[idx]))
+        pair = self._spin_match.virtual.get(idx)
+        if pair and pair[0] in self._entry_by_index:
+            e = self._entry_by_index[pair[0]]
+            label = ("α" if e.spin_key == "alpha" else "β") + str(e.label_no)
+            evidence.append(tr("对应的 {name} 未占据，空间重叠绝对值为 {value:.4f}。", name=label, value=pair[1]))
+        return evidence
+
     def _entry_tooltip(self, e: OrbitalEntry) -> str:
         sp = "α (Spin Up)" if e.spin_key == "alpha" else "β (Spin Down)"
+        if self._uco:
+            return self.orbital_tag(e.index)+" · "+tr("对应轨道仅变换占据空间，数值为配对重叠。")
         if not self.is_unrestricted:
             sp = tr("空间轨道")
         sym_txt = f"{e.sym} · " if e.sym else ""
@@ -1229,11 +1358,10 @@ class OrbitalLevelListWidget(QWidget):
         if not self._interactive:
             cache_line = ""
         if self.is_unrestricted:
-            if mark == "SOMO?":
+            if mark == "SOMO?" and self._spin_match is None:
                 cache_line += "\n" + tr("SOMO? 为能量表中的候选，需波函数核实。")
-            if self._spin_match is not None and e.index in self._spin_match.unpaired:
-                cache_line += "\n" + tr("未配对子空间权重 {weight:.1%}",
-                                         weight=self._spin_match.unpaired[e.index])
+            if self._spin_match is not None and e.index in (self._spin_match.weights or self._spin_match.unpaired):
+                cache_line += "\n" + "\n".join(self._spin_evidence(e.index))
             elif self._spin_match is not None and e.index in self._spin_match.partners:
                 idx, strength = self._spin_match.partners[e.index]
                 partner = self._entry_by_index[idx]
@@ -1252,6 +1380,7 @@ class OrbitalLevelListWidget(QWidget):
         )
 
     def _rebuild_view(self) -> None:
+        prior = self.table_dual.verticalScrollBar().value() if self.is_unrestricted else self.table_single.verticalScrollBar().value()
         visible = filter_frontier_entries(self._entries, window=3, summary=self._summary) if self._frontier_only else list(self._entries)
         self._single_row_by_idx.clear()
         self._dual_cell_by_idx.clear()
@@ -1266,7 +1395,7 @@ class OrbitalLevelListWidget(QWidget):
             bold_font.setBold(True)
 
             if self.is_unrestricted:
-                paired = self._auto_rows if self._align_mode == "auto" else self._pair_rows(self._align_mode)
+                paired = self._auto_rows if self._uco or self._align_mode == "auto" else self._pair_rows(self._align_mode)
                 if self._frontier_only:
                     kept = {o.index for o in visible}
                     paired = [row for row in paired if any(o and o.index in kept for o in row)]
@@ -1276,7 +1405,8 @@ class OrbitalLevelListWidget(QWidget):
                 fm = QFontMetrics(bold_font)
                 self.table_dual.setMinimumWidth(0)
                 unit_lbl = "eV / Eh" if self._unit == "both" else self._unit
-                self.table_dual.setHorizontalHeaderLabels([f"α ({unit_lbl})", f"β ({unit_lbl})"])
+                self.table_dual.setHorizontalHeaderLabels(["α · UCO","β · UCO"] if self._uco else
+                                                           [f"α ({unit_lbl})", f"β ({unit_lbl})"])
                 num_w = max(2, len(str(max((e.label_no for e in visible), default=1))))
                 edges = (min(visible, key=lambda e:e.energy_eh, default=None),
                          max(visible, key=lambda e:e.energy_eh, default=None))
@@ -1297,8 +1427,10 @@ class OrbitalLevelListWidget(QWidget):
                     mark, col, bold = self._entry_badge_and_color(orb)
                     tag = {"HOMO": " H", "LUMO": " L", "Frac.": " ~",
                            "SOMO": " SOMO", "SOMO?": " SOMO?"}.get(mark, "")
+                    if mark == "SOMO" and orb.index in self._summary["homo_indices"]:
+                        tag = " H/SOMO"
                     dot = " ●" if orb.cached else ""
-                    e_str = self._fmt_e(orb.energy_eh)
+                    e_str = orb.sym if self._uco else self._fmt_e(orb.energy_eh)
                     txt = f"{orb.label_no:>{num_w}d}{arrow} {e_str}{tag}{dot}"
                     it = QTableWidgetItem(txt)
                     it.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
@@ -1367,7 +1499,8 @@ class OrbitalLevelListWidget(QWidget):
 
         # 保持之前选中的轨道高亮不丢失
         if self._selected_index in (self._dual_cell_by_idx if self.is_unrestricted else self._single_row_by_idx):
-            self.select_orbital(self._selected_index, emit=False)
+            self.select_orbital(self._selected_index, emit=False, center=False)
+        (self.table_dual if self.is_unrestricted else self.table_single).verticalScrollBar().setValue(prior)
 
     def _on_single_cell_changed(self, row: int, _col: int, _pr: int, _pc: int) -> None:
         if self._syncing or row < 0:
@@ -1377,7 +1510,7 @@ class OrbitalLevelListWidget(QWidget):
             return
         idx = it.data(Qt.UserRole)
         if isinstance(idx, int):
-            self.select_orbital(idx, emit=False)
+            self.select_orbital(idx, emit=False, center=False)
             if self._interactive:
                 self.orbitalSelected.emit(idx)
 
@@ -1389,6 +1522,6 @@ class OrbitalLevelListWidget(QWidget):
             return
         idx = it.data(Qt.UserRole)
         if isinstance(idx, int):
-            self.select_orbital(idx, emit=False)
+            self.select_orbital(idx, emit=False, center=False)
             if self._interactive:
                 self.orbitalSelected.emit(idx)

@@ -46,6 +46,7 @@ MODULE_INFO = {
 
 CHARGE_SCHEMES: tuple[tuple[str, str], ...] = (
     ("nbo", "NBO"),
+    ("chelpg","CHELPG"),
     ("hirshfeld", "Hirshfeld"),
     ("mulliken", "Mulliken"),
     ("loewdin", "Löwdin"),
@@ -176,7 +177,7 @@ def _atom_zero_index(scheme_key: str, row: dict, fallback: int) -> int:
     if raw is None:
         return fallback
     idx = int(raw)
-    if scheme_key == "nbo" and idx > 0:
+    if scheme_key == "nbo" and idx > 0 and not row.get("normalized"):
         return idx - 1
     return idx
 
@@ -187,8 +188,10 @@ def extract_charges(doc: dict) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     nbo_charges = raw.get("nbo") or (doc.get("nbo") or {}).get("charges") or []
     if nbo_charges:
-        out["nbo"] = list(nbo_charges)
-    for key in ("hirshfeld", "mulliken", "loewdin", "mbis"):
+        base=min((row.get("index",0) for row in nbo_charges),default=0)
+        if base in (0,1) and sorted(row.get("index",-1) for row in nbo_charges)==list(range(base,base+len(nbo_charges))):
+            out["nbo"] = [dict(row,index=row["index"]-base,normalized=True) for row in nbo_charges]
+    for key in ("hirshfeld", "mulliken", "loewdin", "mbis","chelpg"):
         rows = raw.get(key) or []
         if rows:
             out[key] = list(rows)
@@ -552,7 +555,7 @@ class ChargeAnalysisWidget(QWidget):
         self.combo.blockSignals(True)
         self.combo.clear()
         computed = [(k, lbl) for k, lbl in CHARGE_SCHEMES if k in self._schemes]
-        uncomputed = [(k, lbl) for k, lbl in CHARGE_SCHEMES if k not in self._schemes]
+        uncomputed = [(k, lbl) for k, lbl in CHARGE_SCHEMES if k not in self._schemes and k != "chelpg"]
         for key, label in computed:
             self.combo.addItem(tr(label), key)
         for key, label in uncomputed:

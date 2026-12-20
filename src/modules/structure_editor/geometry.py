@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import numpy as np
+from functools import lru_cache
 
 from vendor.orcaview.molecule import icosphere
 
@@ -25,6 +26,7 @@ QUALITY = {
 
 # ---------------------------------------------------------------- 圆柱模板
 
+@lru_cache(maxsize=16)
 def cylinder_template(radial: int) -> tuple[np.ndarray, np.ndarray]:
     """单位圆柱侧面：半径 1，底 z=0 顶 z=1。返回 (verts (2R,3), faces (R*2,3))。"""
     ang = 2.0 * np.pi * np.arange(radial) / radial
@@ -202,6 +204,65 @@ def _single_cyl_geom(
     return pts, fv, fn
 
 
+@lru_cache(maxsize=32)
+def _layout(order):
+    halves = ((0.,.5,0),(.5,1.,1))
+    def rods(*offsets):
+        return [(o,a,b,c) for o in offsets for a,b,c in halves]
+    def dashes(o, mixed):
+        return [(o,i*.25+.04,i*.25+.19,2 if mixed else i//2) for i in range(4)]
+    if 0.<order<.85:
+        return dashes(0.,False)
+    if 1.35<=order<1.8:
+        return rods(-.5)+dashes(.5,True)
+    if 2.25<=order<2.75:
+        return rods(-.92,0.)+dashes(.92,True)
+    return rods(-1.,0.,1.) if order>=2.75 else rods(-.5,.5) if order>=1.8 else rods(0.)
+
+
+def _cylinders(coords,symbols,bonds,orders,radial,radius,atom_scale):
+    v,faces=cylinder_template(radial)
+    ends=np.asarray(bonds,dtype=np.intp)
+    layouts=[_layout(1.5 if abs(o-15.)<.1 else o) for o in orders]
+    counts=np.array(list(map(len,layouts)))
+    parent=np.repeat(np.arange(len(ends)),counts)
+    offset,start,end,slot=np.array([r for rows in layouts for r in rows]).T
+    a,b=np.asarray(coords,dtype=float)[ends].transpose(1,0,2)
+    axis=b-a
+    lengths=np.linalg.norm(axis,axis=1)
+    good=lengths>=1.e-6
+    axis[~good]=(0.,0.,1.)
+    w=axis/np.where(good,lengths,1.)[:,None]
+    def frame(w):
+        u=np.cross(w,np.where((abs(w[:,2])<=.9)[:,None],(0.,0.,1.),(1.,0.,0.)))
+        return u/np.maximum(1.e-12,np.linalg.norm(u,axis=1))[:,None]
+    u=frame(w)
+    u[~good]=(1.,0.,0.)
+    radii=np.array([atom_radius(s)*atom_scale*.42 for s in symbols])
+    trim=np.minimum(radii[ends],.28*lengths[:,None])
+    aa=a+w*trim[:,0:1]
+    bb=b-w*trim[:,1:2]
+    aa[~good]=bb[~good]=a[~good]
+    base=aa[parent]+u[parent]*(2.4*radius*offset[:,None])
+    span=(bb-aa)[parent]
+    p=base+span*start[:,None]
+    q=base+span*end[:,None]
+    axis=q-p
+    length=np.linalg.norm(axis,axis=1)
+    zero=length<1.e-6
+    axis[zero]=(0.,0.,1.)
+    w=axis/np.where(zero,1.,length)[:,None]
+    u=frame(w)
+    normals=v[None,:,0:1]*u[:,None,:]+v[None,:,1:2]*np.cross(w,u)[:,None,:]
+    pts=p[:,None,:]+radius*normals+axis[:,None,:]*v[None,:,2:3]
+    pts[zero]=p[zero,None,:]
+    normals[zero]=(0.,0.,1.)
+    fv=pts[:,faces.ravel()].reshape(-1,3).astype("f4")
+    fn=normals[:,faces.ravel()].reshape(-1,3).astype("f4")
+    stops=np.r_[0,counts.cumsum()*faces.size].tolist()
+    return (pts.reshape(-1,3),fv,fn,list(zip(stops,stops[1:])),ends[parent],slot)
+
+
 def build_bond_mesh(coords: np.ndarray, symbols: list[str],
                     bonds: list[tuple[int, int]], radial: int,
                     radius: float = 0.064,
@@ -235,36 +296,16 @@ def build_bond_mesh(coords: np.ndarray, symbols: list[str],
             o = float(bond_orders[k])
             orders.append(1.5 if abs(o - 15.0) < 0.1 else o)
 
-    all_v, all_c, all_n, all_fv = [], [], [], []
-    bond_slices: list[tuple[int, int]] = []
-    n_cyl = 0
-    fv_off = 0
-
-    for k, (i, j) in enumerate(bonds):
-        ci = (bond_color if bond_color is not None
-              else display_color(symbols[i], color_overrides=color_overrides, scheme=scheme, mono=mono))
-        cj = (bond_color if bond_color is not None
-              else display_color(symbols[j], color_overrides=color_overrides, scheme=scheme, mono=mono))
-        c_mid = tuple(0.5 * (x + y) for x, y in zip(ci, cj))
-        palette = (ci, cj, c_mid)
-
-        start_fv = fv_off
-        for p, q, cslot in _bond_cyl_endpoints(coords, symbols, i, j, orders[k], radius, atom_scale):
-            pts, fv, fn = _single_cyl_geom(p, q, radius, tpl_v, tpl_f)
-            all_v.append(pts)
-            all_c.append(np.tile(palette[cslot], (nv, 1)))
-            all_fv.append(fv)
-            all_n.append(fn)
-            n_cyl += 1
-            fv_off += nf3
-        bond_slices.append((start_fv, fv_off))
-
-    if n_cyl == 0:
-        return empty
-    verts = np.vstack(all_v)
-    colors = np.vstack(all_c)
-    normals = np.vstack(all_n)
-    face_verts = np.vstack(all_fv)
+    verts,face_verts,normals,bond_slices,pairs,slot = _cylinders(
+        coords,symbols,bonds,orders,radial,radius,atom_scale)
+    n_cyl=len(pairs)
+    if bond_color is None:
+        palette=np.array([display_color(s,color_overrides=color_overrides,scheme=scheme,mono=mono) for s in symbols])
+        c=palette[np.where(slot==0,pairs[:,0],pairs[:,1])]
+        c[slot==2]=palette[pairs[slot==2]].mean(axis=1)
+        colors=np.repeat(c,nv,axis=0)
+    else:
+        colors=np.tile(bond_color,(n_cyl*nv,1))
     faces = (tpl_f[None, :, :] + (np.arange(n_cyl) * nv)[:, None, None]).reshape(-1, 3)
     return {
         "vertices": verts,
@@ -287,20 +328,12 @@ def update_bonds_in_place(
     """原地只重算受拖动影响的若干条化学键的柱面顶点与法线（60 FPS 零样式突变核心路径）。"""
     if not affected_bond_indices:
         return
-    tpl_v, tpl_f = cylinder_template(radial)
-    nf3 = len(tpl_f) * 3
-    for k in affected_bond_indices:
-        i, j = bonds[k]
-        o = float(bond_orders[k])
-        order = 1.5 if abs(o - 15.0) < 0.1 else o
-        off, end = bond_slices[k]
-        cur = off
-        for p, q, _ in _bond_cyl_endpoints(coords, symbols, i, j, order, radius, atom_scale):
-            _, fv, fn = _single_cyl_geom(p, q, radius, tpl_v, tpl_f)
-            if cur + nf3 <= end:
-                face_verts_out[cur:cur + nf3] = fv
-                normals_out[cur:cur + nf3] = fn
-            cur += nf3
+    _,fv,fn,spans,_,_=_cylinders(coords,symbols,[bonds[k] for k in affected_bond_indices],
+        [bond_orders[k] for k in affected_bond_indices],radial,radius,atom_scale)
+    for k,(lo,hi) in zip(affected_bond_indices,spans):
+        start,end=bond_slices[k]
+        face_verts_out[start:end]=fv[lo:hi]
+        normals_out[start:end]=fn[lo:hi]
 
 
 def _bond_half_color(symbol: str) -> tuple[float, float, float]:

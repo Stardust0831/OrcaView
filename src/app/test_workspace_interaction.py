@@ -69,6 +69,224 @@ class WorkspaceInteractionTest(unittest.TestCase):
         self.assertIs(w._doc_by_path(None),doc)
         self.assertIs(tabs.widget_for_tab("charges"),doc["_charge_widget"])
 
+    def test_gbw_retry_reuses_tab_and_cancellation_discards_only_pending_file(self):
+        from core import wave
+        from core.test_wave import SAMPLE
+        from display.wave_dialog import WaveDialog
+        w = self.window
+        base = self.open_file("methane.xyz")
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        src = work / "GBW 测试.gbw"
+        src.write_bytes(b"mock")
+        def fake_run(tool, folder, args):
+            (folder / "input.molden.input").write_bytes(SAMPLE)
+        def fake_cmd(tool, *_):
+            if not tool.path:
+                raise wave.Failure("missing")
+            return ["mock"]
+        prompts = []
+        def answer():
+            dialog = self.app.activeModalWidget()
+            if not isinstance(dialog, WaveDialog):
+                return
+            prompts.append(dialog.failure.category)
+            if len(prompts) == 1:
+                dialog.form.path.setText("manual")
+                dialog.go.click()
+            else:
+                dialog.reject()
+        timer = QTimer(w)
+        timer.timeout.connect(answer)
+        timer.start(30)
+        self.addCleanup(timer.stop)
+        with patch.object(wave, "select_tool", return_value=wave.Tool()), \
+                patch.object(wave, "command", side_effect=fake_cmd), \
+                patch.object(wave, "local_run", side_effect=fake_run):
+            loaded = self.open_file(src)
+        self.assertEqual(prompts, ["missing"])
+        self.assertEqual(loaded["path"], str(src))
+        self.assertEqual(len([d for d in w._docs if d.get("path") == str(src)]), 1)
+        self.assertTrue(any(d is base for d in w._docs))
+        bad = work / "bad.gbw"
+        bad.write_bytes(b"bad")
+        with patch.object(wave, "select_tool", return_value=wave.Tool()):
+            w.open_file(str(bad))
+            for _ in range(150):
+                QTest.qWait(20)
+                if len(prompts) == 2:
+                    break
+            self.assertEqual(len(prompts), 2)
+            self.assertFalse(any(d.get("path") == str(bad) for d in w._docs))
+            self.assertTrue(any(d is loaded for d in w._docs))
+
+    def test_surface_starts_on_molden_and_moves_outside_canvas(self):
+        from PySide6.QtWidgets import QMessageBox,QFileDialog
+        from core import i18n
+        self.addCleanup(i18n.set_language,i18n.get_language(),persist=False)
+        i18n.set_language("zh_CN",persist=False)
+        self.open_file("methane.xyz")
+        win=self.window
+        with patch.object(QMessageBox,"warning") as warning,patch.object(QFileDialog,"getOpenFileName") as choose:
+            win._v2_open_surfaces_menu()
+            QTest.qWait(75)
+            dock=win._structure_panels["surfaces"]
+            fields=dock.widget().fields
+            self.assertTrue(dock.isWindow())
+            self.assertEqual(dock.widget().cfg.kind,"esp")
+            self.assertEqual(fields.source.currentData(),"molden")
+            self.assertIn("Molden",fields.notice.text())
+            self.assertFalse(fields.files["molden"])
+            self.assertTrue(fields.select_molden.isVisible())
+            self.assertAlmostEqual(fields.level.value(),.001)
+            self.assertGreaterEqual(dock.height(),min(480,win.screen().availableGeometry().height()-50))
+            header=dock._header
+            pt=QPoint(18,12)
+            shift=win.geometry().right()-dock.x()+15
+            QTest.mousePress(header,Qt.LeftButton,pos=pt)
+            QTest.mouseMove(header,pos=pt+QPoint(shift,0))
+            QTest.mouseRelease(header,Qt.LeftButton,pos=pt)
+            self.assertGreater(dock.x(),win.geometry().right())
+            i18n.set_language("en_US",persist=False)
+            self.assertIn("Choose",fields.notice.text())
+            warning.assert_not_called()
+            choose.assert_not_called()
+
+    def test_esp_explicit_start_and_render_controls_reuse_the_same_field(self):
+        from modules.structure_viewer import surfaces
+        from core import i18n
+        from core.molden import parse_molden
+        self.addCleanup(i18n.set_language, i18n.get_language(), persist=False)
+        i18n.set_language("zh_CN", persist=False)
+        root = Path(__file__).resolve().parents[2] / "tests/data"
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        src = folder / "water.molden.input"
+        src.write_bytes((root / "water_631g_star.molden").read_bytes())
+        m = parse_molden(src)
+        path = folder / "water.xyz"
+        path.write_text("3\nwater\n" + "".join(
+            f"{el} {x:.9f} {y:.9f} {z:.9f}\n" for el, (x,y,z) in zip(m.symbols,m.coords)))
+        self.open_file(str(path))
+        win = self.window
+        with patch.object(surfaces, "molecular_surface", wraps=surfaces.molecular_surface) as run:
+            win._v2_open_surfaces_menu()
+            QTest.qWait(120)
+            dock = win._structure_panels["surfaces"]
+            ui = dock.widget()
+            fields = ui.fields
+            self.assertEqual(Path(fields.files["molden"]), src)
+            self.assertTrue(fields.bounds.isVisible())
+            self.assertTrue(fields.retry.isEnabled())
+            ui.combo_q.setCurrentIndex(0)
+            fields.high.setValue(.045)
+            QTest.qWait(110)
+            run.assert_not_called()
+            fields.retry.click()
+            end = time.monotonic()+10
+            while fields.result is None and time.monotonic()<end:
+                QTest.qWait(20)
+            self.assertIsNotNone(fields.result, ui.lbl_status.text())
+            result = fields.result
+            self.assertEqual(run.call_count, 1)
+            initial_width = dock.width()
+            fields.advanced.click()
+            self.assertTrue(ui.more.isVisible())
+            self.assertGreaterEqual(dock.width(),initial_width)
+            ui.combo_style.setCurrentIndex(ui.combo_style.findData("esp_glass"))
+            ui.lighting.controls["specular"][0].setValue(67)
+            self.assertAlmostEqual(win.canvas._surface_light["specular"],.67)
+            fields.low.setValue(-.06)
+            self.assertAlmostEqual(result["scale"].low,-.06)
+            np.testing.assert_array_equal(win.canvas._surface_mesh.mesh_data.get_vertex_colors(),
+                                          win.canvas._surface_depth_mesh.mesh_data.get_vertex_colors())
+            ui.lighting.reset.click()
+            self.assertEqual(win.canvas._surface_light,{})
+            i18n.set_language("en_US", persist=False)
+            QTest.qWait(100)
+            self.assertEqual(ui.scroll.horizontalScrollBar().maximum(),0)
+            self.assertIs(result, fields.result)
+            fields.advanced.click()
+            self.assertEqual(dock.width(),initial_width)
+            fields.level.setValue(.002)
+            QTest.qWait(120)
+            self.assertIsNone(fields.result)
+            self.assertEqual(run.call_count,1)
+            self.assertFalse(win.canvas._surface_timer.isActive())
+
+    def test_charge_overlays_keep_view_mesh_and_labels(self):
+        self.open_file("orca6/h2o_opt_freq_b3lyp.out")
+        win=self.window
+        win._show_result_tab("charges")
+        QTest.qWait(180)
+        c=win.canvas
+        ui=win._v2_priority_panel.widget_for_tab("charges")
+        a,b=c._mesh_atoms,c._mesh_bonds
+        size=c.native.size()
+        camera=c.view.camera
+        scale,center=camera.scale_factor,tuple(camera.center)
+        ui.chk_show_numbers.setChecked(True)
+        QTest.qWait(90)
+        labels=c._labels
+        self.assertTrue(labels.visible)
+        ui.chk_color_atoms.setChecked(True)
+        QTest.qWait(100)
+        c.render()
+        self.assertIs(c._mesh_atoms,a)
+        self.assertIs(c._mesh_bonds,b)
+        self.assertIs(c._labels,labels)
+        self.assertEqual(c.native.size(),size)
+        self.assertIsNotNone(c._attr_colors)
+        self.assertTrue(win.colorbar.isVisible())
+        ui.chk_pin.setChecked(True)
+        win._show_result_tab("overview")
+        QTest.qWait(50)
+        self.assertTrue(labels.visible)
+        win._show_result_tab("charges")
+        ui.chk_pin.setChecked(False)
+        win.colorbar.btn_clear.click()
+        self.assertFalse(ui.chk_color_atoms.isChecked())
+        ui.chk_color_atoms.setChecked(True)
+        win._show_result_tab("overview")
+        QTest.qWait(100)
+        self.assertIsNone(c._attr_colors)
+        self.assertFalse(labels.visible)
+        self.assertEqual(c.native.size(),size)
+        self.assertEqual((camera.scale_factor,tuple(camera.center)),(scale,center))
+        self.assertIs(c._mesh_atoms,a)
+        self.assertIs(c._mesh_bonds,b)
+
+    def test_result_grip_drag_then_collapse(self):
+        w = self.window
+        self.open_file("orca611/water_pair.out")
+        w._show_result_tab("overview")
+        QTest.qWait(150)
+        dock = w._v2_priority_dock
+        grip = w._v2_priority_panel.grip
+        self.assertTrue(grip.isVisible())
+        pos = grip.rect().center()
+        old = dock.width()
+        QTest.mousePress(grip, Qt.LeftButton, pos=pos)
+        QTest.mouseMove(grip, pos-QPoint(40, 0))
+        QTest.qWait(50)
+        QTest.mouseRelease(grip, Qt.LeftButton, pos=pos)
+        QTest.qWait(50)
+        self.assertTrue(dock.isVisible())
+        self.assertNotEqual(old, dock.width())
+        saved_width=dock.width()
+        QTest.mouseClick(grip, Qt.LeftButton, pos=pos)
+        self.assertTrue(dock.isHidden())
+        self.assertTrue(grip.isVisible())
+        self.assertTrue(grip.collapsed)
+        self.assertGreater(grip.x(), w._workspace.width()-25)
+        QTest.mouseClick(grip,Qt.LeftButton,pos=pos)
+        QTest.qWait(60)
+        self.assertTrue(dock.isVisible())
+        self.assertFalse(grip.collapsed)
+        self.assertAlmostEqual(dock.width(),saved_width,delta=2)
+        self.assertEqual(w._v2_priority_panel.current_tab_id(),"overview")
+        w._v2_priority_panel.close_button.click()
+        self.assertTrue(dock.isHidden())
+        self.assertTrue(grip.isHidden())
+
     def test_molden_panel_waits_for_orbital_tab(self):
         w = self.window
         doc = self.open_file("water.molden")
@@ -77,6 +295,16 @@ class WorkspaceInteractionTest(unittest.TestCase):
         self.assertIn("orbitals", w._v2_priority_panel.available_tab_ids())
         self.assertTrue(w._show_result_tab("orbitals"))
         self.assertIsNotNone(doc.get("orbital_panel"))
+        panel = doc["orbital_panel"]
+        self.assertFalse(hasattr(panel,"wave_button"))
+        self.assertTrue(panel.molden_status.isHidden())
+        # Let any in-flight writer finish before the isolated data directory is reclaimed.
+        cache = getattr(panel, "_disk_cache", None)
+        w.close()
+        self.assertTrue(panel._closed)
+        writer = getattr(cache, "_worker_thread", None)
+        if writer:
+            writer.join(timeout=4)
 
     def test_status_line_translates_on_language_change(self):
         from core import i18n

@@ -86,10 +86,12 @@ def _atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> int:
     import threading
     import time
 
-    data = text.encode(encoding)
+    size = 0
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        tmp.write_bytes(data)
+        with tmp.open("wb") as fh:
+            for chunk in ((text,) if isinstance(text,str) else text):
+                size+=fh.write(chunk.encode(encoding))
         for attempt in range(6):
             try:
                 os.replace(tmp, path)
@@ -104,7 +106,7 @@ def _atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> int:
                 tmp.unlink()
             except OSError:
                 pass
-    return len(data)
+    return size
 
 
 def _export_image_impl(dest: Path, payload: Any, fmt: str,
@@ -367,7 +369,7 @@ def dispatch(req: OutputRequest) -> OutputResult:
         if kind == "xyz":
             return _export_xyz_impl(dest, req.payload)
         if kind == "cube":
-            n = _atomic_write_text(dest, str(req.payload), encoding="ascii")
+            n = _atomic_write_text(dest, req.payload, encoding="ascii")
             return OutputResult(True, str(dest), n, "cube", "写出 Gaussian .cube 成功")
         if kind == "json":
             indent = req.options.get("indent", 2)

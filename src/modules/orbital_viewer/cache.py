@@ -4,7 +4,7 @@
 特性：
 1. 集中式缓存目录 `%LOCALAPPDATA%/OrcaView/cache/`：
    - `.mesh.npz` 仅持久化紧凑索引化 `vert_normals (V, 3)`（较旧版面展开缩小 ~65%），向后兼容旧版 `pos_n / neg_n`；
-   - 原始三维体数据改用无压缩 `np.savez`（上限 64 MB），消除单核 zlib 数百毫秒阻塞；
+   - 大体数据使用可映射的 .npy（上限 256 MiB），消除单核 zlib 数百毫秒阻塞；
    - 单守护线程 + 有界队列（`maxsize=4`）后台异步落盘，首帧提取直接上屏不等待磁盘 I/O。
 2. 缓存键绑定源文件大小、修改时间、物理步长与网格维度，源文件更新后自动失效不读脏缓存。
 3. `frontier_indices(molden, n_neighbors=8)` 计算默认自动预缓存的前线轨道序列。
@@ -26,7 +26,26 @@ from vendor.orcaview.lighting import _vertex_normals_from_mesh
 from modules.orbital_viewer.molden import frontier_window_indices
 from modules.orbital_viewer.surface import Surface
 
-_MAX_VOLUME_CACHE_BYTES = 64 * 1024 * 1024
+_MMAP_BYTES = 64 << 20
+_MAX_VOLUME_CACHE_BYTES = 256 << 20
+
+
+def volume_budget():
+    """Process-wide cap. Preserve headroom for meshes and the memory allocator."""
+    try:
+        if os.name=="nt":
+            import ctypes
+            data=(ctypes.c_uint64*8)()
+            data[0]=ctypes.sizeof(data)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(data)):
+                raise OSError
+            free=data[2]
+        else:
+            free=os.sysconf("SC_AVPHYS_PAGES")*os.sysconf("SC_PAGE_SIZE")
+    except (OSError, ValueError, AttributeError):
+        free=2<<30
+    return max(48<<20,min(512<<20,free//10))
+
 
 
 def frontier_window(molden, below: int = 3, above: int = 3) -> list[int]:
@@ -117,7 +136,8 @@ class OrbitalDiskCache:
         self.source = Path(molden_path)
         self._dir = Path(cache_dir(source_cache_key(self.source), f"{self.source.stem}_mo"))
         from .gpu import enabled
-        self._sig = self._source_signature() + ("_cl1" if enabled() else "")
+        self._initial_signature = self._source_signature()
+        self._sig = self._initial_signature + ("_cl1" if enabled() else "")
         self._write_queue: queue.Queue[tuple] = queue.Queue(maxsize=4)
         self._worker_lock = threading.Lock()
         self._worker_thread: threading.Thread | None = None
@@ -179,15 +199,36 @@ class OrbitalDiskCache:
             raw = self.source.name
         return hashlib.sha1(raw.encode("utf-8", errors="replace")).hexdigest()[:10]
 
+    def valid(self):
+        return self._initial_signature==self._source_signature()
+
+    def bind(self,molecule):
+        # MO indices are global, never table rows. Include geometry and spin
+        # ordering even when a companion is replaced in the same directory.
+        h=hashlib.sha256(molecule.coords.tobytes())
+        h.update(",".join(molecule.symbols).encode())
+        for mo in molecule.orbitals:
+            h.update(f"{mo.index}:{mo.spin}:{mo.energy}:{mo.occupation}|".encode())
+        self._sig+="_"+h.hexdigest()[:18]
+
+    @staticmethod
+    def _grid_id(grid):
+        h=hashlib.sha256(np.asarray(grid.origin,dtype="<f8").tobytes())
+        h.update(np.asarray(grid.step,dtype="<f8").tobytes())
+        if getattr(grid,"axes",None) is not None:
+            h.update(np.asarray(grid.axes,dtype="<f8").tobytes())
+        return h.hexdigest()[:16]
+
     def _path_for(self, orbital_index: int, grid: Grid) -> Path:
-        step_tag = f"{grid.step:.4f}".replace(".", "p")
+        step_tag = self._grid_id(grid)
         sh = f"{grid.shape[0]}x{grid.shape[1]}x{grid.shape[2]}"
-        return self._dir / f"mo_{orbital_index:04d}_{self._sig}_{step_tag}_{sh}.npz"
+        suffix = ".npy" if grid.size*4>_MMAP_BYTES else ".npz"
+        return self._dir / f"mo_{orbital_index:04d}_{self._sig}_{step_tag}_{sh}{suffix}"
 
     def _mesh_path_for(self, orbital_index: int, grid: Grid, iso: float) -> Path:
-        step_tag = f"{grid.step:.4f}".replace(".", "p")
+        step_tag = self._grid_id(grid)
         sh = f"{grid.shape[0]}x{grid.shape[1]}x{grid.shape[2]}"
-        iso_tag = f"{float(iso):.4f}".replace(".", "p")
+        iso_tag = float(iso).hex().replace(".", "p")
         return self._dir / f"mo_{orbital_index:04d}_{self._sig}_{step_tag}_{sh}_iso{iso_tag}.mesh.npz"
 
     def has(self, orbital_index: int, grid: Grid) -> bool:
@@ -205,7 +246,7 @@ class OrbitalDiskCache:
     def get_surfaces(self, orbital_index: int, grid: Grid, iso: float) -> list[Surface] | None:
         """读取预提取的等值面三角网格（优先紧凑 vert_normals，兼容旧版 pos_n，恢复解析法线标记）。"""
         p = self._mesh_path_for(orbital_index, grid, iso)
-        if not p.is_file():
+        if not p.is_file() or not self.valid():
             return None
         try:
             with np.load(p) as data:
@@ -346,9 +387,12 @@ class OrbitalDiskCache:
 
     def get(self, orbital_index: int, grid: Grid) -> np.ndarray | None:
         p = self._path_for(orbital_index, grid)
-        if not p.is_file():
+        if not p.is_file() or not self.valid():
             return None
         try:
+            if p.suffix==".npy":
+                arr=np.load(p,mmap_mode="r",allow_pickle=False)
+                return arr if arr.shape==grid.shape and arr.dtype==np.float32 else None
             with np.load(p) as data:
                 arr = data["values"]
                 origin = data["origin"]
@@ -360,14 +404,21 @@ class OrbitalDiskCache:
         return None
 
     def put(self, orbital_index: int, grid: Grid, values: np.ndarray) -> bool:
-        """无压缩极速保存原始三维体数据（超 64 MB 的超大细网格不落盘原始体，仅缓存紧凑 .mesh.npz）。"""
+        """无压缩极速保存原始三维体数据（大网格可映射读取）。"""
         arr = np.asarray(values, dtype=np.float32)
-        if arr.nbytes > _MAX_VOLUME_CACHE_BYTES:
+        if arr.nbytes > _MAX_VOLUME_CACHE_BYTES or arr.shape!=grid.shape:
+            return False
+        if not self.valid():
             return False
         p = self._path_for(orbital_index, grid)
         tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp.npz")
         try:
             self._dir.mkdir(parents=True, exist_ok=True)
+            if p.suffix==".npy":
+                with tmp.open("wb") as stream:
+                    np.save(stream,arr,allow_pickle=False)
+                self._atomic_replace(tmp,p)
+                return True
             np.savez(
                 tmp,
                 values=arr,
@@ -384,9 +435,11 @@ class OrbitalDiskCache:
             return False
 
     def put_async(self, orbital_index: int, grid: Grid, values: np.ndarray) -> None:
-        """异步无阻塞入队保存原始三维体数据；若队列已满或超 64 MB 则自动跳过以防内存积压。"""
+        """异步无阻塞入队保存原始三维体数据；若队列已满或超 256 MiB 则自动跳过以防内存积压。"""
         arr = np.asarray(values, dtype=np.float32)
-        if arr.nbytes > _MAX_VOLUME_CACHE_BYTES:
+        if arr.nbytes > _MAX_VOLUME_CACHE_BYTES or arr.shape!=grid.shape:
+            return
+        if arr.nbytes>_MMAP_BYTES and not self._write_queue.empty():
             return
         item = (self._cancelled_gen, "volume", int(orbital_index), grid, arr)
         try:

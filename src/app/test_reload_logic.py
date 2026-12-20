@@ -42,6 +42,20 @@ class ReloadHelperTests(unittest.TestCase):
         fresh = self._write("calc.molden.input", "")
         self.assertEqual(MainWindow._find_companion_orbital_files(None, out), (fresh, gbw))
 
+    def test_surface_prefers_the_current_molden_and_explicit_choices(self):
+        from modules.structure_viewer.esp_field import Request
+        from types import SimpleNamespace
+        host=SimpleNamespace(_find_companion_orbital_files=lambda p: MainWindow._find_companion_orbital_files(None,p))
+        source=MainWindow._surface_molden_source
+        out=self._write("sample.out","")
+        self.assertEqual(source(host,{},out,Request()),("",""))
+        molden=self._write("sample.molden.input","")
+        self.assertEqual(source(host,{},out,Request()),(molden,"companion"))
+        self.assertEqual(source(host,{},molden,Request()),(molden,"current"))
+        manual=self._write("another.molden","")
+        req=Request(mode="molden",molden=manual)
+        self.assertEqual(source(host,{},out,req),(manual,"manual"))
+
     def test_precheck_rejects_truncated_outputs(self):
         out = self._write("a.out", "Program Version 6.0.1\n... still running ...\n")
         self.assertFalse(MainWindow._reload_precheck(MainWindow, out, sniff.KIND_ORCA_OUT))

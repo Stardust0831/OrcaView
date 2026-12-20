@@ -150,7 +150,7 @@ METHODS: list[tuple[str, bool]] = [
     ("R2SCAN0-DH", False),
     ("PR2SCAN50", False),
     ("PR2SCAN69", False),
-    ("KPR2SCAN", False),
+    ("KPR2SCAN50", False),
     ("SCS-PBE-QIDH", False),
     ("SOS-PBE-QIDH", False),
     ("SCS-B2GP-PLYP21", False),
@@ -202,7 +202,21 @@ METHODS: list[tuple[str, bool]] = [
 ]
 
 
+_EXTRA_METHODS = """
+B3LYP/G PZ81 B97 COACH WB97M(2) DSD-BLYP DSD-PBEP86 DSD-BLYP/2013 DSD-PBEP86/2013
+REVDSD-PBEP86/2021 REVDSD-PBEP86-D4/2021 REVDOD-PBEP86/2021 REVDOD-PBEP86-D4/2021
+SCS-B2PLYP21 SOS-B2PLYP21 DLPNO-CCSD DLPNO-CCSD(T1) SCS-MP2 MP3 MP4 CC2 CC3 CCSDT
+CISD CISDT QCISD CEPA/1 CPF RI-RPA FIC-NEVPT2 DLPNO-NEVPT2 QD-NEVPT2 CASPT2-K
+ORMAS DDCI3 ROCIS ROCIS/DFT EOM-CCSD STEOM-CCSD DLPNO-STEOM-CCSD
+"""
+METHODS.extend((key, False) for key in _EXTRA_METHODS.split())
+METHODS.extend((key, True) for key in ("ZINDO/1","ZINDO/2","ZINDO/S","ZNDDO/1","ZNDDO/2"))
+_NO_BASIS = {"AM1", "PM3", "PM6", "MNDO", "MNDOD"}
+
+
 def method_is_composite(name: str) -> bool:
+    if name in _NO_BASIS:
+        return True
     for m, composite in METHODS:
         if m == name:
             return composite
@@ -246,58 +260,6 @@ def basis_family_index(basis: str) -> int:
         if basis in names:
             return i
     return 0  # 兜底：def2 (Ahlrichs) 家族
-
-
-# 方法分类（供输入生成器按类别快速定位，完整保留全部 METHODS）
-METHOD_CATEGORIES: list[tuple[str, list[str]]] = [
-    ("常用推荐", [
-        "B3LYP", "PBE0", "WB97X-D3", "WB97X-D4", "WB97M-V", "M062X",
-        "CAM-B3LYP", "BP86", "PBE", "TPSSH", "R2SCAN",
-        "R2SCAN-3C", "B97-3C", "WB97X-3C", "GFN2-xTB",
-        "RI-MP2", "DLPNO-CCSD(T)", "HF",
-    ]),
-    (tr("复合方法"), [
-        "R2SCAN-3C", "B97-3C", "PBEH-3C", "B3LYP-3C", "WB97X-3C", "HF-3c",
-        "GFN2-xTB", "g-xTB", "GFN1-xTB", "GFN0-xTB", "GFN-FF", "SURFF",
-    ]),
-    ("杂化 DFT", [
-        "B3LYP", "PBE0", "M06", "M062X", "TPSSH", "TPSS0", "PW6B95",
-        "Skala",
-        "B3PW91", "B3P86", "B1LYP", "B1P86", "O3LYP", "X3LYP",
-        "PW1PW", "MPW1PW", "MPW1LYP", "REVPBE0", "REVPBE38", "BHANDHLYP",
-        "R2SCANH", "R2SCAN0", "R2SCAN50",
-    ]),
-    ("范围分离杂化 DFT", [
-        "WB97X-D3", "WB97X-D3BJ", "WB97X-D4", "WB97X-D4REV", "WB97X-V",
-        "WB97M-V", "WB97M-D3BJ", "WB97M-D4", "WB97M-D4REV",
-        "CAM-B3LYP", "LC-BLYP", "LC-PBE", "WB97", "WB97X", "WR2SCAN",
-    ]),
-    ("GGA / meta-GGA / LDA", [
-        "BP86", "PBE", "BLYP", "RPBE", "REVPBE", "OLYP", "GLYP", "XLYP",
-        "PW91", "MPWPW", "MPWLYP", "RPW86PBE", "PWP",
-        "R2SCAN", "RSCAN", "SCANFUNC", "TPSS", "REVTPSS", "M06L",
-        "B97M-V", "B97M-D3BJ", "B97M-D4",
-        "LDA", "LSD", "HFS", "VWN", "VWN5", "VWN3", "PWLDA",
-    ]),
-    ("双杂化 DFT", [
-        "B2PLYP", "B2GP-PLYP", "DSD-PBEB95", "PWPB95", "mPW2PLYP",
-        "B2K-PLYP", "B2T-PLYP", "B2NC-PLYP", "PBE-QIDH", "PBE0-DH",
-        "R2SCAN-CIDH", "R2SCAN-QIDH", "R2SCAN0-2", "R2SCAN0-DH",
-        "PR2SCAN50", "PR2SCAN69", "KPR2SCAN", "SCS-PBE-QIDH", "SOS-PBE-QIDH",
-        "SCS-B2GP-PLYP21", "SOS-B2GP-PLYP21", "WB97X-2", "WPR2SCAN50",
-        "RSX-QIDH", "RSX-0DH", "WB2PLYP", "WB2GP-PLYP", "WB88PP86", "WPBEPP86",
-        "SCS-WB2GP-PLYP", "SOS-WB2GP-PLYP", "SCS-RSX-QIDH", "SOS-RSX-QIDH",
-        "SCS-WB88PP86", "SOS-WB88PP86", "SCS-WPBEPP86", "SOS-WPBEPP86",
-    ]),
-    (tr("波函数方法"), [
-        "HF", "MP2", "RI-MP2", "RIJKMP2", "DLPNO-MP2", "CCSD", "CCSD(T)", "DLPNO-CCSD(T)",
-    ]),
-    ("半经验", ["AM1", "PM3", "PM6", "MNDO", "MNDOD"]),
-    ("多参考", [
-        "CASSCF", "RASSCF", "NEVPT2", "CASPT2", "DMRG", "MRCI", "FCI", "MR-EOM-CC",
-    ]),
-    ("全部方法", [name for name, _ in METHODS]),
-]
 
 
 # 高频溶剂快捷标签
@@ -520,6 +482,9 @@ TASK_MIN_VERSION: dict[str, str] = {
 }
 
 METHOD_MIN_VERSION: dict[str, str] = {
+    "COACH": "7.0", "B97": "7.0", "PZ81": "6.1", "WB97M(2)": "6.1",
+    "REVDSD-PBEP86/2021": "6.1", "REVDSD-PBEP86-D4/2021": "6.1",
+    "REVDOD-PBEP86/2021": "6.1", "REVDOD-PBEP86-D4/2021": "6.1",
     "Skala": "7.0",
     "SURFF": "7.0",
     "g-xTB": "7.0",
@@ -536,7 +501,7 @@ METHOD_MIN_VERSION: dict[str, str] = {
     "R2SCAN0-DH": "6.0",
     "PR2SCAN50": "6.0",
     "PR2SCAN69": "6.0",
-    "KPR2SCAN": "6.0",
+    "KPR2SCAN50": "6.0",
     "WPR2SCAN50": "6.0",
     "WB2PLYP": "6.0",
     "WB2GP-PLYP": "6.0",

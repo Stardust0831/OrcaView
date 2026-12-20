@@ -11,6 +11,29 @@ class ProcessManagerTests(unittest.TestCase):
         procs = list_orca_processes()
         self.assertIsInstance(procs, list)
 
+    def test_one_in_flight_failure_retains_snapshot_and_late_close(self):
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance() or QApplication([])
+        with mock.patch("modules.process_manager.run_in_background") as run:
+            dlg=ProcessManagerDialog(refresh_ms=60000)
+            dlg.refresh()
+            self.assertEqual(run.call_count,1)
+            ready=run.call_args.kwargs["on_done"]
+            rows=[OrcaProcess(31,"orca.exe",1,20.,1.)]
+            ready(rows,None)
+            dlg.table.selectRow(0)
+            dlg.refresh()
+            run.call_args.kwargs["on_done"](None,RuntimeError())
+            self.assertEqual(dlg._procs,rows)
+            self.assertEqual(dlg.table.item(0,0).text(),"31")
+            dlg.refresh()
+            run.call_args.kwargs["on_done"]([],None)
+            self.assertEqual(dlg.table.rowCount(),0)
+            dlg.refresh()
+            dlg.close()
+            run.call_args.kwargs["on_done"](rows,None)
+            self.assertFalse(dlg._procs)
+
     def test_disk_read_write_rates_separated_in_dialog(self):
         from PySide6.QtWidgets import QApplication
 
@@ -28,10 +51,11 @@ class ProcessManagerTests(unittest.TestCase):
             )
         ]
         with mock.patch("modules.process_manager.list_orca_processes", side_effect=[sample_1, sample_2]):
-            with mock.patch("time.monotonic", side_effect=[100.0, 102.0]):
+            with mock.patch("modules.process_manager.run_in_background"):
                 dlg = ProcessManagerDialog(refresh_ms=60000)
                 self.addCleanup(dlg.close)
-                dlg.refresh()
+                dlg.apply_sample(sample_1,100.0)
+                dlg.apply_sample(sample_2,102.0)
                 self.assertEqual(dlg.table.columnCount(), 12)
                 self.assertAlmostEqual(float(dlg.table.item(0, 5).text()), 10.0, places=1)
                 self.assertAlmostEqual(float(dlg.table.item(0, 6).text()), 4.0, places=1)

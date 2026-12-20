@@ -52,7 +52,12 @@ def ask_highres_export_options(
     form.addRow(tr("图片格式："), fmt_combo)
 
     res_combo = QComboBox(opt_dlg)
+    canvas=getattr(parent,"canvas",None)
+    cw,ch=getattr(canvas,"size",(4,3))
+    length=max(1,cw,ch)
+    current=(max(320,round(3000*cw/length)),max(240,round(3000*ch/length)))
     presets_wh = [
+        (tr("当前构图 · 长边 3000 px"), current, "aspect"),
         ("出版标准 4:3 — 2400 × 1800 px（300 DPI，推荐）", (2400, 1800), "2400x1800"),
         ("4K 超清 16:9 — 3840 × 2160 px", (3840, 2160), "3840x2160"),
         ("双栏大图 3:2 — 3600 × 2400 px", (3600, 2400), "3600x2400"),
@@ -60,7 +65,7 @@ def ask_highres_export_options(
         ("全高清 16:9 — 1920 × 1080 px", (1920, 1080), "1920x1080"),
         ("自定义像素尺寸…", None, "custom"),
     ]
-    saved_res = str(settings.get("export_resolution", "2400x1800") or "2400x1800")
+    saved_res = str(settings.get("export_resolution", "aspect") or "aspect")
     init_res_idx = 0
     for idx_r, (lbl, wh, rkey) in enumerate(presets_wh):
         res_combo.addItem(tr(lbl), wh)
@@ -119,6 +124,39 @@ def ask_highres_export_options(
     fmt_combo.currentIndexChanged.connect(_sync_fmt_trans)
     _sync_fmt_trans()
 
+    backend=QComboBox()
+    backend.addItem(tr("高清视图 · OpenGL"),"gl")
+    if canvas is not None and not getattr(parent,"_editing",False):
+        backend.addItem(tr("出版级光追")+" · CPU","cpu")
+    samples=QComboBox()
+    for n in (4,16,64):
+        samples.addItem(tr("最多 {n} 次 / 像素",n=n),n)
+    samples.setCurrentIndex(1)
+    form.addRow(tr("渲染方式"),backend)
+    form.addRow(tr("自适应采样"),samples)
+    def change_backend():
+        cpu=backend.currentData()=="cpu"
+        form.setRowVisible(samples,cpu)
+        cb_ssaa.setEnabled(not cpu)
+    backend.currentIndexChanged.connect(change_backend)
+    change_backend()
+    legend=QComboBox()
+    for key,label in (("right",tr("右侧")),("left",tr("左侧")),("",tr("隐藏"))):
+        legend.addItem(label,key)
+    size=QSpinBox()
+    size.setRange(60,160)
+    size.setSuffix("%")
+    size.setValue(100)
+    if canvas and getattr(canvas,"_surface_kind",None)=="esp":
+        row=QHBoxLayout()
+        row.addWidget(legend)
+        row.addWidget(size)
+        form.addRow(tr("电势色标"),row)
+    white=QCheckBox(tr("白色背景"))
+    white.setChecked(True)
+    white.setEnabled(not cb_trans.isChecked())
+    cb_trans.toggled.connect(lambda on:white.setEnabled(not on))
+    form.addRow("",white)
     form.addRow("", cb_ssaa)
     form.addRow("", cb_trans)
     ov.addLayout(form)
@@ -135,6 +173,8 @@ def ask_highres_export_options(
     fmt_out = str(fmt_combo.currentData() or "png")
     return {
         "format": fmt_out,
+        "renderer":backend.currentData(),"samples":samples.currentData(),
+        "legend":legend.currentData(),"legend_size":size.value()/100.,"white":white.isChecked(),
         "width": int(sp_w.value()),
         "height": int(sp_h.value()),
         "enhance_detail": enhance,
@@ -378,7 +418,7 @@ def open_appearance_dialog(
         surface.addItem(tr(label), key)
     surface.setCurrentIndex(max(0, surface.findData(canvas._surface_kind)))
     surface.setToolTip(
-        tr("VDW / SAS / SES / 静电势 (ESP)。选择静电势会同步在源目录生成标准 *_esp.cube 文件；振动播放期间自动隐藏。"))
+        tr("选择 ESP 打开分子表面窗口。可在窗口中单独导出 Cube。"))
     if not nonbonded_supported:
         surface.setEnabled(False)
         surface.setToolTip(tr("退出编辑模式后可设置分子表面。"))
@@ -428,7 +468,7 @@ def open_appearance_dialog(
     lbl_eh.setStyleSheet(f"color:{TXT}; font-size:12px;")
     lbl_eh.setFixedWidth(max(94, lbl_eh.sizeHint().width()))
     esp_hint_l.addWidget(lbl_eh)
-    esp_bar = QLabel(tr("负 (红)  ·  0 (白)  ·  正 (蓝) · 同步生成 _esp.cube"))
+    esp_bar = QLabel(tr("负（红） · 零（白） · 正（蓝）"))
     esp_bar.setStyleSheet(
         "font-size:11px; color:#1E293B; padding:3px 8px; border-radius:4px;"
         " border:1px solid #CBD5E1;"
@@ -490,7 +530,10 @@ def open_appearance_dialog(
     def _on_surface_kind_changed(_idx):
         _sync_surf_opts()
         if not suspend["on"]:
-            canvas.set_surface(surface.currentData())
+            if surface.currentData()=="esp" and hasattr(main_win,"_v2_open_surfaces"):
+                main_win._v2_open_surfaces("esp")
+            else:
+                canvas.set_surface(surface.currentData())
 
     surface.currentIndexChanged.connect(_on_surface_kind_changed)
     _sync_surf_opts()

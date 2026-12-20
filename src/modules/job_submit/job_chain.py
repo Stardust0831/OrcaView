@@ -169,6 +169,7 @@ class JobChainMixin:
             self.charge_spin.setValue(int(cfg.get("charge") or 0))
             self.mult_spin.setValue(max(1, int(cfg.get("mult") or 1)))
             self._select_method_by_name(str(cfg.get("method") or "B3LYP"))
+            self.method_options.set_config(cfg)
             di = self.dispersion_combo.findData(cfg.get("dispersion") or "")
             self.dispersion_combo.setCurrentIndex(max(0, di))
 
@@ -178,12 +179,11 @@ class JobChainMixin:
             self._refresh_version_constraints(allow_fallback=False)
             self.def2j_check.setChecked(bool(cfg.get("def2j", False)))
             self._aux_basis = str(cfg.get("aux_basis") or "")
+            self._aux_auto = cfg.get("aux_auto", "aux_basis" not in cfg)
             self.aux_label.setText(self._aux_basis or tr("未指定"))
             self._custom_basis = copy.deepcopy(cfg.get("custom_basis") or [])
-            self.custom_label.setText(
-                tr("已设 {n} 条").format(n=len(self._custom_basis))
-                if self._custom_basis else tr("未设置")
-            )
+            from .mixed_basis import summary
+            self.custom_label.setText(summary(self._custom_basis, self.structure["symbols"]))
 
             sm = str(cfg.get("solvent_model") or "")
             self._seg_solv_model.set_current(sm, emit=False)

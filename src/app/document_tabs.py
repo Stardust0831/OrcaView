@@ -185,7 +185,6 @@ class DocumentTabsMixin:
         except Exception:  # noqa: BLE001
             swallowed("app.main._trim_process_memory")
         gc.collect()
-        gc.collect()
         if sys.platform == "win32" and os.environ.get("ORCAVIEW_TRIM_WORKING_SET"):
             # 换出整个工作集会让下一次交互明显卡顿，仅在显式开启时执行
             try:
@@ -196,6 +195,11 @@ class DocumentTabsMixin:
 
     def _dispose_doc_widgets(self, doc: dict) -> None:
         """关闭标签页时彻底释放该页的 3D 画布 / 轨道缓存 / 数据面板 / 能量曲线，避免内存泄漏。"""
+        if pending := doc.pop("_reload_token", None):
+            pending.cancel()
+        if wave_task := doc.pop("_wave_task", None):
+            wave_task.stop(dispose=True)
+        doc.pop("_wave_resume", None)
         token = doc.pop("_load_token", None)
         if token is not None:
             token.cancel()
@@ -337,7 +341,10 @@ class DocumentTabsMixin:
     def _cancel_active_load(self):
         doc = self._doc_by_path(None)
         if doc is not None and doc.get("_load_token") and self._doc_is_busy(doc):
-            self._close_doc(self._active)
+            if task := doc.get("_wave_task"):
+                task.stop()
+            else:
+                self._close_doc(self._active)
 
     def _file_open_failed(self, doc: dict, message: str) -> None:
         """Discard only a newly opened, unusable tab, never an edited or reloaded document."""
@@ -396,6 +403,8 @@ class DocumentTabsMixin:
             self._stop_vibration()
             self._clear_opt_widget()
             if getattr(self, "_v2_priority_panel", None) is not None:
+                if hasattr(self._v2_priority_panel, "grip"):
+                    self._v2_priority_panel.grip.set_collapsed(False)
                 self._v2_priority_panel.clear_tabs()
             if getattr(self, "_v2_priority_dock", None) is not None:
                 self._v2_priority_dock.hide()
@@ -424,16 +433,30 @@ class DocumentTabsMixin:
             self.lbl_stats.setText("")
             if hasattr(self, "lbl_symmetry"):
                 self.lbl_symmetry.hide()
-        QTimer.singleShot(50, self._trim_process_memory)
+        if not hasattr(self,"_deferred_trim"):
+            self._deferred_trim=QTimer(self)
+            self._deferred_trim.setSingleShot(True)
+            self._deferred_trim.timeout.connect(self._trim_process_memory)
+        self._deferred_trim.start(140)
 
     def _hibernate_excess_background_tabs(self, *, active_doc: dict | None = None) -> None:
         """当已打开的三维文档标签数 > 4 时，自动将最久未激活的后台标签页重型二级 VBO 休眠（保留最近 4 页热缓存）。"""
         docs_3d = [d for d in self._docs if d.get("loaded") and d.get("canvas") is not None]
-        if len(docs_3d) <= 4:
+        from vendor.orcaview.device_budget import scratch
+        from modules.orbital_viewer.cache import volume_budget
+        hot=2 if scratch.available < (96<<20) or volume_budget() < (144<<20) else 4
+        if len(docs_3d) <= hot:
             return
         inactive = [d for d in docs_3d if d is not active_doc]
         inactive.sort(key=lambda d: int(d.get("_last_active_seq", 0)))
-        for old_doc in inactive[:-3]:
+        for old_doc in inactive[:1-hot]:
+            panel=old_doc.get("orbital_panel")
+            if panel is not None and hasattr(panel,"_cache_lock"):
+                panel._prefetch_gen+=1
+                with panel._cache_lock:
+                    panel._surf_cache.clear()
+                    panel._cache.clear()
+                    panel._values=None
             cv = old_doc.get("canvas")
             if cv is not None and hasattr(cv, "hibernate_secondary_buffers"):
                 try:

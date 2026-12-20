@@ -2942,6 +2942,45 @@ class ViewerCanvas(
         self._set_atom_groups(new_groups, tr("已创建原子群「{name}」（{n} 原子）", name=name, n=len(self._selected)), preferred_name=name)
 
     # ── 实时编辑（测量栏：只压一次撤销快照，拖动期间连续刷新不重复入栈）──
+    def _preview_measurement(self, old):
+        from .gimbal import _coalesce_spans, _upload_vb_spans, _upload_normal_spans
+        from .geometry import update_bonds_in_place
+        atoms = self._mesh_atom_cache
+        bonds = self._mesh_bond_cache
+        if (not atoms or self._hidden or self._mesh_open_bonds is not None
+                or old.shape != self._coords.shape or self._mesh_atoms is None
+                or getattr(self._mesh_atoms,"_data_changed",True)):
+            return False
+        changed=self.np.flatnonzero(self.np.any(old!=self._coords,axis=1))
+        if not len(changed):
+            return True
+        if bonds and (getattr(self._mesh_bonds,"_data_changed",True) or
+                [(b.i,b.j,b.order) for b in self.struct.bonds()]!=
+                [(i,j,o) for (i,j),o in zip(bonds["bonds"],bonds["orders"])]):
+            return False
+        vertices=atoms["base_face_verts"]
+        if len(vertices)!=len(self._coords):
+            return False
+        vertices[changed]+=(self._coords[changed]-old[changed])[:,None,:].astype("f4")
+        n=vertices.shape[1]
+        _upload_vb_spans(self._mesh_atoms._vertices,vertices.reshape(-1,3),
+                         _coalesce_spans([(i*n,(i+1)*n) for i in changed]))
+        atoms["coords_snap"]=self._coords.copy()
+        if bonds:
+            moved=set(changed)
+            active=[k for k,(a,b) in enumerate(bonds["bonds"]) if a in moved or b in moved]
+            if active:
+                v,norm=bonds["base_face_verts"],bonds["base_normals"]
+                update_bonds_in_place(self._coords,self._symbols,bonds["bonds"],bonds["orders"],
+                     bonds["slices"],active,v,norm,radial=bonds["radial"],radius=bonds["radius"],
+                     atom_scale=bonds["atom_scale"])
+                spans=_coalesce_spans([bonds["slices"][k] for k in active])
+                _upload_vb_spans(self._mesh_bonds._vertices,v,spans)
+                _upload_normal_spans(self._mesh_bonds.shading_filter,norm,spans)
+        self._draw_selection()
+        self.canvas.update()
+        return True
+
     def _live_apply(self, fn):
         first = self._live_snapshot is None
         if first:
@@ -2956,14 +2995,17 @@ class ViewerCanvas(
         else:
             fn()
         self._dirty = True
+        old=self._coords
         self._sync()
-        self._rebuild()
-        if sess is None or not sess.is_constraining():
-            self._recenter()
+        panel=getattr(self,"_measure_panel",None)
+        if not (panel and panel._slider.isSliderDown() and self._preview_measurement(old)):
+            self._rebuild()
         self._notify_symmetry_geometry_changed(live=True)
 
     def _live_end(self):
         if self._live_snapshot is not None:
+            self._sync()
+            self._rebuild()
             self._history.append(self._live_snapshot)
             self._live_snapshot = None
             self._future.clear()

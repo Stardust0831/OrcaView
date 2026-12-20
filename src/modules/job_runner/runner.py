@@ -209,66 +209,25 @@ def kill_orca_processes() -> int:
     return killed
 
 
-def run_orca_2mkl(
-    inp_path: str | Path,
-    orca_dir: str | None = None,
-    molden_mode: str = "molden",
-) -> str | None:
-    """阻塞式跑 orca_2mkl 生成 molden。返回生成的文件路径，失败/关闭返回 None。"""
+def run_orca_2mkl(inp_path: str | Path, orca_dir: str | None = None,
+                  molden_mode: str = "molden", *, detailed=False):
+    """Automatic conversions never submit, upload or overwrite an existing result."""
+    from core import wave
+    from core.wave_conversion import convert, _copy
     if not molden_mode:
         return None
-    exe = orca_2mkl_exe(orca_dir)
-    if not exe:
-        return None
-    base = Path(inp_path).with_suffix("")
-    kwargs: dict = {}
-    if os.name == "nt":
-        kwargs["creationflags"] = CREATE_NO_WINDOW
-    import tempfile
-    from core.cancellation import checkpoint
-    # Stage in the source directory. Cancelling never leaves a same-name
-    # partial .molden file to be mistaken for a valid conversion on reopen.
-    source = Path(str(base) + ".gbw")
-    target = Path(str(base) + (".molden" if molden_mode == "molden" else ".molden.input"))
-    try:
-        with tempfile.TemporaryDirectory(dir=base.parent, prefix=".ov-2mkl-") as tmp:
-            copy = Path(tmp) / "input.gbw"
-            checkpoint()
+    source = Path(inp_path).with_suffix(".gbw")
+    req = wave.Request(str(source), wave.Tool(path=orca_dir) if orca_dir else None)
+    result = convert(req)
+    if result.ok:
+        target = source.with_suffix(".molden" if molden_mode == "molden" else ".molden.input")
+        if not target.exists():
             try:
-                os.link(source, copy)
+                _copy(Path(result.path), target, lambda *_: None)
+                result.path = str(target)
             except OSError:
-                with source.open("rb") as src, copy.open("wb") as dst:
-                    while block := src.read(1024 * 1024):
-                        checkpoint()
-                        dst.write(block)
-            checkpoint()
-            with subprocess.Popen([exe, "input", "-molden"], cwd=tmp,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                  **kwargs) as proc:
-                try:
-                    for _ in range(1500):
-                        checkpoint()
-                        try:
-                            code = proc.wait(timeout=.2)
-                        except subprocess.TimeoutExpired:
-                            continue
-                        if code:
-                            return None
-                        break
-                    else:
-                        return None
-                finally:
-                    if proc.poll() is None:
-                        proc.kill()
-                        proc.wait()
-            produced = Path(tmp) / "input.molden.input"
-            if not produced.is_file() or not produced.stat().st_size:
-                return None
-            checkpoint()
-            os.replace(produced, target)
-            return str(target)
-    except (OSError, subprocess.SubprocessError):
-        return None
+                pass  # Read-only source directories keep the verified cache copy.
+    return (req, result) if detailed else (result.path if result.ok else None)
 
 
 def scan_scratch_usage(job_dir: str | Path, job_stem: str = "") -> tuple[float, int]:

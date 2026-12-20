@@ -355,6 +355,7 @@ datas += collect_data_files("vispy")
 binaries = [
     (str(src / "vendor" / "orcaview" / "forcefield" / "ov_ff.dll"), r"vendor\orcaview\forcefield"),
     (str(src / "vendor" / "orcaview" / "iso_native" / "ov_iso.dll"), r"vendor\orcaview\iso_native"),
+    (str(src / "vendor" / "orcaview" / "ray_native" / "ov_ray.dll"), r"vendor\orcaview\ray_native"),
 ]
 
 a = Analysis(
@@ -413,7 +414,7 @@ coll = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=["Qt6*.dll", "pyside6*.dll", "shiboken6*.dll", "python3*.dll", "vcruntime*.dll",
-                 "msvcp*.dll", "ucrtbase.dll", "ov_ff.dll", "ov_iso.dll", "libscipy_openblas*.dll",
+                 "msvcp*.dll", "ucrtbase.dll", "ov_ff.dll", "ov_iso.dll", "ov_ray.dll", "libscipy_openblas*.dll",
                  "libfreetype.dll", "*.pyd"],
     name=cfg["app_name"],
 )
@@ -448,6 +449,7 @@ coll = COLLECT(
           --add-data "$(Join-Path $PSScriptRoot 'src\modules\structure_editor\fragment_previews_baked.json');modules\structure_editor" `
           --add-binary "$(Join-Path $PSScriptRoot 'src\vendor\orcaview\forcefield\ov_ff.dll');vendor\orcaview\forcefield" `
           --add-binary "$(Join-Path $PSScriptRoot 'src\vendor\orcaview\iso_native\ov_iso.dll');vendor\orcaview\iso_native" `
+          --add-binary "$(Join-Path $PSScriptRoot 'src\vendor\orcaview\ray_native\ov_ray.dll');vendor\orcaview\ray_native" `
           @hiArgs `
           @exArgs `
           src/app/launcher.py *> $buildLog

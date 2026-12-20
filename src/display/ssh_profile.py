@@ -135,9 +135,9 @@ class SSHProfileEditor(QWidget):
 
 class RemoteFileDialog(QDialog):
     """Browse remote folders without sending user input to a shell."""
-    def __init__(self, profile, start, parent):
+    def __init__(self, profile, start, parent, *, waves=False):
         super().__init__(parent)
-        self.setWindowTitle(tr("选择远程 ORCA 输出"))
+        self.setWindowTitle(tr("选择远程轨道文件") if waves else tr("选择远程 ORCA 输出"))
         self.resize(590, 440)
         layout = QVBoxLayout(self)
         self.directory = QLineEdit(self)
@@ -163,8 +163,10 @@ class RemoteFileDialog(QDialog):
         self.directory.setText(start)
         self.session = SFTP(profile)
         self._loading = False
+        self.waves = waves
         self._loaded_path = ""
         self.selected = ""
+        self.selected_size = 0
         self._load()
 
     def _parent_dir(self):
@@ -180,12 +182,14 @@ class RemoteFileDialog(QDialog):
             self.directory.setText(target)
             self._load()
         else:
+            self.selected_size = item.data(Qt.ItemDataRole.UserRole + 1) or 0
             self.selected = target
             self.accept()
 
     def _load(self):
         if self._loading:
             return
+        waves = self.waves
         path = self.directory.text().strip()
         self._loading = True
         self.entries.clear()
@@ -200,7 +204,7 @@ class RemoteFileDialog(QDialog):
                     folder = remote_path(path or ".")
                     if not folder.startswith("/"):
                         folder = posixpath.join(io.home(), folder)
-                    return posixpath.normpath(folder), io.listdir(folder), ""
+                    return posixpath.normpath(folder), (io.listdir(folder, waves=True) if waves else io.listdir(folder)), ""
             except SSHError as exc:
                 return "", [], str(exc)
             finally:
@@ -218,12 +222,16 @@ class RemoteFileDialog(QDialog):
             if folder:
                 self._loaded_path = folder
                 self.directory.setText(folder)
-            for name, is_dir, size in files:
+            for name, is_dir, size, *date in files:
                 text = name + "/" if is_dir else f"{name}    {(size or 0)/1048576:.2f} MiB"
+                if date and date[0] and not is_dir:
+                    from datetime import datetime
+                    text += datetime.fromtimestamp(date[0]).strftime("    %Y-%m-%d %H:%M")
                 entry = QListWidgetItem(text)
                 entry.setData(Qt.ItemDataRole.UserRole, (name, is_dir))
+                entry.setData(Qt.ItemDataRole.UserRole + 1, size)
                 self.entries.addItem(entry)
-            self.feedback.setText(reason or tr("双击进入目录，或选择 .out 和 .log 文件。"))
+            self.feedback.setText(reason or (tr("双击目录或选择 GBW / Molden。") if waves else tr("双击进入目录，或选择 .out 和 .log 文件。")))
 
         run_in_background(load, on_done=ready, ssh=True)
 

@@ -365,6 +365,7 @@ def _parse_xyz_tinker_or_cc(text: str) -> dict:
         frames.append(_to_frame(atoms, comment))
         i += 2 + n_atoms
 
+    complete = (not frames or not any(ln.strip() for ln in lines[i:]))
     if not frames:
         # 裸笛卡尔坐标兜底：要求首列为合法元素 + 3 个有限浮点，至少 1 原子
         atoms = []
@@ -378,7 +379,7 @@ def _parse_xyz_tinker_or_cc(text: str) -> dict:
         if atoms:
             frames.append(_to_frame(atoms, ""))
 
-    return {"frames": frames, "bonds": bonds, "format": fmt, "title": "", "cell": None}
+    return {"frames": frames, "bonds": bonds, "format": fmt, "title": "", "cell": None, "complete":complete}
 
 
 # ---------------------------------------------------------------- MOL (V2000 / V3000) & SDF

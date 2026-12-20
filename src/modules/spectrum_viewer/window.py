@@ -208,15 +208,24 @@ class SpectrumPlot(QWidget):
         self._reset_view()
         self.update()
 
+    def _curve(self, xmin, xmax):
+        key=(tuple(self.peaks),self.shape,self.fwhm,xmin,xmax)
+        if key!=getattr(self,"_curve_key",None):
+            self._curve_cache=broaden(self.peaks,xmin,xmax,n=1600,fwhm=self.fwhm,shape=self.shape)
+            self._curve_key=key
+        return self._curve_cache
+
     def _full_ref_max(self, xmin: float, xmax: float) -> float:
         """计算当前全谱最大吸光度（用于 Y 轴预判与透过率归一化）。"""
         if not self.peaks:
             return 1.0
         stick_max = max((y for _, y in self.peaks), default=0.0)
-        _, ys = broaden(self.peaks, xmin, xmax, n=1600,
-                        fwhm=self.fwhm, shape=self.shape)
-        env_max = float(np.max(ys)) if ys.size else 0.0
-        return max(1e-6, stick_max, env_max)
+        key=(tuple(self.peaks),self.fwhm,self.shape,xmin,xmax)
+        if getattr(self,"_reference_key",None)!=key:
+            _,ys=self._curve(xmin,xmax)
+            self._reference=max(1e-6,stick_max,float(np.max(ys)) if ys.size else 0.)
+            self._reference_key=key
+        return self._reference
 
     def _reset_view(self):
         xmin, xmax = autoscale(self.peaks, fwhm=self.fwhm)
@@ -297,8 +306,7 @@ class SpectrumPlot(QWidget):
         return r.bottom() - (y - self._ymin) / (self._ymax - self._ymin) * r.height()
 
     def _envelope(self):
-        return broaden(self.peaks, self._xmin, self._xmax, n=1600,
-                       fwhm=self.fwhm, shape=self.shape)
+        return self._curve(self._xmin,self._xmax)
 
     def _display_curve(self):
         """返回当前显示模式的 (xs, ys_display, ref_max)。"""
@@ -319,14 +327,20 @@ class SpectrumPlot(QWidget):
             return None
         xmin_full, xmax_full = autoscale(self.peaks, fwhm=self.fwhm)
         ref = self._full_ref_max(xmin_full, xmax_full)
-        best, bestd = None, 16.0 ** 2
-        for i, (x, y) in enumerate(self.peaks):
-            dy = self._peak_display_y(y, ref)
-            px, py = self._x_to_px(x), self._y_to_px(dy)
-            d = (px - pos.x()) ** 2 + (py - pos.y()) ** 2
-            if d <= bestd:
-                best, bestd = i, d
-        return best
+        r=self._pr()
+        key=(tuple(self.peaks),ref,self.y_mode,self.invert_x,self.stokes_shift_nm,
+             self._xmin,self._xmax,self._ymin,self._ymax,r)
+        if key!=getattr(self,"_screen_key",None):
+            x,y=np.asarray(self.peaks,dtype=float).T
+            t=(x+self.stokes_shift_nm-self._xmin)/(self._xmax-self._xmin)
+            self._sx=r.left()+r.width()*(1-t if self.invert_x else t)
+            if self.y_mode=="transmittance":
+                y=to_transmittance(y,ref_max=ref)
+            self._sy=r.bottom()-r.height()*(y-self._ymin)/(self._ymax-self._ymin)
+            self._screen_key=key
+        d=(self._sx-pos.x())**2+(self._sy-pos.y())**2
+        idx=len(d)-1-int(d[::-1].argmin())
+        return idx if d[idx]<=256. else None
 
     # ------------------------------------------------------------ 绘制
 
@@ -542,6 +556,11 @@ class SpectrumPlot(QWidget):
                    Qt.AlignCenter, y_title)
         p.restore()
 
+        if not getattr(self,"_base_only",False):
+            self._markers(p,r,ref_max)
+        p.restore()
+
+    def _markers(self,p,r,ref_max):
         if self.selected is not None and 0 <= self.selected < len(self.peaks) and self._hover != self.selected:
             x, raw_y = self.peaks[self.selected]
             dy = self._peak_display_y(raw_y, ref_max)
@@ -555,11 +574,34 @@ class SpectrumPlot(QWidget):
             p.setPen(QPen(QColor(ACCENT), 1, Qt.DashLine))
             p.setBrush(QColor(37, 99, 235, 28))
             p.drawRect(self._rect)
-        p.restore()
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        self.render_to_painter(p, QRectF(self.rect()))
+    def paintEvent(self,event):
+        from PySide6.QtGui import QPixmap
+        from core.i18n import get_language
+        dpr=self.devicePixelRatioF()
+        key=(tuple(self.peaks),tuple(self.peak_labels),self.size(),dpr,get_language(),self.font().toString(),
+             self._xmin,self._xmax,self._ymin,self._ymax,id(self.overlay),
+             tuple((k,v) for k,v in vars(self).items() if not k.startswith("_")
+                   and isinstance(v,(int,str,float,bool))))
+        p=QPainter(self)
+        if self.width()*self.height()*dpr**2>12000000:
+            self.render_to_painter(p,QRectF(self.rect()))
+        else:
+            if key!=getattr(self,"_paint_key",None):
+                pm=QPixmap(round(self.width()*dpr),round(self.height()*dpr))
+                pm.setDevicePixelRatio(dpr)
+                base=QPainter(pm)
+                self._base_only=True
+                try:
+                    self.render_to_painter(base,QRectF(self.rect()))
+                finally:
+                    self._base_only=False
+                    base.end()
+                self._paint_key=key
+                self._paint_cache=pm
+            p.drawPixmap(0,0,self._paint_cache)
+            if self.peaks:
+                p.setRenderHint(QPainter.Antialiasing)
+                self._markers(p,self._pr(),self._reference)
         p.end()
 
     def _draw_hover(self, p, x, raw_y, disp_y, r, index: int | None = None, accent: bool = False):

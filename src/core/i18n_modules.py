@@ -743,7 +743,7 @@ EN_MODULES: dict[str, str] = {
     "偏大 (11.5 pt)": "Large (11.5 pt)",
     "大号 (12.5 pt)": "Larger (12.5 pt)",
     "特大 (14.0 pt)": "Extra large (14.0 pt)",
-    "标准 1000 × 640（默认）": "Standard 1000 × 640 (default)",
+    "标准 1100 × 640（默认）": "Standard 1100 × 640 (default)",
     "适中 1120 × 720": "Medium 1120 × 720",
     "大窗 1248 × 792": "Large 1248 × 792",
     "宽屏 1440 × 900": "Wide 1440 × 900",

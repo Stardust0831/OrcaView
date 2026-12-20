@@ -227,6 +227,7 @@ class TemplateVisual(Visual):
         self.shared_program.vert["normal_out"] = self.shader_normal
         self._draw_mode = "triangles"
         self._ends = ends
+        self.color_segments = (ends, segments[:,1] >= .5, None) if ends is not None else None
         self._motion_id = None
         v, f = template
         self.faces = len(f) * len(colors)
@@ -236,7 +237,8 @@ class TemplateVisual(Visual):
         if exposure is not None:
             self._bind_exposure(exposure, v, radius)
         sizes = np.broadcast_to(radius, (len(colors),))
-        self._bind("a_color_radius", np.column_stack((colors[:, :3], sizes)))
+        self._sizes = sizes.copy()
+        self._color_buffer = self._bind("a_color_radius", np.column_stack((colors[:, :3], sizes)))
         self._last = [_float(self._points(xyz, i)).copy() for i in range(1 if ends is None else 2)]
         self._coords = [self._bind("a_pos", self._last[0])]
         self._deltas = [self._bind("a_motion", np.zeros((len(colors), 3), dtype=np.float32))]
@@ -301,6 +303,10 @@ class TemplateVisual(Visual):
 
     def _points(self, data, idx):
         return data if self._ends is None else data[self._ends[:, idx]]
+
+    def set_colors(self, rgb):
+        self._color_buffer.set_data(_float(np.column_stack((rgb, self._sizes))), convert=False)
+        self.update()
 
     def _bind(self, name, values):
         buffer = gloo.VertexBuffer(_float(values), divisor=1)

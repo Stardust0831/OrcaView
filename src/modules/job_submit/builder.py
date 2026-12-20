@@ -60,7 +60,20 @@ def build_bang_line(s: dict) -> str:
             and suffix.upper() in DISPERSION_KEYWORDS and not method_is_composite(_METHOD_NAMES[base.upper()])):
         method = base
         dispersion = dispersion or suffix.upper()
-    parts: list[str] = [method]
+    from .method_catalog import D3, ALIASES, needs_auxc
+    method = ALIASES.get(method.upper(), method)
+    if method in D3:
+        dispersion = "D3BJ"
+    if method == "PM6":
+        return "# ORCAVIEW-DRAFT PM6 (external interface required)"
+    if method == "RI-RPA":
+        parts = [s.get("reference_method") or "PBE"]
+    elif method == "ROCIS/DFT":
+        parts = ["B3LYP", "ROCIS"]
+    elif s.get("libxc"):
+        parts = [f"LibXC({'SCAN' if method == 'SCANFUNC' else method})"]
+    else:
+        parts = ["CASPT2K" if method == "CASPT2-K" else method]
     composite = method_is_composite(_METHOD_NAMES.get(method.upper(), method))
 
     if not composite and s.get("basis"):
@@ -106,18 +119,14 @@ def build_bang_line(s: dict) -> str:
     if not composite:
         if ri_approx:
             parts.append(ri_approx)
-            if ri_approx == "RIJCOSX" and s.get("def2j"):
-                parts.append("def2/J")
         elif s.get("def2j"):
-            parts += ["RIJCOSX", "def2/J"]
-
-    if not composite and s.get("autoaux"):
-        parts.append("AutoAux")
-
-    aux_basis = (s.get("aux_basis") or "").strip()
-    if not composite and aux_basis:
-        if not (s.get("def2j") and aux_basis.upper() == "DEF2/J"):
-            parts.append(aux_basis)
+            parts.append("RIJCOSX")
+        from .basis_advice import auxiliary
+        if s.get("autoaux"):
+            parts.append("AutoAux")
+        aux = auxiliary(s)
+        if aux and aux.lower() not in {t.lower() for t in (s.get("extra_keywords") or "").split()}:
+            parts.append(aux)
 
     if s.get("solvent_model") and s.get("solvent"):
         parts.append(f"{s['solvent_model']}({s['solvent']})")
@@ -141,6 +150,17 @@ def build_bang_line(s: dict) -> str:
             if tok.lower() not in BLOCK_KEYS and tok.lower() not in {p.lower() for p in parts}:
                 parts.append(tok)
 
+    if needs_auxc(method) and s.get("basis"):
+        basis = s["basis"]
+        tokens = {x.upper() for word in parts for x in word.split()}
+        if "AUTOAUX" not in tokens and not any(x.endswith("/C") for x in tokens):
+            if basis.lower() in ("def2-svp","def2-tzvp","def2-tzvpp","def2-qzvp","def2-qzvpp"):
+                parts.append(basis + "/C")
+            else:
+                parts.append("AutoAux")
+        if (method=="RI-RPA" and "AutoAux" not in parts and basis.lower().startswith("def2-")
+                and not any(x.endswith(("/J","/JK")) for x in tokens)):
+            parts.append("def2/J")
     return "! " + " ".join(parts)
 
 
@@ -179,15 +199,29 @@ def parse_route_defaults(route: str | None) -> dict:
     toks = [t for t in route.replace(",", " ").split() if t]
     if not toks:
         return {}
+    from .method_catalog import ALIASES
+    if toks[0] == "!":
+        toks = toks[1:]
+    if not toks:
+        return {}
     method = toks[0]
+    info = {}
+    lib = re.fullmatch(r"(?i)LibXC\(([^()]+)\)",method)
+    if lib:
+        method = lib[1]
+        info["libxc"] = True
+    method = ALIASES.get(method.upper(),method)
+    if any(tok.upper()=="RPAC" for tok in toks[1:]):
+        info["reference_method"] = method
+        method = "RI-RPA"
     base, _, suffix = method.rpartition("-")
-    if suffix.upper() in ("D3BJ", "D4", "D3", "D3ZERO"):
+    if method.upper() not in _METHOD_NAMES and suffix.upper() in ("D3BJ", "D4", "D3", "D3ZERO"):
         method = base
     basis = ""
     for t in toks[1:]:
         up = t.upper()
         if (
-            up in _ROUTE_NON_BASIS
+            up in _ROUTE_NON_BASIS or up == "RPAC"
             or "(" in up
             or ")" in up
             or (up.startswith("PAL") and up[3:].isdigit())
@@ -195,51 +229,24 @@ def parse_route_defaults(route: str | None) -> dict:
             continue
         basis = t
         break
-    return {"method": method, "basis": basis}
+    return {"method": method, "basis": basis, **info}
 
 
 # ---------------------------------------------------------------- `%` 块
 
 
-def _split_custom_basis_entries(entries: list[dict]) -> tuple[list[dict], dict[int, list[dict]]]:
+def _split_custom_basis_entries(entries: list[dict], primary="", symbols=()) -> tuple[list[dict], dict[int, list[dict]]]:
     """区分元素级（写入 `%basis` 块）与单原子级（按 ORCA 语法内联到几何坐标行）。"""
-    elem_entries: list[dict] = []
-    atom_entries: dict[int, list[dict]] = {}
-    for e in entries or []:
-        if e.get("atom_index") is not None:
-            idx = int(e["atom_index"])
-            atom_entries.setdefault(idx, []).append(e)
-        else:
-            elem_entries.append(e)
-    return elem_entries, atom_entries
+    from .mixed_basis import resolve
+    resolved = resolve(entries,symbols,primary=primary)
+    return resolved.elements, {k:[v] for k,v in resolved.atoms.items()}
 
 
-def build_custom_basis_block(entries: list[dict]) -> str:
-    """元素级自定义基组 `%basis` 块（ORCA `%basis` 仅接受元素符号；单原子指定写入坐标行）。"""
-    elem_entries, _ = _split_custom_basis_entries(entries)
-    if not elem_entries:
-        return ""
-    lines = ["%basis"]
-    for e in elem_entries:
-        el = (e.get("element") or "").strip()
-        if not el:
-            continue
-        basis = (e.get("basis") or "").strip()
-        if "\n" in basis:
-            # 贴入 / 读取的 Gaussian94 定义：内联进 NewGTO ... end
-            lines.append(f"  NewGTO {el}")
-            for ln in basis.splitlines():
-                lines.append("    " + ln.strip())
-            lines.append("  end")
-        elif basis:
-            lines.append(f'  NewGTO {el} "{basis}" end')
-        ecp = (e.get("ecp") or "").strip()
-        if ecp:
-            lines.append(f'  NewECP {el} "{ecp}" end')
-    if len(lines) == 1:
-        return ""
-    lines.append("end")
-    return "\n".join(lines)
+def build_custom_basis_block(entries: list[dict], primary="") -> str:
+    from .mixed_basis import directives
+    elements, _ = _split_custom_basis_entries(entries,primary)
+    lines = ["  "+cmd.replace("\n", "\n  ") for entry in elements for cmd in directives(entry, True)]
+    return "\n".join(["%basis", *lines, "end"]) if lines else ""
 
 
 def build_scf_block(v: dict, s: dict | None = None) -> str:
@@ -485,7 +492,7 @@ def build_percent_blocks(s: dict, n_atoms: int = 0) -> list[str]:
         blocks.append(f'%moinp "{moinp}"')
 
     if s.get("custom_basis"):
-        cb = build_custom_basis_block(s["custom_basis"])
+        cb = build_custom_basis_block(s["custom_basis"],s.get("basis",""))
         if cb:
             blocks.append(cb)
 
@@ -493,7 +500,29 @@ def build_percent_blocks(s: dict, n_atoms: int = 0) -> list[str]:
     if cpcm:
         blocks.append(cpcm)
 
-    if s.get("task") in ("tddft", "optci"):
+    from .method_catalog import ACTIVE, EXCITED
+    method = s.get("method")
+    if method=="RI-RPA":
+        block = ["%method","  DFTRPAC true"]
+        if s.get("rpa_extra"):
+            block.append(s["rpa_extra"])
+        blocks.append("\n".join(block+["end"]))
+    if method in ACTIVE:
+        cas = ["%casscf", "  nel " + str(int(s.get("active_electrons") or 0)),
+               "  norb " + str(int(s.get("active_orbitals") or 0))]
+        if s.get("cas_extra"):
+            cas.append(s["cas_extra"])
+        blocks.append("\n".join(cas+["end"]))
+    if method in EXCITED:
+        code = "rocis" if method.startswith("ROCIS") else "mdci"
+        roots = int(s.get("nroots") or 1)
+        lines = ["%"+code, f"  NRoots {roots}"]
+        if method=="ROCIS/DFT":
+            lines.extend(["  DoGenROCIS false", "  DoDFTCIS true"])
+        if s.get("excited_extra"):
+            lines.append(s["excited_extra"])
+        blocks.append("\n".join(lines+["end"]))
+    elif s.get("task") in ("tddft", "optci"):
         nr = s.get("nroots") or 1
         tda_flag = "true" if s.get("tda") else "false"
         td_lines = ["%tddft", f"  NRoots {int(nr)}", f"  TDA {tda_flag}"]
@@ -631,22 +660,9 @@ def zmatrix_lines(symbols, coords) -> list[str]:
 
 def _format_inline_atom_basis(entries: list[dict]) -> list[str]:
     """按 ORCA 语法将单原子 NewGTO / NewECP 拼成紧跟在坐标行后的后缀片段。"""
-    inline_parts: list[str] = []
-    extra_lines: list[str] = []
-    for e in entries:
-        basis = (e.get("basis") or "").strip()
-        if "\n" in basis:
-            extra_lines.append("  NewGTO")
-            for ln in basis.splitlines():
-                extra_lines.append("    " + ln.strip())
-            extra_lines.append("  end")
-        elif basis:
-            inline_parts.append(f'NewGTO "{basis}" end')
-        ecp = (e.get("ecp") or "").strip()
-        if ecp:
-            inline_parts.append(f'NewECP "{ecp}" end')
-    suffix = ("  " + " ".join(inline_parts)) if inline_parts else ""
-    return [suffix] + extra_lines
+    from .mixed_basis import directives
+    tokens = [cmd for e in entries for cmd in directives(e)]
+    return ("  " + " ".join(tokens)).splitlines() if tokens else [""]
 
 
 def build_geometry(s: dict, structure: dict) -> list[str]:
@@ -656,7 +672,7 @@ def build_geometry(s: dict, structure: dict) -> list[str]:
     coords = np.asarray(raw_coords if raw_coords is not None else [], dtype=float)
     charge = int(s.get("charge") or 0)
     mult = int(s.get("mult") or 1)
-    _, atom_basis = _split_custom_basis_entries(s.get("custom_basis") or [])
+    _, atom_basis = _split_custom_basis_entries(s.get("custom_basis") or [],s.get("basis",""),symbols)
 
     if s.get("coord_mode") == "int":
         header = f"* int {charge} {mult}"
@@ -706,12 +722,47 @@ def format_input_layout(text: str, *, compact: bool = False) -> str:
     return "\n".join(out)
 
 
+def _two_step(s, n_atoms, compact):
+    """Both steps use the same initial geometry and orbital basis."""
+    base = dict(s, task="sp", task_keyword="", dispersion="", libxc=False, scf_guess="",
+                moinp_file="", def2j=False, autoaux=False, aux_basis="", aux_auto=False, ri_approx="")
+    first = build_bang_line(dict(base,method="WB97M-V"))
+    second = build_bang_line(dict(base,method="WB97M(2)"))
+    basis = base.get("basis") or ""
+    aux = s.get("aux_basis") or ""
+    standard = basis.lower() in ("def2-svp","def2-tzvp","def2-tzvpp","def2-qzvp","def2-qzvpp")
+    j = aux if aux.lower().endswith(("/j","/jk")) else ("def2/J" if standard else "AutoAux")
+    c = aux if aux.lower().endswith("/c") else (basis+"/C" if standard else "AutoAux")
+    def route(line, *extra):
+        used = {word.upper() for word in line.split()}
+        for token in extra:
+            if token.upper() not in used:
+                line += " " + token
+                used.add(token.upper())
+        return line
+    blocks = build_percent_blocks(base,n_atoms)
+    first = route(first, "SCNL", j)
+    second = route(second, "SCNL", j, c, "NoIter", "CalcGuessEnergy")
+    again = [*blocks]
+    for i, block in enumerate(again):
+        if block.lower().startswith("%scf"):
+            again[i] = re.sub(r"(?i)end\s*$", "  IgnoreConv 1\nend",block)
+            break
+    else:
+        again.append("%scf IgnoreConv 1 end")
+    lines = ["%Compound", "NewStep", first, *blocks, "StepEnd", "ReadMOs(1);",
+             "NewStep",second,*again,"%mp2 RI true end","StepEnd","End"]
+    return format_input_layout("\n".join(lines)+"\n", compact=compact)
+
+
 def build_summary(s: dict, n_atoms: int = 0, *, compact: bool = False) -> str:
     """关键词总结文本框内容 = 可选标题注释 + `!` 行 + `%` 块（不含几何块）。"""
     lines: list[str] = []
     title = (s.get("title") or "").strip()
     if title:
         lines.append("# " + title)
+    if s.get("method")=="WB97M(2)":
+        return "".join(line+"\n" for line in lines) + _two_step(s,n_atoms,compact)
     lines.append(build_bang_line(s))
     blocks = build_percent_blocks(s, n_atoms=n_atoms)
     if blocks:
@@ -739,6 +790,9 @@ def build_input(s: dict, structure: dict, *, compact: bool = False) -> str:
     title = (s.get("title") or "").strip()
     if title:
         lines.append("# " + title)
+    if s.get("method")=="WB97M(2)":
+        lines.extend(build_geometry(s,structure))
+        return "\n".join(lines)+"\n\n"+_two_step(s,n_atoms,compact)
     lines.append(build_bang_line(s))
     post_blocks: list[str] = []
     for b in build_percent_blocks(s, n_atoms=n_atoms):
@@ -771,12 +825,12 @@ def job_needs_geometry(idx: int, jobs: list[dict]) -> bool:
     prev = jobs[idx - 1]
     if not cur.get("inherit_geometry", True):
         return True
+    from .mixed_basis import inheritance_conflict
+    if inheritance_conflict(idx, cur):
+        return False
     if int(cur.get("charge") or 0) != int(prev.get("charge") or 0):
         return True
     if int(cur.get("mult") or 1) != int(prev.get("mult") or 1):
-        return True
-    _, atom_basis = _split_custom_basis_entries(cur.get("custom_basis") or [])
-    if atom_basis:
         return True
     return False
 
@@ -822,8 +876,11 @@ def build_multi_job_input(jobs: list[dict], structure: dict, *, compact: bool = 
     if len(jobs) == 1:
         return build_input(jobs[0], structure, compact=compact)
     n_atoms = len(structure.get("symbols") or [])
+    from .mixed_basis import summary_error
     sections: list[str] = []
     for idx, job in enumerate(jobs):
+        if error := summary_error(job, structure, idx, None):
+            raise ValueError(error)
         lines: list[str] = []
         post_job_blocks: list[str] = []
         if idx > 0:
@@ -913,7 +970,15 @@ def patch_restored(text, index, before, after, n_atoms):
         if add:
             lines[first] = lines[first].replace("!", "! " + " ".join(add.elements()) + " ", 1)
         part = "".join(lines)
+    if "custom_basis" in changes:
+        from .mixed_basis import read_section,atom_rule
+        if any(atom_rule(r) for r in after.get("custom_basis") or []) and not _COORD_HEADER.search(part) and before.get("_full_geometry"):
+            raise ValueError
+        _, part = read_section(part, rewrite=after.get("custom_basis") or [], n_atoms=n_atoms,primary=after.get("basis") or "")
+
     def blocks(cfg):
+        if "custom_basis" in changes:
+            cfg = dict(cfg, custom_basis=[])
         return [b for b in build_percent_blocks(cfg, n_atoms=n_atoms)
                 if not re.match(r"(?i)^%(?:pal|maxcore)\b", b)]
     prev, now = blocks(before), blocks(after)

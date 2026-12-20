@@ -27,7 +27,9 @@ from .data import (
 from .templates import strip_geometry_from_inp
 
 _MAX_MEMORY_ITEMS = 300
+from . import method_catalog as catalog
 _METHOD_LOOKUP = {name.upper(): name for name, _ in METHODS}
+_METHOD_LOOKUP.update(catalog.ALIASES)
 _BASIS_LOOKUP = {name.upper(): name for _, names in BASIS_FAMILIES for name in names}
 _AUX_LOOKUP = {name.upper(): name for name in AUX_BASES}
 _GRID_LOOKUP = {g.upper(): g for g in GRID_LEVELS if g}
@@ -78,7 +80,7 @@ def _write_store(store: dict[str, dict], path: Path | None = None) -> None:
 
 
 def sanitize_memory_state_for_atoms(state: dict | None, n_atoms: int) -> dict | None:
-    """当目标分子的原子数与上次保存时不同，自动清理越界的原子序号约束/扫描/单原子基组，保留其余全部计算设置。"""
+    """Clear geometry constraints on size changes, retaining atom rules for explicit review."""
     if not isinstance(state, dict):
         return None
     jobs = state.get("jobs")
@@ -94,10 +96,8 @@ def sanitize_memory_state_for_atoms(state: dict | None, n_atoms: int) -> dict | 
             job["constraints"] = []
             job["scan"] = None
             raw_cb = job.get("custom_basis") or []
-            job["custom_basis"] = [
-                e for e in raw_cb
-                if e.get("atom_index") is None or 0 <= int(e["atom_index"]) < n_atoms
-            ]
+            from .mixed_basis import atom_rule
+            job["custom_basis"] = [dict(e, stale=True) if atom_rule(e) else e for e in raw_cb]
     return out
 
 
@@ -213,6 +213,11 @@ def _parse_single_job_section(
     default_nprocs: int = 16,
     default_maxcore: int = 1500,
 ) -> dict:
+    two_step = bool(re.search(r"(?i)%compound\b",section) and re.search(r"(?i)\bWB97M\(2\)",section)
+                    and re.search(r"(?i)ReadMOs\(1\)",section))
+    if two_step:
+        section = re.split(r"(?i)\bstep_?end\b",section)[0]
+        section = re.sub(r"(?im)^\s*(?:%compound|new_?step)\s*$", "", section)
     cfg: dict = {
         "task": "sp",
         "task_keyword": "",
@@ -237,6 +242,7 @@ def _parse_single_job_section(
         "ri_approx": "",
         "autoaux": False,
         "aux_basis": "",
+        "aux_auto": False,
         "custom_basis": [],
         "title": "",
         "coord_mode": "xyz",
@@ -349,6 +355,14 @@ def _parse_single_job_section(
         m_pal = re.match(r"^PAL(\d+)$", up)
         if m_pal:
             cfg["nprocs"] = max(1, int(m_pal.group(1)))
+            continue
+        libxc = re.fullmatch(r"LIBXC\(([^()]+)\)",up)
+        if libxc and libxc[1] in _METHOD_LOOKUP:
+            cfg["libxc"] = True
+            up = libxc[1]
+        if up in ("RPAC","ROCIS") and found_method:
+            cfg["reference_method"] = cfg["method"]
+            cfg["method"] = "RI-RPA" if up=="RPAC" else "ROCIS/DFT"
             continue
         # 方法（含复合方法及带色散后缀的泛函）
         if not found_method:
@@ -506,6 +520,29 @@ def _parse_single_job_section(
             cfg["scf_guess"] = "MORead"
         work = re.sub(r'(?im)^[ \t]*%moinp\s+"[^"]+"[ \t]*\r?\n?', "", work)
 
+    body, remainder = _extract_block(work,"method")
+    if re.search(r"(?i)\bDFTRPAC\s+true\b",body):
+        if cfg["method"]!="RI-RPA":
+            cfg["reference_method"]=cfg["method"]
+            cfg["method"]="RI-RPA"
+        cfg["rpa_extra"]=re.sub(r"(?i)\bDFTRPAC\s+true\b","",body).strip()
+        work=remainder
+    if cfg["method"] in catalog.ACTIVE:
+        body, work = _extract_block(work,"casscf")
+        for tag,key in (("nel","active_electrons"),("norb","active_orbitals")):
+            found = re.search(rf"(?i)\b{tag}\s+(\d+)",body)
+            if found:
+                cfg[key] = int(found[1])
+                body=body[:found.start()]+body[found.end():]
+        cfg["cas_extra"] = body.strip()
+    if cfg["method"] in catalog.EXCITED:
+        task_flags.add("TDDFT")
+        body,work = _extract_block(work,"rocis" if cfg["method"].startswith("ROCIS") else "mdci")
+        found = re.search(r"(?i)\bnroots\s+(\d+)",body)
+        if found:
+            cfg["nroots"]=int(found[1])
+            body=body[:found.start()]+body[found.end():]
+        cfg["excited_extra"]=re.sub(r"(?i)\b(?:dogenrocis\s+false|dodftcis\s+true)\b","",body).strip()
     tddft_body, work = _extract_block(work, "tddft")
     if tddft_body.strip():
         if not task_flags or task_flags == {"SP"}:
@@ -672,6 +709,8 @@ def _parse_single_job_section(
             cfg["symmetry"] = m_sy.group(1)
 
     # 收集其余未知 `%` 块保留到 extra_blocks
+    from .mixed_basis import read_section
+    cfg["custom_basis"], work = read_section(work)
     cleaned_no_geom = strip_geometry_from_inp(work)
     leftover_blocks: list[str] = []
     for ln in cleaned_no_geom.splitlines():
@@ -680,7 +719,7 @@ def _parse_single_job_section(
             continue
         leftover_blocks.append(ln)
     if leftover_blocks:
-        cfg["extra_blocks"] = "\n".join(leftover_blocks).strip()
+        cfg["extra_blocks"] = re.sub(r"(?im)^%basis\s+end\s*$", "", "\n".join(leftover_blocks)).strip()
 
     # 4) 判定任务类型键
     has_freq = bool({"FREQ", "ANFREQ"} & task_flags)
@@ -728,6 +767,10 @@ def _parse_single_job_section(
     cfg["task"] = tk
     cfg["task_keyword"] = _TASK_KW_BY_KEY.get(tk, "")
     cfg["extra_keywords"] = " ".join(extra_kws)
+    if two_step:
+        cfg.update(method="WB97M(2)", task="sp", task_keyword="",dispersion="")
+    if re.search(r"(?im)^\s*# ORCAVIEW-DRAFT PM6", section):
+        cfg.update(method="PM6",basis="")
     return cfg
 
 

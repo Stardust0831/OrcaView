@@ -301,7 +301,7 @@ class SettingsDialog(QDialog):
         win_col.setSpacing(6)
         self.combo_win_preset = QComboBox(win_box)
         for lbl_tr, wh in (
-            (tr("标准 1000 × 640（默认）"), (1000, 640)),
+            (tr("标准 1100 × 640（默认）"), (1100, 640)),
             (tr("适中 1120 × 720"), (1120, 720)),
             (tr("大窗 1248 × 792"), (1248, 792)),
             (tr("宽屏 1440 × 900"), (1440, 900)),
@@ -565,6 +565,12 @@ class SettingsDialog(QDialog):
         ssh_section.addWidget(self.cluster_editor)
         lay.addWidget(ssh_section)
 
+        from .wave_tools import ToolManager
+        wave_section = Section(tr("波函数转换"), parent=page)
+        self.wave_tools = ToolManager(wave_section, self.cluster_editor)
+        wave_section.addWidget(self.wave_tools)
+        lay.addWidget(wave_section)
+
         self._sec_calc = Section(tr("计算默认值"), parent=page)
         cfg = FormGrid(self._sec_calc, label_width=190)
 
@@ -739,6 +745,7 @@ class SettingsDialog(QDialog):
 
         self.combo_export_res = QComboBox(page)
         for lbl_zh, key in (
+            (tr("当前构图 · 长边 3000 px"), "aspect"),
             ("2400 × 1800 (4:3 出版标准)", "2400x1800"),
             ("3840 × 2160 (4K)", "3840x2160"),
             ("3600 × 2400 (3:2)", "3600x2400"),
@@ -949,7 +956,8 @@ class SettingsDialog(QDialog):
 
     def _advance_update_bar(self) -> None:
         elapsed = time.monotonic() - self._update_started
-        value = int(estimated_fill(2., elapsed))
+        value = (75 + int(estimated_fill(0., elapsed) * .14) if self._preparing_update is not None
+                 else int(estimated_fill(2., elapsed) * .7))
         self.prog_update.setValue(max(self.prog_update.value(), value))
         if self._preparing_update is not None:
             label = tr("正在解压并等待更新程序就绪…")
@@ -958,7 +966,7 @@ class SettingsDialog(QDialog):
     def _start_update_bar(self) -> None:
         if not self._estimate_timer.isActive():
             self._update_started = time.monotonic()
-            self.prog_update.setValue(2)
+            self.prog_update.setValue(75 if self._preparing_update is not None else 2)
             self._estimate_timer.start()
 
     def _sync_update_busy_state(self) -> None:
@@ -1036,9 +1044,14 @@ class SettingsDialog(QDialog):
         self.txt_release_notes.setPlainText(res.notes or tr("暂无更新说明。"))
 
         self.combo_update_asset.clear()
+        in_place = sys.platform == "win32" and updater.detect_install_mode() != "source"
         for asset in res.assets:
+            if in_place and (asset != res.preferred_asset or not asset.sha256 or not asset.name.lower().endswith(".zip")):
+                continue
             sz_txt = _format_bytes(asset.size) if asset.size > 0 else "—"
-            self.combo_update_asset.addItem(f"{asset.name} ({sz_txt})", asset)
+            self.combo_update_asset.addItem(tr("原位更新 · {size}", size=sz_txt) if in_place else f"{asset.name} ({sz_txt})", asset)
+        if in_place and not self.combo_update_asset.count():
+            self.lbl_update_status.setText(tr("此版本缺少可用于原位更新的压缩包。"))
         if res.preferred_asset is not None:
             for idx in range(self.combo_update_asset.count()):
                 if self.combo_update_asset.itemData(idx) == res.preferred_asset:
@@ -1101,7 +1114,9 @@ class SettingsDialog(QDialog):
         if total > 0:
             pct = max(0, min(100, int(round(downloaded * 100.0 / total))))
             self._estimate_timer.stop()
-            self.prog_update.setValue(max(self.prog_update.value(), min(pct, 99)))
+            in_place = sys.platform == "win32" and getattr(sys, "frozen", False)
+            value = min(int(pct * .74), 74) if in_place else min(pct, 99)
+            self.prog_update.setValue(max(self.prog_update.value(), value))
             self.lbl_update_progress.setText(
                 f"{_format_bytes(downloaded)} / {_format_bytes(total)} ({pct}%)"
             )
@@ -1113,42 +1128,25 @@ class SettingsDialog(QDialog):
 
     def _on_update_download_done(self, file_path: str) -> None:
         self._update_downloading = False
+        cancelled = self._update_cancel_event is not None and self._update_cancel_event.is_set()
         self._update_cancel_event = None
-        self._sync_update_busy_state()
+        if cancelled:
+            self._sync_update_busy_state()
+            self.lbl_update_status.setText(tr("已取消"))
+            return
 
         p = Path(file_path)
         mode = updater.detect_install_mode()
-        can_auto_install = sys.platform == "win32" and (
-            p.suffix.lower() == ".exe" or (p.suffix.lower() == ".zip" and mode == "portable")
-        )
-        if not can_auto_install:
-            ans = QMessageBox.question(
-                self,
-                tr("检查更新"),
-                tr("更新包已下载并校验完成（{name}），是否立即打开所在文件夹？", name=p.name),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            )
-            if ans == QMessageBox.StandardButton.Yes:
-                updater.open_updates_folder(p.parent)
-            return
-
-        ans = QMessageBox.question(
-            self,
-            tr("检查更新"),
-            tr("更新包已下载并校验完成（{name}）。\n\n是否立即关闭当前软件并启动更新？", name=p.name),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
-        if ans != QMessageBox.StandardButton.Yes:
-            self.lbl_update_status.setStyleSheet(f"color: {T.SUCCESS_HOVER}; font-weight: 600;")
-            self.lbl_update_status.setText(tr("更新包已保存至：{path}", path=file_path))
-            return
-
-        if p.suffix.lower() == ".zip":
+        if sys.platform == "win32" and mode in ("portable", "installed") and p.suffix.lower() == ".zip":
+            self._estimate_timer.stop()
             self._prepare_portable_update(p)
-        else:
-            self._close_and_update(p)
+            return
+        self._sync_update_busy_state()
+        self.lbl_update_status.setText(tr("更新包已保存至：{path}", path=file_path))
+        if QMessageBox.question(self, tr("检查更新"),
+                tr("更新包已下载并校验完成（{name}），是否立即打开所在文件夹？", name=p.name),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) == QMessageBox.Yes:
+            updater.open_updates_folder(p.parent)
 
     def _prepare_portable_update(self, path: Path) -> None:
         cancelled = self._preparing_update = threading.Event()
@@ -1174,7 +1172,7 @@ class SettingsDialog(QDialog):
 
         run_in_background(updater.begin_portable_update, (path,), on_done=ready)
 
-    def _close_and_update(self, path: Path, pending=None) -> None:
+    def _close_and_update(self, path: Path, pending) -> None:
         host = self.parentWidget()
         try:
             if host is not None:
@@ -1183,11 +1181,8 @@ class SettingsDialog(QDialog):
                     return
             else:
                 self.accept()
-            if pending is not None:
-                pending.apply()
-                pending = None
-            else:
-                updater.launch_downloaded_update(path)
+            pending.apply()
+            pending = None
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(None, tr("检查更新"), tr("无法启动更新：{err}", err=exc))
             return
@@ -1385,7 +1380,7 @@ class SettingsDialog(QDialog):
         cur_fs = round(float(settings.get("ui_font_size", T.FONT_BODY_DEFAULT) or T.FONT_BODY_DEFAULT), 1)
         idx_fs = self.combo_font_size.findData(cur_fs)
         self.combo_font_size.setCurrentIndex(idx_fs if idx_fs >= 0 else 1)
-        win_w = max(800, min(3840, int(settings.get("window_width", 1000) or 1000)))
+        win_w = max(800, min(3840, int(settings.get("window_width", 1100) or 1100)))
         win_h = max(540, min(2160, int(settings.get("window_height", 640) or 640)))
         self.spin_win_w.blockSignals(True)
         self.spin_win_h.blockSignals(True)
@@ -1432,6 +1427,7 @@ class SettingsDialog(QDialog):
         self.edit_nbo_path.setText(str(settings.get("nbo_exe_path", "") or ""))
         self.ssh_editor.set_data(settings.get("ssh_profile", {}))
         self.cluster_editor.set_data(settings.get("ssh_scheduler", {}), settings.get("ssh_presets", {}))
+        self.wave_tools.load(settings.get("wave_tools", []), settings.get("wave_default", ""))
         self._refresh_orca_probe()
         self._select_combo(self.combo_auto_molden, str(settings.get("auto_molden", "molden")))
         self.spin_nprocs.setValue(int(settings.get("default_nprocs", 16) or 16))
@@ -1447,7 +1443,7 @@ class SettingsDialog(QDialog):
         self.lbl_triad_scale.setText(f"{self.slider_triad_scale.value()}%")
 
         self._select_combo(self.combo_export_fmt, str(settings.get("export_format", "png")))
-        self._select_combo(self.combo_export_res, str(settings.get("export_resolution", "2400x1800")))
+        self._select_combo(self.combo_export_res, str(settings.get("export_resolution", "aspect")))
         self.chk_export_trans.setChecked(bool(settings.get("export_transparent", False)))
         self._sync_export_trans_state()
         self.chk_export_ssaa.setChecked(bool(settings.get("export_ssaa", True)))
@@ -1485,6 +1481,8 @@ class SettingsDialog(QDialog):
             "nbo_exe_path": self.edit_nbo_path.text().strip(),
             "ssh_scheduler": self.cluster_editor.value().payload(draft=draft),
             "ssh_presets": dict(self.cluster_editor.saved),
+            "wave_tools": [tool.payload() for tool in self.wave_tools.records],
+            "wave_default": self.wave_tools.default,
             "ssh_profile": asdict(self.ssh_editor.profile()) if draft else self.ssh_editor.payload(),
             "auto_molden": str(self.combo_auto_molden.currentData() or ""),
             "default_nprocs": int(self.spin_nprocs.value()),
@@ -1607,10 +1605,11 @@ class SettingsDialog(QDialog):
             return
         self.ssh_editor.set_data({})
         self.cluster_editor.set_data({}, {})
+        self.wave_tools.load([], "")
         self._select_combo(self.combo_lang, "zh_CN")
         self._select_combo(self.combo_font_size, T.FONT_BODY_DEFAULT)
-        self.spin_win_w.setValue(1248)
-        self.spin_win_h.setValue(792)
+        self.spin_win_w.setValue(1100)
+        self.spin_win_h.setValue(640)
         self._select_combo(self.combo_energy_unit, "Eh")
         self._select_combo(self.combo_length_unit, "A")
         self.chk_auto_show_results.setChecked(True)
@@ -1640,7 +1639,7 @@ class SettingsDialog(QDialog):
         self.toolbar_options.dirty = True
         self.slider_triad_scale.setValue(100)
         self._select_combo(self.combo_export_fmt, "png")
-        self._select_combo(self.combo_export_res, "2400x1800")
+        self._select_combo(self.combo_export_res, "aspect")
         self.chk_export_trans.setChecked(False)
         self._sync_export_trans_state()
         self.chk_export_ssaa.setChecked(True)
@@ -1696,8 +1695,8 @@ class SettingsDialog(QDialog):
     def _apply_snapshot_to_widgets(self, snap: dict) -> None:
         self._select_combo(self.combo_lang, snap["language"])
         self._select_combo(self.combo_font_size, snap.get("ui_font_size", T.FONT_BODY_DEFAULT))
-        self.spin_win_w.setValue(int(snap.get("window_width", 1248)))
-        self.spin_win_h.setValue(int(snap.get("window_height", 792)))
+        self.spin_win_w.setValue(int(snap.get("window_width", 1100)))
+        self.spin_win_h.setValue(int(snap.get("window_height", 640)))
         self._sync_win_preset_from_spins()
         self._select_combo(self.combo_energy_unit, snap["energy_unit"])
         self._select_combo(self.combo_length_unit, snap["length_unit"])
@@ -1722,6 +1721,7 @@ class SettingsDialog(QDialog):
         self.edit_nbo_path.setText(snap.get("nbo_exe_path", ""))
         self.ssh_editor.set_data(snap.get("ssh_profile"))
         self.cluster_editor.set_data(snap.get("ssh_scheduler"), snap.get("ssh_presets"))
+        self.wave_tools.load(snap.get("wave_tools", []), snap.get("wave_default", ""))
         self.toolbar_options.set_value(snap.get("editor_toolbar", {}))
         self.chk_vsepr_relax.setChecked(bool(snap.get("vsepr_auto_relax", True)))
         self.slider_triad_scale.setValue(

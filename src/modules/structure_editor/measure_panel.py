@@ -97,6 +97,13 @@ class MeasurePanel(QFrame):
 
         self._slider = QSlider(Qt.Orientation.Horizontal, self._num_host)
         self._slider.setRange(0, 1000)
+        from PySide6.QtCore import QTimer
+        self._motion = QTimer(self)
+        self._motion.setSingleShot(True)
+        self._motion.setInterval(16)
+        self._motion.timeout.connect(self._flush_slider)
+        self._pending_pos = None
+        self._slider.sliderReleased.connect(self._release_slider)
         self._slider.valueChanged.connect(self._on_slider)
         controls.addWidget(self._slider)
 
@@ -350,6 +357,8 @@ class MeasurePanel(QFrame):
     # ------------------------------------------------------------ 模式控制
 
     def set_mode(self, key: str | None, *, force_open: bool = False) -> None:
+        self._motion.stop()
+        self._pending_pos=None
         self.vc._live_cancel()
         if key == "order":
             key = "bond"
@@ -389,6 +398,8 @@ class MeasurePanel(QFrame):
     def pick_atom(self, index, *, keep_empty: bool = False) -> None:
         if index is None and keep_empty:
             return
+        self._motion.stop()
+        self._pending_pos=None
         self.vc._live_cancel()
         need = next((count for _, mode, count in self.MODES if mode == self.mode), 0)
         if not need:
@@ -422,6 +433,23 @@ class MeasurePanel(QFrame):
         self._slider.blockSignals(False)
 
     def _on_slider(self, pos: int) -> None:
+        if self._suspend:
+            return
+        self._pending_pos=pos
+        if not self._slider.isSliderDown():
+            self._flush_slider()
+        elif not self._motion.isActive():
+            self._motion.start()
+
+    def _release_slider(self):
+        self._flush_slider()
+        self.vc._live_end()
+
+    def _flush_slider(self):
+        self._motion.stop()
+        pos,self._pending_pos=self._pending_pos,None
+        if pos is None:
+            return
         if self._suspend or not self.target.isEnabled():
             return
         lo, hi = self._slider_bounds
@@ -431,6 +459,7 @@ class MeasurePanel(QFrame):
         if self._suspend or self.mode != "bond" or len(self.picks) != 2:
             return
         i, j = self.picks
+        self._flush_slider()
         vc = self.vc
         vc._live_end()
         from .wheel_tools import ORDERS, remember
@@ -581,6 +610,7 @@ class MeasurePanel(QFrame):
             self._update_measurement()
 
     def _commit(self) -> None:
+        self._flush_slider()
         vc = self.vc
         vc._live_end()
         self.clear()

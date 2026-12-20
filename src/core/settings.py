@@ -34,7 +34,7 @@ _LEGACY_DEFAULTS_V4 = {
 _DEFAULTS = {
     "language": "zh_CN",           # zh_CN | en_US
     "ui_font_size": 10.5,          # 全局界面正文字号 (pt)：9.5 / 10.5 / 11.5 / 12.5 / 14.0
-    "window_width": 1000,          # 默认启动主窗口宽度 (px，较旧版 1248 缩小约五分之一)
+    "window_width": 1100,          # 默认启动主窗口宽度 (px)
     "window_height": 640,          # 默认启动主窗口高度 (px，较旧版 792 缩小约五分之一)
     "energy_unit": "Eh",           # Eh | eV | kcal/mol
     "length_unit": "A",            # A | bohr
@@ -53,6 +53,9 @@ _DEFAULTS = {
     "bg_color": "#FFFFFF",
     "orca_dir": "",
     "wsl_orca_dir": "",            # WSL / Linux 子系统内 ORCA 目录（如 /opt/orca）
+    "wave_tools": [],
+    "wave_default": "",
+    "wave_last": "",
     "ssh_scheduler": {},
     "ssh_presets": {},
     "ssh_profile": {},             # 仅主机、端口、用户名、本地密钥路径和临时副本选项
@@ -70,7 +73,7 @@ _DEFAULTS = {
     "mouse_invert_zoom": False,
     "mouse_zoom_speed": 1.0,
     "export_format": "png",        # png | tiff | jpg | bmp
-    "export_resolution": "2400x1800",
+    "export_resolution": "aspect",
     "export_transparent": False,
     "export_ssaa": True,
     "export_dir": "",
@@ -322,6 +325,24 @@ def enforce_cache_limit(limit_mb: int) -> tuple[int, int]:
     return freed, removed
 
 
+_wave_users = 0
+_wave_lock = threading.Lock()
+
+
+def hold_wave_files(owner):
+    """Keep the conversion workspace alive as long as a lazy reader or task uses it."""
+    import weakref
+    global _wave_users
+    with _wave_lock:
+        _wave_users += 1
+
+    def release():
+        global _wave_users
+        with _wave_lock:
+            _wave_users -= 1
+    weakref.finalize(owner, release)
+
+
 def clear_cache(subdir: str | None = None) -> tuple[int, int]:
     """安全清理缓存目录中的衍生缓存文件（绝不触碰 settings.json），返回 (freed_bytes, removed_files)。"""
     import shutil
@@ -333,6 +354,12 @@ def clear_cache(subdir: str | None = None) -> tuple[int, int]:
         return 0, 0
     for entry in os.scandir(root):
         try:
+            if (entry.name == "wave" and entry.is_dir(follow_symlinks=False)) or subdir == "wave":
+                # Never lose the receipt of an active/uncertain remote submission.
+                folder = root if subdir else entry.path
+                with _wave_lock:
+                    if _wave_users or any(x.name.endswith(".remote") for x in os.scandir(folder)):
+                        continue
             if entry.is_file(follow_symlinks=False):
                 sz = entry.stat(follow_symlinks=False).st_size
                 os.remove(entry.path)

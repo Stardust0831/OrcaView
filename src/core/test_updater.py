@@ -31,7 +31,7 @@ class UpdaterTests(unittest.TestCase):
             return dict(tag_name=ver, body=f"<!-- ov-win-build:{stamp} -->", assets=[dict(
                 name=name, browser_download_url="https://github.com/supereigen/OrcaView/releases/download/"+ver+"/"+name)])
         items = [release("v1.1.2", "ov-linux64-setup.tar.gz", 2),
-                 release("v1.1.1", "ov-win64-setup.exe", 7)]
+                 release("v1.1.1", "ov-win64-portable.zip", 7)]
         with tempfile.TemporaryDirectory() as td, patch.object(sys, "frozen", True, create=True), \
                 patch.object(sys, "_MEIPASS", td, create=True):
             for stamp, expected in [(6, True), (7, False), (8, False)]:
@@ -155,7 +155,7 @@ class UpdaterTests(unittest.TestCase):
         res_inst = updater.select_release_from_payload(
             payload, "1.0.5", include_prerelease=True, platform="win32", install_mode="installed"
         )
-        self.assertEqual(res_inst.preferred_asset.name, "ORCA-View-v1.0.6-win64-setup.exe")
+        self.assertEqual(res_inst.preferred_asset.name, "ORCA-View-v1.0.6-win64-portable.zip")
 
         res_linux = updater.select_release_from_payload(
             payload, "1.0.5", include_prerelease=True, platform="linux", install_mode="installed"
@@ -243,6 +243,41 @@ class UpdaterTests(unittest.TestCase):
                 with self.assertRaises(updater.UpdateError):
                     updater.download_asset(asset, dest, cancel_event=evt)
             self.assertFalse(list(dest.glob("*.part")))
+
+    @unittest.skipUnless(os.name == "nt", "Windows portable updater")
+    def test_installed_in_place_refreshes_receipt_and_preserves_extras(self):
+        from core.installed_files import write_uninstaller
+        from core import settings
+        import json
+        with tempfile.TemporaryDirectory() as name, patch.dict(os.environ, LOCALAPPDATA=name):
+            root = Path(name)
+            app = root / "installed"
+            (app / "_internal").mkdir(parents=True)
+            exe = app / "ORCA-View.exe"
+            exe.write_bytes(b"old")
+            (app / "ov.cmd").write_bytes(b"launch")
+            (app / "_internal/old").write_bytes(b"old")
+            folder = root / "data"
+            write_uninstaller(folder, app, exe, app / "_internal", created=True)
+            (app / "_internal/user.dat").write_bytes(b"mine")
+            archive = root / "portable.zip"
+            with zipfile.ZipFile(archive, "w") as z:
+                z.write(Path(os.environ["SystemRoot"]) / "System32/hostname.exe", "app/ORCA-View.exe")
+                z.writestr("app/_internal/new", b"new")
+                z.writestr("app/" + updater._PORTABLE_README_NAME, b"portable")
+            with patch.object(settings, "data_root", return_value=str(folder)):
+                pending = updater.begin_portable_update(archive, app_dir=app, current_pid=99999999)
+                pending.apply()
+                self.assertEqual(pending.process.wait(timeout=15), 0, pending.log_path.read_bytes())
+            self.assertEqual(updater.detect_install_mode(app, frozen=True), "installed")
+            self.assertEqual((app / "ov.cmd").read_bytes(), b"launch")
+            self.assertEqual((app / "_internal/user.dat").read_bytes(), b"mine")
+            self.assertFalse((app / updater._PORTABLE_README_NAME).exists())
+            text = (folder / "uninstall_orcaview.ps1").read_text("utf-8-sig")
+            data = json.loads(text.split("$data = @'\n")[1].split("\n'@")[0])
+            files = {f["path"]: f["hash"] for f in data["files"]}
+            self.assertNotIn(str(Path("_internal/user.dat")), files)
+            self.assertEqual(files["ORCA-View.exe"], hashlib.sha256(exe.read_bytes()).hexdigest())
 
     @unittest.skipUnless(os.name == "nt", "Windows portable updater")
     def test_hidden_updater_handshake_long_paths_and_cancel(self):

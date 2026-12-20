@@ -60,7 +60,9 @@ class JobPreviewMixin:
     def _refresh_summary(self, *_a) -> None:
         if self._syncing_controls:
             return
+        self.method_options.refresh()
         self._sync_keyword_options()
+        self._update_aux_label()
         self._user_modified_any = True
         self._memory_cleared_by_reset = False
         settings = self._sync_active_job()
@@ -71,7 +73,7 @@ class JobPreviewMixin:
                 from .builder import patch_restored
                 try:
                     patched = patch_restored(self.summary_edit.toPlainText(), self._active_job_idx,
-                                             baseline, settings, self.n_atoms)
+                                             dict(baseline,_full_geometry=self._verbatim_input), settings, self.n_atoms)
                 except (ValueError, IndexError, KeyError, TypeError):
                     self._echo_conflict = True
                     self._sync_badge.setText(tr("请核对原文"))

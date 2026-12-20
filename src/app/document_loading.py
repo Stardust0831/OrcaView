@@ -65,6 +65,8 @@ class DocumentLoadingMixin:
         if spectrum is not None and spectrum.isVisible():
             spectrum.hide()
         if self._v2_priority_dock is not None:
+            if hasattr(self._v2_priority_panel, "grip"):
+                self._v2_priority_panel.grip.set_collapsed(False)
             self._v2_priority_dock.hide()
         self._hide_orbital_sub_sidebar(collapse_panel=True)
         if getattr(self, "_v2_priority_panel", None) is not None and hasattr(self._v2_priority_panel, "set_owner"):
@@ -78,7 +80,17 @@ class DocumentLoadingMixin:
         if getattr(self, "_v2_priority_panel", None) is not None:
             self._v2_priority_panel.set_loading(False)
 
+        if resume := doc.pop("_wave_resume", None):
+            QTimer.singleShot(0, self, resume)
+            if not doc.get("loaded"):
+                return
+
         # ---- 缓存切换快路径：该标签页已缓存 GPU 画布/数据/曲线/轨道面板，直接切栈 ----
+        if queued:=doc.pop("_queued_snapshot",None):
+            signature,data,kind,step=queued
+            if self._file_signature(doc["path"])==signature and not (doc.get("dirty") or doc.get("edited")):
+                QTimer.singleShot(0,self,lambda:self.reload_document(doc["path"],steal_focus=False,
+                    target_opt_step=step,_prepared=(signature,data,kind)) if self._doc_by_path(None) is doc else None)
         if doc.get("loaded") and doc["kind"] != sniff.KIND_CUBE:
             if hasattr(self, "_sync_results_progress"):
                 self._sync_results_progress(doc)
@@ -182,17 +194,37 @@ class DocumentLoadingMixin:
             app_snap = settings.get("appearance", {})
             app_snap = dict(app_snap) if isinstance(app_snap, dict) else {}
 
+            validated = doc.pop("_wave_parsed", None)
+            original_wave=doc.get("wave_source") or doc["path"]
+
             def _load_molden(p):
                 from modules.orbital_viewer.molden import parse_molden
                 from modules.structure_viewer.viewer import precompute_structure_buffers
-                parsed = parse_molden(
+                parsed = validated or parse_molden(
                     p,
                     progress=lambda pct, st: self._emit_v2_progress(8 + min(76, int(pct * .76)), st, doc=doc),
                 )
                 self._emit_v2_progress(88, f"正在构建分子三维结构网格（{len(parsed.atoms)} 原子）…", doc=doc)
                 pre = precompute_structure_buffers(parsed.symbols, parsed.coords, quality_snap, app_snap)
                 self._emit_v2_progress(97, "正在准备分子轨道面板…", doc=doc)
-                return parsed, pre
+                context={}
+                if str(original_wave).lower().endswith((".gbw",".molden",".molden.input")):
+                    peer=Path(str(original_wave)[:-6] if str(original_wave).lower().endswith(".molden.input") else original_wave).with_suffix(".out")
+                    try:
+                        if peer.is_file() and peer.stat().st_size<=16*1024*1024:
+                            from parsing.orca_out import parse_orca_out
+                            data=parse_orca_out(peer)
+                            atoms=data.get("geometry") or []
+                            rows=data.get("orbital_energies") or []
+                            if (rows and self._orbital_geometry_matches([a["symbol"] for a in atoms],
+                                    [[a["x"],a["y"],a["z"]] for a in atoms],parsed)
+                                    and self._orbital_table_matches(rows,parsed)
+                                    and {str(r.get("spin","Alpha")).lower() for r in rows} ==
+                                        {orb.spin.lower() for orb in parsed.orbitals}):
+                                context={k:data.get(k) for k in ("charge","multiplicity","charges","orca_version","route","orbital_energies")}
+                    except (OSError,ValueError,TypeError,IndexError,KeyError):
+                        context={}
+                return parsed, pre, context
 
             def _molden_done(res, err, prepared=False):
                 if doc.get("_load_token") is not token or token.cancelled():
@@ -211,7 +243,7 @@ class DocumentLoadingMixin:
                     doc["molden_result"] = (_molden_done, res, err)
                     self._sync_v2_progress_visibility()
                     return
-                parsed, pre = res
+                parsed, pre, context = res
                 settings.set("last_dir", os.path.dirname(path))
                 if self._workspace is None:
                     self._build_view()
@@ -226,7 +258,9 @@ class DocumentLoadingMixin:
                 self._clear_opt_widget()
 
                 self._quality = quality_snap
-                self.canvas.set_surface_context(source_path=path, charges=None)
+                self._meta.update(context)
+                self.canvas.set_surface_context(source_path=original_wave, charges=context.get("charges"),
+                                                net=context.get("charge"),reference=parsed.coords)
                 self.canvas.load_structure(parsed.symbols, parsed.coords, quality_snap, precomputed=pre)
                 self._restore_reload_camera(doc)
                 # 等待三维画布首帧真正绘出后再收起加载遮罩，消除大分子 .molden 切入时的短暂白屏与闪烁
@@ -305,55 +339,10 @@ class DocumentLoadingMixin:
             return
 
         if doc["kind"] == sniff.KIND_GBW:
-            # 拖入 .gbw → 检测或自动弹窗引导选择 ORCA 目录 → orca_2mkl 转 molden → 在当前标签原位加载分子与轨道
-            if doc.get("loading"):
-                self._on_v2_progress(
-                    doc.get("_progress_pct", 15),
-                    doc.get("_progress_stage") or f"正在调用 orca_2mkl 转换 {doc['title']} …",
-                    owner_doc=doc,
-                )
-                return
-            # 若同目录已有同名 .molden / .molden.input 且新于 .gbw，直接原位载入避免重复转换
-            existing_m, _ = self._find_companion_orbital_files(path)
-            if existing_m:
-                doc["kind"] = sniff.KIND_MOLDEN
-                doc["molden_path"] = os.path.abspath(existing_m)
-                self._activate_doc(idx)
-                return
-
-            orca_dir = self._ensure_orca_dir(
-                require_2mkl=True, reason=tr("转换波函数文件 {name}", name=doc["title"])
-            )
-            if not orca_dir:
-                self._file_open_failed(doc, tr("已取消 GBW 转换：未指定 ORCA 安装目录"))
-                return
-
-            doc["loading"] = True
-            self._on_v2_progress(-1, tr("正在转换波函数文件 {name}…", name=doc["title"]), owner_doc=doc)
-            from modules.job_runner.runner import run_orca_2mkl
-
-            def _gbw_convert(p, od):
-                return run_orca_2mkl(p, orca_dir=od, molden_mode="molden")
-
-            def _gbw_ready(molden_path, err):
-                doc["loading"] = False
-                if not any(item is doc for item in self._docs):
-                    self._sync_v2_progress_visibility()
-                    return
-                active = self._doc_by_path(None) is doc
-                if err is not None or not molden_path or not os.path.isfile(molden_path):
-                    self._file_open_failed(doc, tr("GBW 转换 Molden 失败：{err}",
-                                                   err=err or tr("orca_2mkl 未生成输出文件，请检查 .gbw 是否完整")))
-                    return
-                doc["kind"] = sniff.KIND_MOLDEN
-                doc["molden_path"] = os.path.abspath(molden_path)
-                if active:
-                    doc["_continue_gbw"] = True
-                    self._activate_doc(self._active)
-                else:
-                    self._sync_v2_progress_visibility()
-
-            run_in_background(_gbw_convert, (path, orca_dir), on_done=_gbw_ready, token=token)
+            from app.wave_tasks import start
+            from core.wave import Request
+            if not doc.get("_converting_gbw"):
+                start(self, Request(path), doc=doc, opening=True)
             return
 
         self._current_path = None
@@ -564,17 +553,9 @@ class DocumentLoadingMixin:
         else:
             def loader(p):
                 self._emit_v2_progress(35, f"读取结构文件：{os.path.basename(p)}", doc=doc)
-                from modules.structure_viewer.io import load as load_structure
+                from modules.structure_viewer.io import load_frames
                 from modules.structure_viewer.viewer import precompute_structure_buffers
-                from parsing.structure_formats import parse_structure_file
-                struct = load_structure(p)
-                xyz_frames = []
-                try:
-                    frs = parse_structure_file(p).get("frames") or []
-                    if len(frs) > 1:
-                        xyz_frames = frs
-                except Exception:  # noqa: BLE001
-                    xyz_frames = []
+                struct,xyz_frames=load_frames(p)
                 self._emit_v2_progress(75, f"正在构建分子三维结构网格（{len(struct.atoms)} 原子）…", doc=doc)
                 syms = [a.symbol for a in struct.atoms]
                 crds = np.array([[a.x, a.y, a.z] for a in struct.atoms], dtype=np.float64)
@@ -695,7 +676,7 @@ class DocumentLoadingMixin:
         precomputed = data.pop("_precomputed_mesh", None)
         quality = settings.get("mesh_quality", "high")
         self._quality = quality
-        self.canvas.set_surface_context(source_path=path, charges=data.get("charges"))
+        self.canvas.set_surface_context(source_path=path, charges=data.get("charges"), net=data.get("charge"), reference=coords)
         prev_sig = doc.get("_preview_geom_sig") if doc is not None else None
         skip_mesh_reload = bool(
             doc is not None
@@ -738,6 +719,9 @@ class DocumentLoadingMixin:
                 if pending_step is not None
                 else None
             )
+            previous=doc.pop("_reload_frame",None) if doc else None
+            if pending_step is None and previous is not None:
+                target_f=min(previous,len(frames)-1)
             if target_f is not None:
                 self._frame_idx = -1
                 self._goto_frame(target_f)
@@ -879,8 +863,13 @@ class DocumentLoadingMixin:
             f.setdefault("energy", None)
         self._set_frames(xyz_frames)
         if xyz_frames:
-            self._frame_idx = len(xyz_frames) - 1
-            self._update_frame_label()
+            previous=doc.pop("_reload_frame",None) if doc else None
+            if previous is not None:
+                self._frame_idx=-1
+                self._goto_frame(min(previous,len(xyz_frames)-1))
+            else:
+                self._frame_idx = len(xyz_frames) - 1
+                self._update_frame_label()
         self._show_spectra({})
         self._clear_opt_widget()
 

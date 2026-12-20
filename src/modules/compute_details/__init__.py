@@ -268,13 +268,13 @@ class ComputeDetailsWidget(QWidget):
         self.lbl_detail_hdr.setStyleSheet(f"font-size: 9pt; font-weight: 700; color: {T.TEXT_2};")
         lay.addWidget(self.lbl_detail_hdr)
 
-        self.tbl = QTableWidget(0, 3)
-        self.tbl.setHorizontalHeaderLabels([tr("类别 / 模块"), tr("数值"), tr("占比")])
+        from display.value_table import ValueTable
+        self.tbl = ValueTable(2)
+        self.tbl.setHorizontalHeaderLabels([tr("类别 / 模块"), tr("数值")])
         self.tbl.verticalHeader().setVisible(False)
         dh = self.tbl.horizontalHeader()
         dh.setSectionResizeMode(0, QHeaderView.Stretch)
         dh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        dh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         self.tbl.setEditTriggers(QTableWidget.NoEditTriggers)
         lay.addWidget(self.tbl, 1)
 
@@ -286,7 +286,7 @@ class ComputeDetailsWidget(QWidget):
         self.lbl_stage_hdr.setText(tr("主要步骤分耗时汇总"))
         self.tbl_stages.setHorizontalHeaderLabels([tr("计算步骤"), tr("耗时"), tr("占比")])
         self.lbl_detail_hdr.setText(tr("详细耗时与模块内存统计"))
-        self.tbl.setHorizontalHeaderLabels([tr("类别 / 模块"), tr("数值"), tr("占比")])
+        self.tbl.setHorizontalHeaderLabels([tr("类别 / 模块"), tr("数值")])
         if self._doc is not None:
             self.set_document(self._doc)
         else:
@@ -365,30 +365,21 @@ class ComputeDetailsWidget(QWidget):
             _fit_table_height(self.tbl_stages, max_rows=5)
 
         # ③ 详细耗时统计 + 模块内存明细（紧凑时长防截断，完整英文名与精确秒数放悬停提示）
-        denom = float(tot_s) if (tot_s is not None and tot_s > 0) else sum(
-            float(t.get("seconds") or 0.0) for t in info["timings"]
-        )
-        rows: list[tuple[str, str, str, str]] = []
+        rows: list[tuple[str, str, str]] = []
         for t in info["timings"]:
             raw_m = str(t.get("module") or "")
             sec = float(t.get("seconds") or 0.0)
-            pct = t.get("percent")
-            if pct is None and denom > 0:
-                pct = sec / denom * 100.0
             rows.append((
                 tr("模块 · {name}", name=_display_mod_name(raw_m)),
                 _short_duration(sec),
-                f"{float(pct):.1f}%" if pct is not None else "—",
                 f"{raw_m}: {format_duration(sec)} ({sec:.3f} s)",
             ))
         for dt in info["detailed_timings"]:
             raw_m = str(dt.get("module") or "")
             sec = float(dt.get("seconds") or 0.0)
-            pct = (sec / denom * 100.0) if denom > 0 else None
             rows.append((
                 tr("细分 · {name}", name=_display_mod_name(raw_m)),
                 _short_duration(sec),
-                f"{pct:.1f}%" if pct is not None else "—",
                 f"{raw_m}: {format_duration(sec)} ({sec:.3f} s)",
             ))
         for m in mods:
@@ -397,17 +388,19 @@ class ComputeDetailsWidget(QWidget):
             rows.append((
                 tr("内存 · {name}", name=raw_m),
                 f"{mb:.1f} MB",
-                "—",
                 tr("{name} 峰值内存：{mb:.2f} MB", name=raw_m, mb=mb),
             ))
 
-        self.tbl.setRowCount(len(rows))
-        for i, (k, v, p, tip) in enumerate(rows):
-            for c, txt in enumerate((k, v, p)):
+        def row_items(i):
+            k,v,tip=rows[i]
+            items=[]
+            for c, txt in enumerate((k, v)):
                 it = QTableWidgetItem(txt)
                 it.setToolTip(tip)
                 it.setTextAlignment(Qt.AlignCenter if c > 0 else Qt.AlignLeft | Qt.AlignVCenter)
-                self.tbl.setItem(i, c, it)
+                items.append(it)
+            return items
+        self.tbl.replace_rows(len(rows),row_items)
         if rows:
             _fit_table_height(self.tbl, max_rows=12)
 

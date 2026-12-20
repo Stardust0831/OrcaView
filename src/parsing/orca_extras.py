@@ -41,7 +41,7 @@ def parse_hirshfeld(text: str) -> list[dict]:
             out.append({
                 "index": int(m.group(1)),
                 "element": m.group(2).capitalize(),
-                "charge": _f(m.group(3)),
+                "charge": _f(m.group(3)), "decimals":len(m[3].partition(".")[2]),
                 "spin": _f(m.group(4)),
             })
         elif out and line.strip().startswith("TOTAL"):

@@ -108,9 +108,25 @@ def map_esp_range(values, vmin: float, vmax: float, lut: np.ndarray = ESP_RWB) -
         return np.zeros((0, 3), dtype=np.float64)
     lo, hi = float(vmin), float(vmax)
     if hi <= lo:
-        hi = lo + 1e-6
-    t = (vals - lo) / (hi - lo)
-    return lookup(lut, t)
+        t = np.full_like(vals,.5)
+    elif lo >= 0:
+        t = .5 + .5*(vals-lo)/(hi-lo)
+    elif hi <= 0:
+        t = .5*(vals-lo)/(hi-lo)
+    else:
+        t = .5 + .5 * vals / np.where(vals<0, -lo, hi)
+    colors = lookup(lut,t)
+    if lut is ESP_RWB:
+        colors[np.abs(vals)<1.e-15] = 1.
+    return colors
+
+
+def esp_palette(scale, key="bwr", n=257):
+    lut = get_esp_lut(key)
+    samples = np.linspace(scale.low,scale.high,n)
+    if scale.flat:
+        samples[:] = (scale.minimum+scale.maximum)*.5
+    return map_esp_range(samples,scale.low,scale.high,lut)
 
 
 def lookup(lut: np.ndarray, t: np.ndarray) -> np.ndarray:

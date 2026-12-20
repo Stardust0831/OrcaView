@@ -176,6 +176,12 @@ class _ConnectedTabButton(QPushButton):
             return area, ""
         if area.left() > 0 and area.right() < self.width() - 1:
             return area, metrics.elidedText(self.text(), Qt.TextElideMode.ElideRight, area.width() - 2)
+        # Navigation arrows now belong to the strip. Do not paint a second
+        # chevron inside the partially visible tab.
+        if strip is not None and strip.left_edge.isVisible():
+            if area.width()<metrics.horizontalAdvance("M…")+2:
+                return area,""
+            return area,metrics.elidedText(self.text(), Qt.ElideRight, area.width()-2)
         return area, "‹" if area.left() > 0 else "›"
 
     def set_active(self, active: bool) -> None:
@@ -343,6 +349,46 @@ class _ConnectedTabButton(QPushButton):
         p.end()
 
 
+class _ScrollEdge(QWidget):
+    """A bare chevron at an overflowing tab edge. No extra toolbar row or frame."""
+    def __init__(self, strip, direction):
+        super().__init__(strip)
+        self.strip, self.direction = strip, direction
+        self.setFixedWidth(14)
+        self.setCursor(Qt.PointingHandCursor)
+        self.hide()
+        self.retranslate_ui()
+
+    def retranslate_ui(self):
+        self.setToolTip(tr("向左滚动标签") if self.direction < 0 else tr("向右滚动标签"))
+        self.setAccessibleName(self.toolTip())
+
+    def enterEvent(self, event):
+        self.update()
+
+    def leaveEvent(self, event):
+        self.update()
+
+    def paintEvent(self, event):
+        bar = self.strip._scroll.horizontalScrollBar()
+        pos = bar.value()
+        active = pos > bar.minimum() if self.direction < 0 else pos < bar.maximum()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        color = T.ACCENT if self.underMouse() else T.TEXT_2
+        p.setPen(QPen(QColor(color if active else T.LINE_STRONG), 1.5, Qt.SolidLine, Qt.RoundCap))
+        cx, cy = self.width()//2, self.height()//2
+        for sign in (-1, 1):
+            p.drawLine(cx-2*self.direction, cy+sign*4, cx+2*self.direction, cy)
+        p.end()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            bar = self.strip._scroll.horizontalScrollBar()
+            bar.setValue(bar.value() + self.direction * max(48, int(bar.pageStep()*.72)))
+            event.accept()
+
+
 class BrowserTabStrip(QWidget):
     """浏览器式连通标签条：支持滚轮横移、插入指示线、拖拽排序与拖出/拖回停靠。"""
 
@@ -374,8 +420,13 @@ class BrowserTabStrip(QWidget):
         self._row.setSpacing(0)
         self._row.addStretch(1)
         self._scroll.setWidget(self._inner)
+        self.left_edge = _ScrollEdge(self, -1)
+        self.right_edge = _ScrollEdge(self, 1)
+        outer.addWidget(self.left_edge)
         outer.addWidget(self._scroll, 1)
+        outer.addWidget(self.right_edge)
         bar = self._scroll.horizontalScrollBar()
+        bar.rangeChanged.connect(self._sync_edges)
         bar.valueChanged.connect(self._repaint_captions)
         bar.rangeChanged.connect(self._repaint_captions)
 
@@ -395,7 +446,19 @@ class BrowserTabStrip(QWidget):
         p.drawLine(0, self.height() - 1, self.width(), self.height() - 1)
         p.end()
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_edges()
+
+    def _sync_edges(self, *_):
+        # Compare against full width to avoid hysteresis as the arrows appear.
+        overflow = bool(self._keys) and self._inner.minimumSizeHint().width() > self.width()
+        self.left_edge.setVisible(overflow)
+        self.right_edge.setVisible(overflow)
+
     def _repaint_captions(self):
+        self.left_edge.update()
+        self.right_edge.update()
         for button in self._btns.values():
             button.update()
 
@@ -478,6 +541,8 @@ class BrowserTabStrip(QWidget):
             btn.set_raw_title(label)
 
     def retranslate_ui(self) -> None:
+        self.left_edge.retranslate_ui()
+        self.right_edge.retranslate_ui()
         for btn in self._btns.values():
             btn.set_raw_title(btn.raw_title)
 
@@ -810,6 +875,103 @@ class DeferredPage(QWidget):
             self.resolve()
 
 
+class DockGrip(QWidget):
+    """Resize a visible dock or restore one parked at the workspace edge."""
+
+    toggle_requested = Signal()
+
+    def __init__(self, workspace, dock):
+        super().__init__(workspace)
+        self.workspace, self.dock = workspace, dock
+        self.origin = None
+        self.collapsed = False
+        self.right = True
+        self.setFixedSize(15, 48)
+        self.setCursor(Qt.SplitHCursor)
+        self.hide()
+        dock.installEventFilter(self)
+        workspace.installEventFilter(self)
+        dock.dockLocationChanged.connect(self.sync)
+        dock.topLevelChanged.connect(self.sync)
+        dock.visibilityChanged.connect(self.sync)
+        self.retranslate_ui()
+
+    def set_collapsed(self, on):
+        self.collapsed = bool(on)
+        self.origin = None
+        self.setCursor(Qt.PointingHandCursor if self.collapsed else Qt.SplitHCursor)
+        self.retranslate_ui()
+        self.sync()
+
+    def retranslate_ui(self):
+        tip = tr("展开结果栏") if self.collapsed else tr("拖动调整宽度，单击收起结果栏")
+        self.setToolTip(tip)
+        self.setAccessibleName(tip)
+
+    def eventFilter(self, obj, event):
+        if obj is self.workspace and event.type() in (QEvent.Resize, QEvent.Show):
+            self.sync()
+        if obj is self.dock and event.type() in (QEvent.Resize, QEvent.Move, QEvent.Show, QEvent.Hide):
+            self.sync()
+        return False
+
+    def sync(self, *_):
+        dock = self.dock
+        if self.collapsed and dock.isHidden() and not dock.isFloating():
+            edge = self.workspace.width()-self.width()-1 if self.right else 1
+            self.move(edge, max(0,(self.workspace.height()-self.height())//2))
+            self.show()
+            self.raise_()
+            self.update()
+            return
+        if dock.isHidden() or dock.isFloating():
+            self.hide()
+            return
+        self.right = self.workspace.dockWidgetArea(dock) == Qt.RightDockWidgetArea
+        edge = dock.x() - 3 if self.right else dock.x() + dock.width() + 3
+        self.move(edge - self.width() // 2, dock.y() + (dock.height() - self.height()) // 2)
+        self.show()
+        self.raise_()
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setBrush(QColor(T.SURFACE))
+        p.setPen(QColor(T.LINE))
+        p.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 7, 7)
+        p.setPen(QPen(QColor(T.TEXT_2), 1.6))
+        delta = 2 if self.right != self.collapsed else -2
+        for sign in (-1, 1):
+            p.drawLine(7 - delta, 24 + 5 * sign, 7 + delta, 24)
+            for y in (11, 15):
+                p.drawPoint(7, 24 + y * sign)
+        p.end()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.origin = e.globalPosition().toPoint()
+            self.width0 = self.dock.width()
+            self.dragging = False
+            e.accept()
+
+    def mouseMoveEvent(self, e):
+        if self.origin is not None and not self.collapsed:
+            delta = e.globalPosition().toPoint() - self.origin
+            if self.dragging or delta.manhattanLength() >= QApplication.startDragDistance():
+                self.dragging = True
+                width = self.width0 + (-delta.x() if self.right else delta.x())
+                self.workspace.resizeDocks([self.dock], [max(self.dock.minimumWidth(), width)], Qt.Horizontal)
+
+    def mouseReleaseEvent(self, e):
+        if self.origin is not None and e.button() == Qt.LeftButton:
+            if not self.dragging:
+                self.mouseMoveEvent(e)
+            self.origin = None
+            if not self.dragging:
+                self.toggle_requested.emit()
+
+
 class PriorityResultPanel(QWidget):
     """右侧统一检查器容器：浏览器式连通标签页眉 + 无边框内容区 + 拖出/拖回管理。"""
 
@@ -969,6 +1131,8 @@ class PriorityResultPanel(QWidget):
         return widget
 
     def retranslate_ui(self) -> None:
+        if hasattr(self, "grip"):
+            self.grip.retranslate_ui()
         self.close_button.setToolTip(tr("关闭检查器"))
         self.tab_strip.retranslate_ui()
         for i, tid in enumerate(self._tab_ids):

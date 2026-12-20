@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 import re
 from .builder import build_geometry, build_multi_job_input, parity_ok, split_post_geometry_blocks
-from .data import basis_covers, method_is_composite
+from .data import method_is_composite
 from .memory import save_file_job_memory
 from .templates import render_raw_template, strip_geometry_from_inp
 from modules.job_submit.form_rules import _GEOM_PLACEHOLDER_RE
@@ -26,6 +26,8 @@ class SubmissionMixin:
             if "# <<< TEMPLATE_GEOMETRY >>>" in summary:
                 return render_raw_template(summary, self._jobs[0], self.structure)
             geom = build_geometry(self._jobs[0], self.structure)
+            if re.search(r"(?im)^\s*%compound\b",summary):
+                return "\n".join(geom)+"\n\n"+summary.rstrip()+"\n"
             pre_s, post_s = split_post_geometry_blocks(summary)
             assembled = pre_s + "\n\n" + "\n".join(geom)
             if post_s:
@@ -53,13 +55,53 @@ class SubmissionMixin:
                 expanded = expanded + "\n\n" + geom0
         return expanded + "\n"
 
-    def _validate_all_jobs(self) -> bool:
+    def _validate_all_jobs(self, *, check_basis=True) -> bool:
+        from core.i18n import tr
+        from PySide6.QtWidgets import QMessageBox
         if getattr(self, "_echo_conflict", False):
             from PySide6.QtWidgets import QMessageBox
             from core.i18n import tr
             QMessageBox.warning(self, tr("请核对原文"), tr("无法无损同步。请手动编辑原文，或重新同步以按表单生成。"))
             return False
         self._sync_active_job()
+        from .method_catalog import issue
+        if check_basis:
+            for idx, cfg in enumerate(self._jobs):
+                method = cfg.get("method","")
+                from .builder import n_electrons
+                electrons = n_electrons(self.structure["symbols"],cfg.get("charge",0))
+                reason = issue(method, self.current_orca_version(), dict(cfg,total_electrons=electrons))
+                if method=="WB97M(2)" and len(self._jobs)>1:
+                    reason = tr("请单独提交 ωB97M(2) 两步单点模板。")
+                if reason:
+                    QMessageBox.warning(self, tr("计算方法"), reason)
+                    self._tabs.set_current("method", emit=True)
+                    return False
+        from .mixed_basis import summary_error
+        for idx, cfg in enumerate(self._jobs):
+            error = summary_error(cfg, self.structure, idx, self.current_orca_version())
+            if error:
+                from PySide6.QtWidgets import QMessageBox
+                from core.i18n import tr
+                if idx != self._active_job_idx:
+                    self._active_job_idx = idx
+                    self._rebuild_job_selector()
+                    self._load_job_into_controls(cfg)
+                self._tabs.set_current("method", emit=True)
+                QMessageBox.warning(self, tr("第 {n} 步 · 基组", n=idx+1), error)
+                self.custom_button.setFocus()
+                return False
+        if check_basis and self._summary_user_edited:
+            from .basis_advice import input_issues
+            if problem := input_issues(self._final_text(), self.current_orca_version()):
+                from PySide6.QtWidgets import QMessageBox
+                from core.i18n import tr
+                step, detail = problem
+                self._tabs.set_current("method", emit=True)
+                QMessageBox.warning(self, tr("第 {n} 步 · 方法与基组", n=step), detail)
+                self.summary_edit.setFocus()
+                return False
+            check_basis = False
         for idx, cfg in enumerate(self._jobs):
             from .keyword_parameters import inline_parameters
             if not inline_parameters(cfg.get("extra_keywords") or "")[2]:
@@ -78,14 +120,21 @@ class SubmissionMixin:
                 self._validate_charge_mult()
                 return False
             basis = cfg.get("basis") or ""
-            if basis and not method_is_composite(str(cfg.get("method") or "")) and not cfg.get("custom_basis"):
-                ok, _missing = basis_covers(basis, self.structure["symbols"])
-                if not ok:
+            if check_basis and basis and not method_is_composite(str(cfg.get("method") or "")):
+                from .basis_advice import effective, explanation, issues
+                groups = effective(self.structure["symbols"], cfg.get("custom_basis"))
+                errors, _ = issues(basis, groups, self.current_orca_version())
+                if errors:
+                    from PySide6.QtWidgets import QMessageBox
+                    from core.i18n import tr
                     if idx != self._active_job_idx:
                         self._active_job_idx = idx
                         self._rebuild_job_selector()
                         self._load_job_into_controls(cfg)
+                    self._tabs.set_current("method", emit=True)
                     self._validate_basis_covers()
+                    QMessageBox.warning(self, tr("第 {n} 步 · 基组", n=idx+1), explanation(errors))
+                    self.basis_combo.setFocus()
                     return False
         return True
 

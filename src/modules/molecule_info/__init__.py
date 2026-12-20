@@ -38,11 +38,15 @@ def compute_bonds(symbols: list[str], coords: np.ndarray, tol: float = 0.45) -> 
     n = len(symbols)
     if n < 2:
         return []
-    rc = np.array([lookup(s)["rcov"] for s in symbols], dtype=np.float64)
-    d = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
-    iu, ju = np.triu_indices(n, k=1)
-    ok = (d[iu, ju] > 0.35) & (d[iu, ju] <= rc[iu] + rc[ju] + tol)
-    return list(zip(iu[ok].tolist(), ju[ok].tolist()))
+    from vendor.orcaview.molecule import guess_bonds_fast
+    # The internal-coordinate panel includes exact upper-bound ties.
+    candidates=guess_bonds_fast(symbols,coords,tol=tol+1.e-9,min_dist=0.349999999)
+    rc=np.asarray([lookup(s)["rcov"] for s in symbols])
+    ids=np.asarray(candidates,dtype=np.intp).reshape(-1,2)
+    i,j=ids.T
+    distances=np.linalg.norm(coords[i]-coords[j],axis=1)
+    valid=(distances>.35)&(distances<=rc[i]+rc[j]+tol)
+    return sorted(zip(i[valid].tolist(),j[valid].tolist()))
 
 
 def bond_length(coords: np.ndarray, i: int, j: int) -> float:
@@ -74,9 +78,10 @@ def dihedral_angle(coords: np.ndarray, i: int, j: int, k: int, l: int) -> float:
     return math.degrees(math.atan2(y, x))
 
 
-def build_redundant_internals(symbols: list[str], coords: np.ndarray) -> dict[str, list[dict]]:
+def build_redundant_internals(symbols: list[str], coords: np.ndarray, *, bonds=None) -> dict[str, list[dict]]:
     """生成完整冗余内坐标集合：键长 B(i,j)、键角 A(i,j,k)、二面角 D(i,j,k,l)。"""
-    bonds = compute_bonds(symbols, coords)
+    if bonds is None:
+        bonds = compute_bonds(symbols, coords)
     adj: dict[int, list[int]] = {i: [] for i in range(len(symbols))}
     for i, j in bonds:
         adj[i].append(j)
@@ -503,8 +508,8 @@ class MoleculeInfoWidget(QWidget):
         # 页 2：冗余内坐标（支持键长 B / 键角 A / 二面角 D 全量编辑并回写 3D）
         ric_page = QWidget()
         rl = QVBoxLayout(ric_page)
-        self.tbl_ric = QTableWidget(0, 4)
-        self.tbl_ric.setHorizontalHeaderLabels(["类型", "原子序号 (1-based)", "当前值", "单位"])
+        self.tbl_ric = ValueTable(4)
+        self.tbl_ric.set_header_sources([tr("类型"),tr("原子序号 (1-based)"),tr("当前值"),tr("单位")])
         self.tbl_ric.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.tbl_ric.setSelectionBehavior(QTableWidget.SelectRows)
         self.tbl_ric.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -626,17 +631,18 @@ class MoleculeInfoWidget(QWidget):
             self._refresh_bo()
 
     def _refresh_ric(self):
-        ric = build_redundant_internals(self._symbols, self._coords)
+        ric = build_redundant_internals(self._symbols, self._coords,bonds=self._bonds)
         all_rows = ric["bonds"] + ric["angles"] + ric["dihedrals"]
         self._ric_rows = all_rows
-        self.tbl_ric.setRowCount(len(all_rows))
-        type_cn = {"B": "键长 B", "A": "键角 A", "D": "二面角 D"}
-        for r_idx, row in enumerate(all_rows):
-            atoms_str = " - ".join(f"{a + 1}({self._symbols[a]})" for a in row["atoms"])
-            for c, txt in enumerate((type_cn[row["type"]], atoms_str, f"{row['value']:.4f}", row["unit"])):
-                it = QTableWidgetItem(txt)
-                it.setTextAlignment(Qt.AlignCenter)
-                self.tbl_ric.setItem(r_idx, c, it)
+        def factory(i):
+            row=all_rows[i]
+            name={"B":tr("键长 B"),"A":tr("键角 A"),"D":tr("二面角 D")}[row["type"]]
+            names=" - ".join(f"{a+1}({self._symbols[a]})" for a in row["atoms"])
+            cells=[QTableWidgetItem(value) for value in (name,names,f"{row['value']:.4f}",row["unit"])]
+            for cell in cells:
+                cell.setTextAlignment(Qt.AlignCenter)
+            return cells
+        self.tbl_ric.replace_rows(len(all_rows),factory)
 
     def _on_ric_row_selected(self, row: int, _col: int, _prev_r: int, _prev_c: int):
         rows = getattr(self, "_ric_rows", [])
@@ -646,17 +652,17 @@ class MoleculeInfoWidget(QWidget):
         t = entry["type"]
         self.spin_len.blockSignals(True)
         if t == "B":
-            self.lbl_edit_kind.setText("目标键长 (Å)")
+            self.lbl_edit_kind.setText(tr("目标键长 (Å)"))
             self.spin_len.setRange(0.3, 10.0)
             self.spin_len.setSingleStep(0.05)
             self.spin_len.setDecimals(4)
         elif t == "A":
-            self.lbl_edit_kind.setText("目标键角 (°)")
+            self.lbl_edit_kind.setText(tr("目标键角 (°)"))
             self.spin_len.setRange(1.0, 179.9)
             self.spin_len.setSingleStep(1.0)
             self.spin_len.setDecimals(2)
         else:
-            self.lbl_edit_kind.setText("目标二面角 (°)")
+            self.lbl_edit_kind.setText(tr("目标二面角 (°)"))
             self.spin_len.setRange(-180.0, 180.0)
             self.spin_len.setSingleStep(5.0)
             self.spin_len.setDecimals(2)
@@ -686,6 +692,7 @@ class MoleculeInfoWidget(QWidget):
             self._coords = set_dihedral_angle(
                 self._coords, i, j, k, l, val, move_fragment=True, bonds=self._bonds,
             )
+        self._bonds=compute_bonds(self._symbols,self._coords)
         self._refresh_ric()
         if 0 <= row_idx < self.tbl_ric.rowCount():
             self.tbl_ric.selectRow(row_idx)

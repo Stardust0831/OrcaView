@@ -6,6 +6,40 @@ from core.cancellation import cancellation_scope
 import numpy as np
 
 from core import settings
+from collections import OrderedDict
+from threading import RLock
+import weakref
+from .cache import volume_budget
+
+_volumes = OrderedDict()
+_volume_lock = RLock()
+
+
+def _trim_volumes(owner,idx):
+    with _volume_lock:
+        key=(id(owner),idx)
+        _volumes[key]=weakref.ref(owner)
+        _volumes.move_to_end(key)
+        used=0
+        limit=volume_budget()
+        for ident,ref in reversed(list(_volumes.items())):
+            obj=ref()
+            if obj is None or getattr(obj,"_closed",False):
+                _volumes.pop(ident,None)
+                continue
+            with obj._cache_lock:
+                value=obj._cache.get(ident[1])
+                if value is None:
+                    _volumes.pop(ident,None)
+                    continue
+                if used+value.nbytes<=limit:
+                    used+=value.nbytes
+                else:
+                    obj._cache.pop(ident[1],None)
+                    if getattr(obj,"_values",None) is value:
+                        obj._values=None
+                    _volumes.pop(ident,None)
+
 from core.i18n import tr
 from .preview_grid import adapt_preview
 from core.tasks import run_in_background
@@ -74,6 +108,7 @@ def _prefetch_frontier_worker(
 
     total = len(targets)
     bg_threads = max(1, min(4, (os.cpu_count() or 4) // 2))
+    disk_snap=owner._disk_cache
     molden_snap = getattr(owner, "molden", None)
     analytic_snap = bool(getattr(owner, "_analytic_normals", True))
     done = 0
@@ -86,7 +121,7 @@ def _prefetch_frontier_worker(
             done += 1
             owner._prog_bridge.prefetched.emit(orb_idx, done, total)
             continue
-        disk_surfs = owner._disk_cache.get_surfaces(orb_idx, grid_snap, iso_snap)
+        disk_surfs = disk_snap.get_surfaces(orb_idx, grid_snap, iso_snap)
         if disk_surfs is not None and _normals_match(disk_surfs, orb_idx, analytic_snap):
             if owner._closed or gen != owner._prefetch_gen:
                 return
@@ -96,7 +131,7 @@ def _prefetch_frontier_worker(
             continue
         vals = owner._get_ram_cache(orb_idx)
         if vals is None:
-            vals = owner._disk_cache.get(orb_idx, grid_snap)
+            vals = disk_snap.get(orb_idx, grid_snap)
         if vals is not None:
             surfs = extract_both(vals, grid_snap, iso_snap)
             del vals
@@ -107,7 +142,7 @@ def _prefetch_frontier_worker(
             )
             if owner._closed or gen != owner._prefetch_gen:
                 return
-            owner._disk_cache.put_surfaces(orb_idx, grid_snap, iso_snap, surfs)
+            disk_snap.put_surfaces(orb_idx, grid_snap, iso_snap, surfs)
             owner._put_surf_cache(orb_idx, iso_snap, surfs, generation=gen)
             done += 1
             owner._prog_bridge.prefetched.emit(orb_idx, done, total)
@@ -145,8 +180,8 @@ def _prefetch_frontier_worker(
             if owner._closed or gen != owner._prefetch_gen:
                 del vals
                 return
-            owner._disk_cache.put_surfaces(orb_idx, grid_snap, iso_snap, surfs)
-            owner._disk_cache.put(orb_idx, grid_snap, vals)
+            disk_snap.put_surfaces(orb_idx, grid_snap, iso_snap, surfs)
+            disk_snap.put(orb_idx, grid_snap, vals)
             del vals
             owner._put_surf_cache(orb_idx, iso_snap, surfs, generation=gen)
             done += 1
@@ -165,19 +200,17 @@ class OrbitalRenderQueue:
     _surface_limit = 96 * 1024 * 1024
 
     @staticmethod
-    def _iso_key(iso: float) -> int:
-        return int(round(float(iso) * 10000.0))
+    def _iso_key(iso: float) -> float:
+        return float(iso)
 
     def _put_ram_cache(self, idx: int, vals: np.ndarray):
-        """仅常驻 ≤2 条（且总计 ≤48 MB）原始体数据网格，避免大分子撑爆内存。"""
+        """Two local volumes at most, with eviction across all live documents."""
         with self._cache_lock:
             self._cache[idx] = vals
             self._cache.move_to_end(idx)
-            max_bytes = 48 * 1024 * 1024
-            while len(self._cache) > 2 or (
-                sum(a.nbytes for a in self._cache.values()) > max_bytes
-            ):
+            while len(self._cache)>2:
                 self._cache.popitem(last=False)
+        _trim_volumes(self,idx)
 
     def _put_surf_cache(self, idx: int, iso: float, surfs: list[Surface], *, generation=None) -> None:
         key = (idx, self._iso_key(iso))
@@ -212,11 +245,13 @@ class OrbitalRenderQueue:
 
     def _start_frontier_prefetch(self):
         """初次打开仅预计算 HOMO-3 至 LUMO+3 共 8 条前线轨道，其余轨道点击时按需渲染。"""
-        if self._closed or self.molden is None or self.evaluator is None:
+        if self._closed or self.molden is None or self.evaluator is None or getattr(self,"_uco_active",False):
             return
         targets = frontier_prefetch_targets(self.molden, below=3, above=3, max_count=8)
         if self._render_busy and self._current in targets:
             targets.remove(self._current)
+        if self.grid.size*4 > min(volume_budget()//3,64<<20):
+            return
         if not targets:
             return
         self._prefetch_gen += 1
@@ -259,6 +294,18 @@ class OrbitalRenderQueue:
     def _refresh_surface(self, *, interactive=False):
         if self._closed or self._current < 0 or not getattr(self, "_orbitals_shown", True):
             return
+        request=(self._current,id(self.grid),self._iso,getattr(self,"_analytic_normals",True),interactive,id(self.evaluator))
+        if getattr(self,"_inflight_key",None)==request and self._pending_render is None and getattr(self,"_inflight_seq",None)==self._eval_seq:
+            return
+        if hasattr(self._disk_cache,"valid") and not self._disk_cache.valid():
+            self._invalidate_render()
+            self._displayed_idx=-1
+            self._present_surfaces([],False)
+            self._end_progress()
+            self.lbl_status.setText(tr("波函数文件已更改，请重新载入。"))
+            self.lbl_status.show()
+            return
+        self._prefetch_gen=getattr(self,"_prefetch_gen",0)+1
         # Invalidate even on an immediate RAM hit. A -> B(cached) -> A must not
         # resurrect the first request, including its coarse preview and progress.
         self._invalidate_render(preview=interactive)
@@ -284,6 +331,8 @@ class OrbitalRenderQueue:
         seq, idx, grid, iso, analytic, preview = self._pending_render
         self._pending_render = None
         self._render_busy = True
+        self._inflight_seq=seq
+        self._inflight_key=(idx,id(grid),iso,analytic,preview,id(self.evaluator))
         if not preview:
             self._prog_bridge.updated.emit(seq, -1, tr("正在准备轨道网格…"))
         evaluator, molecule, disk = self.evaluator, self.molden, self._disk_cache
@@ -298,7 +347,7 @@ class OrbitalRenderQueue:
             same_request = seq == self._eval_seq and iso == self._iso
             same_drag = preview and epoch == self._preview_epoch
             return (not self._closed and (same_request or same_drag) and idx == self._current
-                    and grid is self.grid
+                    and grid is self.grid and self.evaluator is evaluator
                     and getattr(self, "_orbitals_shown", True))
 
         levels = getattr(self, "levels_widget", None)
@@ -357,9 +406,13 @@ class OrbitalRenderQueue:
 
         def done(result, err):
             self._render_busy = False
+            self._inflight_key=None
             if self._closed:
                 return
-            if result and result[0] is not None and grid is self.grid:
+            if hasattr(disk,"valid") and not disk.valid():
+                result=None
+                err=tr("波函数文件已更改，请重新载入。")
+            if result and result[0] is not None and grid is self.grid and evaluator is self.evaluator:
                 self._put_ram_cache(idx, result[0])
             if self._pending_render is not None:
                 if preview and current() and result and result[1] is not None:
@@ -373,7 +426,8 @@ class OrbitalRenderQueue:
                 self.lbl_status.setText(tr("轨道计算失败：{error}", error=err))
                 self.lbl_status.show()
             else:
-                self._values, meshes = result
+                values, meshes = result
+                self._values = self._get_ram_cache(idx) if values is not None else None
                 if not preview:
                     self._put_surf_cache(idx, iso, meshes)
                     self._mark_orbital_cached(idx)

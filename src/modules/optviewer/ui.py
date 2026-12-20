@@ -292,7 +292,7 @@ class _OptPlotCard(QFrame):
         elif self._has_right_widget and w < 325:
             self.lbl_unit.hide()
         else:
-            disp_u = "val/tol" if (u == "value/tol (log)" and w < 265) else u
+            disp_u = "val/tol" if (u.startswith("value/tol") and w < 265) else u
             if self._has_right_widget and w < 388 and u.startswith("|ΔE| · "):
                 disp_u = u.removeprefix("|ΔE| · ")
             self.lbl_unit.setText(disp_u)
@@ -462,6 +462,89 @@ class _ZoomablePlot(QWidget):
         self._xmin, self._xmax, self._ymin, self._ymax = x0, x1, y0, y1
         self._box_rect = None
         self.update()
+
+    def _index_points(self):
+        self._path_key=None
+        self._valid_ids=[i for i in range(len(self.x)) if not hasattr(self,"ratios")
+                         or (i<len(self.ratios) and self.ratios[i] is not None)]
+        self._valid_x=[self.x[i] for i in self._valid_ids]
+        self._monotone=all(a<=b for a,b in zip(self._valid_x,self._valid_x[1:]))
+
+    def _pick_original(self,pos):
+        from bisect import bisect_left,bisect_right
+        r=self._plot_rect()
+        if not r.adjusted(-6,-6,6,6).contains(pos) or not self.x:
+            return None
+        ids=self._valid_ids
+        if self._monotone:
+            a=self._valid_x
+            j=bisect_left(a,self._px_to_x(pos.x()))
+            ids=[ids[bisect_right(a,a[k])-1] for k in (j-1,j) if 0<=k<len(a)]
+        scale=r.width()/max(1.e-9,self._xmax-self._xmin)
+        best,dist=None,26.
+        for i in ids:
+            dx=abs(r.left()+(self.x[i]-self._xmin)*scale-pos.x())
+            if dx<=dist:
+                best,dist=i,dx
+        return best
+
+    def _paint_curve(self,p,path):
+        from PySide6.QtGui import QPixmap
+        dpr=self.devicePixelRatioF()
+        if self.width()*self.height()*dpr*dpr>4000000:
+            p.drawPath(path)
+            return
+        key=(self._path_key,dpr,self.size(),p.pen())
+        if key!=getattr(self,"_stroke_key",None) or self._stroke_path is not path:
+            image=QPixmap(round(self.width()*dpr),round(self.height()*dpr))
+            image.setDevicePixelRatio(dpr)
+            image.fill(Qt.transparent)
+            sub=QPainter(image)
+            sub.setRenderHints(p.renderHints())
+            sub.setPen(p.pen())
+            sub.drawPath(path)
+            sub.end()
+            self._stroke_key,self._stroke_path,self._stroke_image=key,path,image
+        p.drawPixmap(0,0,self._stroke_image)
+
+    def _curve_path(self,r):
+        key=(r,self._xmin,self._xmax,self._ymin,self._ymax,self.log,getattr(self,"_unit",None))
+        if getattr(self,"_path_key",None)==key:
+            return self._path_value
+        sx=r.width()/max(1.e-9,self._xmax-self._xmin)
+        sy=r.height()/max(1.e-9,self._ymax-self._ymin)
+        points=[None]*len(self.x)
+        criterion=hasattr(self,"ratios")
+        for i in self._valid_ids:
+            y=self._y_val(self.ratios[i]) if criterion else self._y_at(i)
+            points[i]=QPointF(r.left()+(self.x[i]-self._xmin)*sx,r.bottom()-(y-self._ymin)*sy)
+        path=QPainterPath()
+        i=0
+        started=False
+        while i<len(points):
+            if points[i] is None:
+                i+=1
+                started=False
+                continue
+            j=i+1
+            if self._monotone and len(points)>2*r.width():
+                col=math.floor(points[i].x())
+                while j<len(points) and points[j] is not None and math.floor(points[j].x())==col:
+                    j+=1
+            indices=range(i,j)
+            if j-i>4:
+                indices=sorted({i,j-1,min(indices,key=lambda k:points[k].y()),
+                                     max(indices,key=lambda k:points[k].y())})
+            for k in indices:
+                if started:
+                    path.lineTo(points[k])
+                else:
+                    path.moveTo(points[k])
+                    started=True
+            i=j
+        self._path_key=key
+        self._path_value=points,path
+        return self._path_value
 
     def _x_to_px(self, x: float) -> float:
         r = self._plot_rect()
@@ -856,6 +939,7 @@ class EnergyPlot(_ZoomablePlot):
         self.hover = None
         self._sync_hover_idx = None
         self.selected = None
+        self._index_points()
         self.reset_view()
 
     def highlight(self, idx: int) -> None:
@@ -926,16 +1010,7 @@ class EnergyPlot(_ZoomablePlot):
         return QPointF(self._x_to_px(float(self.x[i])), self._y_to_px(self._y_at(i)))
 
     def _nearest(self, pos: QPointF) -> int | None:
-        r = self._plot_rect()
-        if not r.adjusted(-6, -6, 6, 6).contains(pos) or not self.x:
-            return None
-        best, best_dx = None, 26.0
-        for i in range(len(self.x)):
-            pt = self._pt(i)
-            dx = abs(pt.x() - pos.x())
-            if dx <= best_dx:
-                best, best_dx = i, dx
-        return best
+        return self._pick_original(pos)
 
     def _on_point_click(self, pos: QPointF) -> None:
         hit = self._nearest(pos)
@@ -999,7 +1074,7 @@ class EnergyPlot(_ZoomablePlot):
             p.setPen(QPen(QColor(T.LINE_STRONG), 1.0, Qt.PenStyle.DashLine))
             p.drawLine(QPointF(r.left(), py0), QPointF(r.right(), py0))
 
-        pts = [self._pt(i) for i in range(n)]
+        pts,path = self._curve_path(r)
 
         if self.selected is not None and 0 <= self.selected < n:
             sx_sel = pts[self.selected].x()
@@ -1008,12 +1083,9 @@ class EnergyPlot(_ZoomablePlot):
                 p.drawLine(QPointF(sx_sel, r.top()), QPointF(sx_sel, r.bottom()))
 
         accent_col = QColor(T.ACCENT)
-        path = QPainterPath(pts[0])
-        for pt in pts[1:]:
-            path.lineTo(pt)
         p.setPen(QPen(accent_col, 1.65, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawPath(path)
+        self._paint_curve(p,path)
 
         if self.kind in ("irc", "neb") and isinstance(self.ts_index, int) and 0 <= self.ts_index < n:
             tp = pts[self.ts_index]
@@ -1093,6 +1165,7 @@ class CriterionPlot(_ZoomablePlot):
         self.targets: list[float | None] = []
         self.conv_flags: list[bool | None] = []
         self.ratios: list[float | None] = []
+        self.log = True
         self.log_floor = 1e-4
         self.converged = False
         self.selected: int | None = None
@@ -1112,10 +1185,11 @@ class CriterionPlot(_ZoomablePlot):
             else:
                 self.ratios.append(None)
         pos = [rv for rv in self.ratios if rv is not None and rv > 0]
-        self.log_floor = max(1e-6, (min(pos) / 4.0) if pos else 1e-3)
+        self.log_floor = min(1e-3, max(1e-300, min(pos) / 4.0)) if pos else 1e-3
         self.hover = None
         self._sync_hover_idx = None
         self.selected = None
+        self._index_points()
         self.reset_view()
 
     def highlight(self, idx: int) -> None:
@@ -1126,6 +1200,8 @@ class CriterionPlot(_ZoomablePlot):
         return any(rv is not None for rv in self.ratios)
 
     def _y_val(self, ratio: float) -> float:
+        if not self.log:
+            return ratio
         return math.log10(ratio if ratio > 0 else self.log_floor)
 
     def _compute_default_view(self):
@@ -1135,6 +1211,8 @@ class CriterionPlot(_ZoomablePlot):
         lo, hi = float(min(self.x)), float(max(self.x))
         pad_x = (hi - lo) * 0.06 or 0.5
         xmin, xmax = lo - pad_x, hi + pad_x
+        if not self.log:
+            return xmin, xmax, 0.0, max(1.0, max(valid_ys)) * 1.08
         ymin = min(min(valid_ys), 0.0) - 0.35
         ymax = max(max(valid_ys), 0.0) + 0.35
         if ymax - ymin < 0.8:
@@ -1148,18 +1226,7 @@ class CriterionPlot(_ZoomablePlot):
         return QPointF(self._x_to_px(float(self.x[i])), self._y_to_px(self._y_val(rv)))
 
     def _nearest(self, pos: QPointF) -> int | None:
-        r = self._plot_rect()
-        if not r.adjusted(-6, -6, 6, 6).contains(pos) or not self.x:
-            return None
-        best, best_dx = None, 26.0
-        for i in range(len(self.x)):
-            pt = self._pt(i)
-            if pt is None:
-                continue
-            dx = abs(pt.x() - pos.x())
-            if dx <= best_dx:
-                best, best_dx = i, dx
-        return best
+        return self._pick_original(pos)
 
     def _on_point_click(self, pos: QPointF) -> None:
         hit = self._nearest(pos)
@@ -1181,6 +1248,7 @@ class CriterionPlot(_ZoomablePlot):
 
     def clone_for_popout(self):
         c = CriterionPlot(self.title, wheel_needs_ctrl=False)
+        c.log = self.log
         c.set_data(self.x, self.values, self.targets, self.conv_flags, converged=self.converged)
         c.selected = self.selected
         c.stepClicked.connect(self.stepClicked.emit)
@@ -1199,18 +1267,22 @@ class CriterionPlot(_ZoomablePlot):
             return
 
         n = len(self.x)
-        self._draw_log_y_axes(p, r)
+        if self.log:
+            self._draw_log_y_axes(p, r)
+        else:
+            self._draw_linear_y_axes(p, r)
         self._draw_int_x_axes(p, r, int(max(1, max(self.x))))
 
         p.save()
         p.setClipRect(r)
 
-        if self._ymin <= 0.0 <= self._ymax:
-            py_th = self._y_to_px(0.0)
+        threshold = self._y_val(1.0)
+        if self._ymin <= threshold <= self._ymax:
+            py_th = self._y_to_px(threshold)
             p.setPen(QPen(_rgba(T.WARNING, 205), 1.15, Qt.PenStyle.DashLine))
             p.drawLine(QPointF(r.left(), py_th), QPointF(r.right(), py_th))
 
-        pts = [self._pt(i) for i in range(n)]
+        pts,path = self._curve_path(r)
 
         if self.selected is not None and 0 <= self.selected < n and pts[self.selected] is not None:
             sx_sel = pts[self.selected].x()
@@ -1218,21 +1290,10 @@ class CriterionPlot(_ZoomablePlot):
                 p.setPen(QPen(_COL_SEL_DASH, 1.05, Qt.PenStyle.DashLine))
                 p.drawLine(QPointF(sx_sel, r.top()), QPointF(sx_sel, r.bottom()))
 
-        path = QPainterPath()
-        started = False
-        for pt in pts:
-            if pt is None:
-                started = False
-                continue
-            if not started:
-                path.moveTo(pt)
-                started = True
-            else:
-                path.lineTo(pt)
         line_col = QColor(T.TEXT_2)
         p.setPen(QPen(line_col, 1.45, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawPath(path)
+        self._paint_curve(p,path)
 
         if n <= 80:
             rad = 2.7 if n <= 28 else 2.0
@@ -1533,10 +1594,14 @@ class OptViewerWidget(QWidget):
                 self._card_energy.set_unit("kcal/mol" if u == "kcal" else "Eh")
             else:
                 self._card_energy.set_unit("|ΔE| · kcal/mol" if u == "kcal" else "Eh")
+                for key, plot in self.criterion_plots.items():
+                    plot.log = u == "kcal"
+                    plot.reset_view()
+                    self.criterion_cards[key].set_unit("value/tol (lg)" if plot.log else "value/tol")
             self._refresh_card_readouts()
 
         e_opts = ([("kcal", "ΔE kcal"), ("eh", "Eh")] if self.is_path else
-                  [("kcal", "Log"), ("eh", "Linear")])
+                  [("kcal", "lg"), ("eh", "Linear")])
         self._energy_switcher, _ = _make_pill_switcher(e_opts, _on_energy_unit, container)
         e_raw_title = {
             "irc": "IRC 路径",
@@ -1556,7 +1621,7 @@ class OptViewerWidget(QWidget):
         for key, raw_title in CRITERION_SPECS:
             cp = CriterionPlot(raw_title)
             cp.stepClicked.connect(self._on_step_clicked)
-            card = _OptPlotCard(raw_title, cp, unit="value/tol (log)", parent=container)
+            card = _OptPlotCard(raw_title, cp, unit="value/tol (lg)", parent=container)
             self.criterion_plots[key] = cp
             self.criterion_cards[key] = card
             self._charts_lay.addWidget(card)

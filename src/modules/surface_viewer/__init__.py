@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
-from core import ui_tokens as T
+from core import ui_tokens as T, esp
 from core.i18n import attach_retranslator, tr
 from display.ui_kit import (
     GhostButton, SecondaryButton, SegmentedControl, ToggleSwitch, make_font,
@@ -28,61 +28,31 @@ MODULE_INFO = {
 }
 
 SURFACE_TYPES: tuple[tuple[str, str], ...] = (
-    ("none", tr("无表面")),
-    ("esp", tr("静电势表面")),
-    ("vdw", tr("范德华表面")),
-    ("sas", tr("溶剂可及表面")),
-    ("ses", tr("溶剂排除表面")),
-    ("density", tr("电子密度与差分密度")),
+    ("none", tr("无表面", _lang="zh_CN")),
+    ("esp", tr("静电势表面", _lang="zh_CN")),
+    ("vdw", tr("范德华表面", _lang="zh_CN")),
+    ("sas", tr("溶剂可及表面", _lang="zh_CN")),
+    ("ses", tr("溶剂排除表面", _lang="zh_CN")),
+    ("density", tr("电子密度与差分密度", _lang="zh_CN")),
 )
 
 SURFACE_QUALITY_TIERS: tuple[tuple[str, str], ...] = (
-    ("coarse", tr("流畅")),
-    ("medium", tr("标准")),
-    ("fine", tr("精细")),
-    ("ultra", tr("极细")),
+    ("coarse", tr("流畅", _lang="zh_CN")),
+    ("medium", tr("标准", _lang="zh_CN")),
+    ("fine", tr("精细", _lang="zh_CN")),
+    ("ultra", tr("极细", _lang="zh_CN")),
 )
 
-SURFACE_STYLES: tuple[tuple[str, str], ...] = (
-    ("edgy_glass", tr("轮廓玻璃")),
-    ("fresnel_glass", tr("玻璃菲涅尔")),
-    ("translucent", tr("柔和半透明")),
-    ("glass_bubble", tr("通透泡泡")),
-    ("glossy", tr("经典亮釉")),
-    ("soft_glossy", tr("柔和清漆")),
-    ("velvet_matte", tr("丝绒哑光")),
-    ("wireframe", tr("网格线框")),
-)
+# Material, opacity, show skeleton. The colour map is independent. Style changes never change the field.
+SURFACE_STYLES = {
+    "scientific": (tr("柔光", _lang="zh_CN"), 100, False),
+    "esp_glass": (tr("透视", _lang="zh_CN"), 67, True),
+    "esp_spectrum": (tr("亮釉", _lang="zh_CN"), 78, True),
+    "raw": (tr("原色", _lang="zh_CN"), 100, False),
+    "wireframe": (tr("线框", _lang="zh_CN"), 78, True),
+}
 
-ESP_COLORMAP_OPTIONS: tuple[tuple[str, str], ...] = (
-    ("bwr", tr("红白蓝")),
-    ("turbo", tr("彩虹渐变")),
-    ("rdbu", tr("经典红蓝")),
-)
-
-ESP_QUICK_PRESETS: tuple[tuple[str, str, dict | None], ...] = (
-    ("", "自定义 / 独立混搭", None),
-    ("e1_bwr_edgy", "E1 BWR 轮廓玻璃 ±0.03", {
-        "kind": "esp", "style": "edgy_glass", "colormap": "bwr",
-        "esp_vmax": 0.03, "opacity": 0.70, "skeleton": "goodsell",
-    }),
-    ("e2_bwr_trans", "E2 BWR 柔和半透明 ±0.03", {
-        "kind": "esp", "style": "translucent", "colormap": "bwr",
-        "esp_vmax": 0.03, "opacity": 0.80, "skeleton": "slim_cpk",
-    }),
-    ("e4_turbo_edgy", "E4 Turbo 彩虹玻璃 ±0.06", {
-        "kind": "esp", "style": "edgy_glass", "colormap": "turbo",
-        "esp_vmax": 0.06, "opacity": 0.73, "skeleton": "mono_silver",
-    }),
-    ("e5_bwr_bubble", "E5 BWR 通透泡泡 ±0.03", {
-        "kind": "esp", "style": "glass_bubble", "colormap": "bwr",
-        "esp_vmax": 0.03, "opacity": 0.48, "skeleton": "motong",
-    }),
-    ("e7_bwr_wire", "E7 BWR 网格线框 ±0.03", {
-        "kind": "esp", "style": "wireframe", "colormap": "bwr",
-        "esp_vmax": 0.03, "opacity": 0.85, "skeleton": "goodsell",
-    }),
-)
+ESP_COLORMAP_OPTIONS = (("bwr", tr("红白蓝", _lang="zh_CN")), ("turbo", tr("彩虹渐变", _lang="zh_CN")), ("rdbu", tr("经典红蓝", _lang="zh_CN")))
 
 _CMAP_GRADIENTS: dict[str, str] = {
     "bwr": (
@@ -108,20 +78,19 @@ _CMAP_GRADIENTS: dict[str, str] = {
 @dataclass
 class SurfaceConfig:
     kind: str = "none"
-    quality: str = "fine"
-    opacity: float = 0.68
+    quality: str = esp.QUALITY
+    opacity: float = esp.OPACITY
     probe_radius: float = 1.40
-    isovalue: float = 0.001
+    isovalue: float = esp.ISO
     show_surface: bool = True
-    style: str = "edgy_glass"
+    style: str = esp.STYLE
     colormap: str = "bwr"
-    esp_vmax: float = 0.0
     show_extrema: bool = False
     skeleton_preset: str = ""
 
 
 class SurfaceControlWidget(QWidget):
-    """原位分子表面控制卡片（支持 8 套表面材质 × 骨架预设独立混搭、ESP 色带/范围/极值点与透明出图）。"""
+    """分子表面与独立渲染设置。"""
 
     config_changed = Signal(object)  # SurfaceConfig
     atoms_visibility_changed = Signal(bool)
@@ -132,8 +101,8 @@ class SurfaceControlWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.cfg = SurfaceConfig()
-        self._syncing = False
-        self.setMinimumWidth(256)
+        self._syncing = True
+        self.setMinimumWidth(314)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(f"""
             SurfaceControlWidget {{ background-color: transparent; }}
@@ -152,9 +121,24 @@ class SurfaceControlWidget(QWidget):
                 font-weight: 600;
             }}
         """)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(8)
+        from PySide6.QtWidgets import QScrollArea
+        shell=QHBoxLayout(self)
+        shell.setContentsMargins(0,0,0,0)
+        self.scroll = QScrollArea(self)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        shell.setSpacing(0)
+        self.more = QScrollArea(self)
+        self.more.setWidgetResizable(True)
+        self.more.setFrameShape(QFrame.NoFrame)
+        self.more.hide()
+        shell.addWidget(self.more)
+        shell.addWidget(self.scroll, 1)
+        body=QWidget()
+        self.scroll.setWidget(body)
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(4)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         self.combo_kind = QComboBox(self)
@@ -174,6 +158,8 @@ class SurfaceControlWidget(QWidget):
         type_grid.setSpacing(6)
         type_grid.setColumnStretch(0, 1)
         type_grid.setColumnStretch(1, 1)
+        type_grid.setColumnStretch(2, 1)
+        type_grid.setColumnStretch(3, 1)
         self._cards: dict[str, QPushButton] = {}
         for index, key in enumerate(("esp", "vdw", "sas", "ses")):
             button = QPushButton(key.upper(), self)
@@ -182,9 +168,26 @@ class SurfaceControlWidget(QWidget):
             button.setFixedHeight(30)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda checked=False, kind=key: self._on_card_click(kind))
-            type_grid.addWidget(button, index // 2, index % 2)
+            type_grid.addWidget(button, 0, index)
             self._cards[key] = button
         layout.addLayout(type_grid)
+        from .field_controls import FieldControls
+        self.fields = FieldControls(self)
+        layout.addWidget(self.fields)
+        from .render_controls import RenderControls
+        self.fields.details = QWidget()
+        self.more.setWidget(self.fields.details)
+        advanced = QVBoxLayout(self.fields.details)
+        advanced.setAlignment(Qt.AlignTop)
+        advanced.setSpacing(5)
+        advanced.setContentsMargins(6, 0, 6, 8)
+        self.lighting = RenderControls(self)
+        advanced.addWidget(self.lighting)
+        self.fields.advanced.toggled.connect(self._expand)
+        from display.ui_kit import draw_line_icon
+        self.fields.advanced.setIcon(draw_line_icon("chevron_left", 12, T.TEXT_2))
+        self._extra_width = 0
+        self._extra_left = 0
 
         self._seg_q = SegmentedControl(
             [(key, tr(label)) for key, label in SURFACE_QUALITY_TIERS], self, compact=True
@@ -193,6 +196,8 @@ class SurfaceControlWidget(QWidget):
         self._seg_q.set_current(self.cfg.quality, emit=False)
         self._seg_q.currentChanged.connect(self._on_seg_q)
         layout.addWidget(self._seg_q)
+        layout.addWidget(self.fields.actions)
+        layout.addWidget(self.fields.backend_notice)
 
         self._row_labels: list[tuple[QLabel, str]] = []
 
@@ -200,30 +205,19 @@ class SurfaceControlWidget(QWidget):
             r = QHBoxLayout()
             r.setSpacing(6)
             lb = QLabel(tr(label_text), self)
-            lb.setFixedWidth(52)
+            lb.setMinimumWidth(54)
             lb.setStyleSheet(f"color: {T.TEXT_2}; font-size: 11px;")
             self._row_labels.append((lb, label_text))
             r.addWidget(lb)
             return r
 
-        # 一键 ESP 科研预设（E1~E7）
-        preset_row = _make_row("预设")
-        self.combo_preset = QComboBox(self)
-        self.combo_preset.setFixedHeight(28)
-        for pkey, plbl, _spec in ESP_QUICK_PRESETS:
-            self.combo_preset.addItem(tr(plbl), pkey)
-        self.combo_preset.currentIndexChanged.connect(self._on_quick_preset)
-        preset_row.addWidget(self.combo_preset, 1)
-        layout.addLayout(preset_row)
-
-        # 独立混搭：表面材质 × 分子骨架
-        style_row = _make_row("材质")
+        style_row = _make_row("样式")
         self.combo_style = QComboBox(self)
         self.combo_style.setFixedHeight(28)
-        for skey, slbl in SURFACE_STYLES:
+        for skey, (slbl, *_) in SURFACE_STYLES.items():
             self.combo_style.addItem(tr(slbl), skey)
         self.combo_style.setCurrentIndex(max(0, self.combo_style.findData(self.cfg.style)))
-        self.combo_style.currentIndexChanged.connect(self._emit)
+        self.combo_style.currentIndexChanged.connect(self._style_changed)
         style_row.addWidget(self.combo_style, 1)
         layout.addLayout(style_row)
 
@@ -239,7 +233,10 @@ class SurfaceControlWidget(QWidget):
                 self.combo_skeleton.setItemData(self.combo_skeleton.count() - 1, tr(sk_spec["tip"]), Qt.ItemDataRole.ToolTipRole)
         self.combo_skeleton.currentIndexChanged.connect(self._emit)
         skel_row.addWidget(self.combo_skeleton, 1)
-        layout.addLayout(skel_row)
+        advanced.addLayout(skel_row)
+        advanced.addWidget(self.fields.range_method)
+        advanced.addWidget(self.fields.lock)
+        advanced.addWidget(self.fields.gpu)
 
         # ESP 色带与 ±vmax 范围
         cmap_row = _make_row("色带")
@@ -251,21 +248,8 @@ class SurfaceControlWidget(QWidget):
         self.combo_cmap.currentIndexChanged.connect(self._on_cmap_changed)
         cmap_row.addWidget(self.combo_cmap, 1)
         layout.addLayout(cmap_row)
-
-        vmax_row = _make_row("范围")
-        self.spin_vmax = QDoubleSpinBox(self)
-        self.spin_vmax.setFixedHeight(28)
-        self.spin_vmax.setDecimals(3)
-        self.spin_vmax.setRange(0.0, 1.0)
-        self.spin_vmax.setSingleStep(0.005)
-        self.spin_vmax.setSpecialValueText(tr("自动 (98%)"))
-        self.spin_vmax.setPrefix("±")
-        self.spin_vmax.setSuffix(" a.u.")
-        self.spin_vmax.setValue(self.cfg.esp_vmax)
-        self.spin_vmax.setToolTip(tr("ESP 色标截断范围 ±vmax（0 表示自动 98% 分位；BWR 常用 ±0.03，Turbo 常用 ±0.06）"))
-        self.spin_vmax.valueChanged.connect(self._emit)
-        vmax_row.addWidget(self.spin_vmax, 1)
-        layout.addLayout(vmax_row)
+        layout.addWidget(self.fields.display)
+        layout.addWidget(self.fields.bounds)
 
         opacity_row = _make_row("不透明")
         self.slider_op = QSlider(Qt.Orientation.Horizontal, self)
@@ -290,6 +274,8 @@ class SurfaceControlWidget(QWidget):
         self.spin_probe.setValue(self.cfg.probe_radius)
         self.spin_probe.valueChanged.connect(self._emit)
         probe_row.addWidget(self.spin_probe, 1)
+        self._probe_row = probe_row
+        self._cmap_row = cmap_row
         layout.addLayout(probe_row)
 
         switches = QHBoxLayout()
@@ -303,7 +289,7 @@ class SurfaceControlWidget(QWidget):
         self.chk_atoms.toggled.connect(self.atoms_visibility_changed.emit)
         switches.addWidget(self.chk_atoms, 1)
         self.chk_extrema = ToggleSwitch(tr("极值"), self)
-        self.chk_extrema.setToolTip(tr("标记 ESP 表面全局极大（蓝）/极小（红）静电势点"))
+        self.chk_extrema.setToolTip(tr("标记全局极值，颜色与电势图例一致"))
         self.chk_extrema.setChecked(self.cfg.show_extrema)
         self.chk_extrema.toggled.connect(self._emit)
         switches.addWidget(self.chk_extrema, 1)
@@ -322,22 +308,27 @@ class SurfaceControlWidget(QWidget):
         legend.addWidget(minus)
         legend.addWidget(self._esp_bar, 1)
         legend.addWidget(plus)
+        self._minus, self._plus = minus, plus
         layout.addLayout(legend)
-
+        layout.addWidget(self.fields.summary)
         actions = QHBoxLayout()
-        actions.setSpacing(5)
+        actions.setSpacing(3)
+        actions.addWidget(self.fields.advanced)
         self._btn_cube = SecondaryButton(".cube", self)
         self._btn_cube.setToolTip(tr("导入外部 .cube 文件，或在 ESP 模式下按需导出当前静电势 .cube 文件"))
         self._btn_cube.clicked.connect(self._on_cube_btn_clicked)
         actions.addWidget(self._btn_cube, 1)
         self.btn_export_png = SecondaryButton(tr("导出图像"), self)
         self.btn_export_png.setToolTip(tr("导出高清图像（可选择格式、分辨率与透明背景）"))
-        self.btn_export_png.clicked.connect(lambda: self.export_image_requested.emit(True))
+        self.btn_export_png.clicked.connect(lambda: self.export_image_requested.emit(False))
         actions.addWidget(self.btn_export_png, 1)
         self.btn_clear = GhostButton(tr("清除"), self)
         self.btn_clear.clicked.connect(lambda: self.combo_kind.setCurrentIndex(0))
         actions.addWidget(self.btn_clear)
+        for btn in (self.fields.advanced, self._btn_cube, self.btn_export_png, self.btn_clear):
+            btn.setStyleSheet(btn.styleSheet() + "QPushButton#" + btn.objectName() + " { padding: 0 6px; }")
         layout.addLayout(actions)
+        self._syncing = False
         self._sync_cards(self.combo_kind.currentData())
 
         self.lbl_status = QLabel(self)
@@ -347,6 +338,9 @@ class SurfaceControlWidget(QWidget):
         self.lbl_status.hide()
         layout.addWidget(self.lbl_status)
         attach_retranslator(self)
+
+    def sizeHint(self):
+        return QSize(350, max(586,min(680,self.scroll.widget().sizeHint().height()+46)))
 
     def _on_cube_btn_clicked(self) -> None:
         if self.combo_kind.currentData() == "esp":
@@ -359,6 +353,10 @@ class SurfaceControlWidget(QWidget):
         self.open_cube_requested.emit()
 
     def on_language_changed(self) -> None:
+        self.lighting.translate()
+        self.fields.advanced.setText(tr("其他设置"))
+        self.fields.set_notice(self.fields._file_state)
+        self.fields.show_result(self.fields.result)
         self._seg_q.setAccessibleName(tr("网格精细度"))
         for key, label in SURFACE_QUALITY_TIERS:
             self._seg_q.set_item_label(key, tr(label))
@@ -370,10 +368,7 @@ class SurfaceControlWidget(QWidget):
                 self.combo_q.setItemText(i, tr(label))
         for lb, zh in self._row_labels:
             lb.setText(tr(zh))
-        for i, (_pkey, plbl, _spec) in enumerate(ESP_QUICK_PRESETS):
-            if i < self.combo_preset.count():
-                self.combo_preset.setItemText(i, tr(plbl))
-        for i, (_skey, slbl) in enumerate(SURFACE_STYLES):
+        for i, (slbl, *_) in enumerate(SURFACE_STYLES.values()):
             if i < self.combo_style.count():
                 self.combo_style.setItemText(i, tr(slbl))
         if self.combo_skeleton.count() > 0:
@@ -386,12 +381,10 @@ class SurfaceControlWidget(QWidget):
         for i, (_ckey, clbl) in enumerate(ESP_COLORMAP_OPTIONS):
             if i < self.combo_cmap.count():
                 self.combo_cmap.setItemText(i, tr(clbl))
-        self.spin_vmax.setSpecialValueText(tr("自动 (98%)"))
-        self.spin_vmax.setToolTip(tr("ESP 色标截断范围 ±vmax（0 表示自动 98% 分位；BWR 常用 ±0.03，Turbo 常用 ±0.06）"))
         self.chk_surface.setText(tr("表面"))
         self.chk_atoms.setText(tr("原子"))
         self.chk_extrema.setText(tr("极值"))
-        self.chk_extrema.setToolTip(tr("标记 ESP 表面全局极大（蓝）/极小（红）静电势点"))
+        self.chk_extrema.setToolTip(tr("标记全局极值，颜色与电势图例一致"))
         self._btn_cube.setToolTip(tr("导入外部 .cube 体积数据文件"))
         self.btn_export_png.setText(tr("导出图像"))
         self.btn_export_png.setToolTip(tr("导出高清图像（可选择格式、分辨率与透明背景）"))
@@ -401,14 +394,13 @@ class SurfaceControlWidget(QWidget):
         self,
         *,
         kind: str = "none",
-        quality: str = "fine",
-        opacity: float = 0.68,
+        quality: str = esp.QUALITY,
+        opacity: float = esp.OPACITY,
         probe_radius: float = 1.40,
         show_surface: bool = True,
         show_atoms: bool = True,
-        style: str = "edgy_glass",
+        style: str = esp.STYLE,
         colormap: str = "bwr",
-        esp_vmax: float = 0.0,
         show_extrema: bool = False,
         skeleton_preset: str = "",
     ) -> None:
@@ -421,6 +413,8 @@ class SurfaceControlWidget(QWidget):
             if iq >= 0:
                 self.combo_q.setCurrentIndex(iq)
             self._seg_q.set_current(quality, emit=False)
+            if style not in SURFACE_STYLES:
+                style = "esp_glass" if opacity < .99 else "scientific"
             ist = self.combo_style.findData(style)
             if ist >= 0:
                 self.combo_style.setCurrentIndex(ist)
@@ -431,7 +425,7 @@ class SurfaceControlWidget(QWidget):
             isk = self.combo_skeleton.findData(skeleton_preset)
             if isk >= 0:
                 self.combo_skeleton.setCurrentIndex(isk)
-            self.spin_vmax.setValue(float(esp_vmax))
+            self.lighting.load(self.combo_style.currentData())
             self.slider_op.setValue(int(round(opacity * 100)))
             self.lbl_op.setText(f"{self.slider_op.value()}%")
             self.spin_probe.setValue(probe_radius)
@@ -460,37 +454,52 @@ class SurfaceControlWidget(QWidget):
         for k, card in self._cards.items():
             card.setChecked(k == kind)
         self.btn_clear.setEnabled(kind != "none")
+        enabled = kind=="esp"
+        for i in range(self._probe_row.count()):
+            self._probe_row.itemAt(i).widget().setVisible(kind in ("sas","ses"))
+        for i in range(self._cmap_row.count()):
+            self._cmap_row.itemAt(i).widget().setVisible(enabled)
+        for w in (self.fields,self.fields.display,self.fields.summary,self.fields.actions,
+                  self.chk_extrema,self._minus,self._plus,self._esp_bar):
+            w.setVisible(enabled)
+        self.fields._visibility()
 
-    def _on_quick_preset(self, _idx: int) -> None:
+    def _expand(self, on):
+        from display.ui_kit import draw_line_icon
+        host = self.window()
+        screen = host.screen().availableGeometry()
+        if on:
+            width = min(288, max(180, screen.width() - host.width()))
+            self._extra_width = min(width, max(0, screen.width() - host.width()))
+            self._extra_left = min(self._extra_width, max(0, host.x() - screen.left()))
+            self.more.setFixedWidth(width)
+            self.more.show()
+            host.setGeometry(host.x()-self._extra_left, host.y(),
+                             host.width()+self._extra_width, host.height())
+        else:
+            self.more.hide()
+            target = host.width()-self._extra_width
+            host.setGeometry(min(screen.right()-target+1, host.x()+self._extra_left),
+                             host.y(), target, host.height())
+        self.fields.advanced.setIcon(draw_line_icon("chevron_right" if on else "chevron_left", 12, T.TEXT_2))
+
+    def _style_changed(self, *_):
         if self._syncing:
             return
-        key = str(self.combo_preset.currentData() or "")
-        spec = next((cfg for k, _lbl, cfg in ESP_QUICK_PRESETS if k == key), None)
-        if not spec:
+        style = self.combo_style.currentData()
+        if style not in SURFACE_STYLES:
             return
         self._syncing = True
         try:
-            ik = self.combo_kind.findData(spec.get("kind", "esp"))
-            if ik >= 0:
-                self.combo_kind.setCurrentIndex(ik)
-            ist = self.combo_style.findData(spec.get("style", "edgy_glass"))
-            if ist >= 0:
-                self.combo_style.setCurrentIndex(ist)
-            cm = spec.get("colormap", "bwr")
-            icm = self.combo_cmap.findData(cm)
-            if icm >= 0:
-                self.combo_cmap.setCurrentIndex(icm)
-            self._esp_bar.setStyleSheet(_CMAP_GRADIENTS.get(cm, _CMAP_GRADIENTS["bwr"]))
-            isk = self.combo_skeleton.findData(spec.get("skeleton", ""))
-            if isk >= 0:
-                self.combo_skeleton.setCurrentIndex(isk)
-            self.spin_vmax.setValue(float(spec.get("esp_vmax", 0.0)))
-            self.slider_op.setValue(int(round(float(spec.get("opacity", 0.70)) * 100)))
-            self.lbl_op.setText(f"{self.slider_op.value()}%")
-            self.chk_surface.setChecked(True)
-            self._sync_cards(str(self.combo_kind.currentData() or "esp"))
+            _, opacity, atoms = SURFACE_STYLES[style]
+            self.lighting.load(style)
+            self.slider_op.setValue(opacity)
+            self.chk_atoms.blockSignals(True)
+            self.chk_atoms.setChecked(atoms)
+            self.chk_atoms.blockSignals(False)
         finally:
             self._syncing = False
+        self.lighting.changed.emit({})
         self._emit()
 
     def _on_cmap_changed(self, _idx: int) -> None:
@@ -514,6 +523,10 @@ class SurfaceControlWidget(QWidget):
         kind = str(self.combo_kind.currentData() or "none")
         self._sync_cards(kind)
         if not self._syncing:
+            if kind=="esp" and self.slider_op.value()==100:
+                self.chk_atoms.blockSignals(True)
+                self.chk_atoms.setChecked(False)
+                self.chk_atoms.blockSignals(False)
             self._emit()
 
     def _on_combo_q(self, _idx: int) -> None:
@@ -528,6 +541,7 @@ class SurfaceControlWidget(QWidget):
             self.combo_q.setCurrentIndex(idx)
 
     def set_status(self, text: str) -> None:
+        self.lbl_status.setTextFormat(Qt.PlainText)
         self.lbl_status.setText(text)
         self.lbl_status.setVisible(bool(text.strip()))
 
@@ -543,9 +557,8 @@ class SurfaceControlWidget(QWidget):
             opacity=self.slider_op.value() / 100.0,
             probe_radius=float(self.spin_probe.value()),
             show_surface=self.chk_surface.isChecked(),
-            style=str(self.combo_style.currentData() or "edgy_glass"),
+            style=str(self.combo_style.currentData() or esp.STYLE),
             colormap=str(self.combo_cmap.currentData() or "bwr"),
-            esp_vmax=float(self.spin_vmax.value()),
             show_extrema=self.chk_extrema.isChecked(),
             skeleton_preset=str(self.combo_skeleton.currentData() or ""),
         )

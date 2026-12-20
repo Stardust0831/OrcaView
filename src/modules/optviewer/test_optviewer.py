@@ -157,6 +157,23 @@ class ParserTests(unittest.TestCase):
         self.assertTrue(res_ts.is_ts)
         self.assertEqual(res_ts.kind, "ts")
 
+    def test_all_axes_share_the_scale(self):
+        from PySide6.QtWidgets import QApplication, QPushButton
+        from modules.optviewer.ui import OptViewerWidget
+        app = QApplication.instance() or QApplication([])
+        panel = OptViewerWidget(parse_output(ORCA, "curve.out").to_dict())
+        self.addCleanup(panel.close)
+        buttons = {b.text(): b for b in panel._energy_switcher.findChildren(QPushButton)}
+        for name, log in (("Linear", False), ("lg", True)):
+            buttons[name].click()
+            app.processEvents()
+            self.assertEqual(panel.plot._use_log(), log)
+            for plot in panel.criterion_plots.values():
+                self.assertEqual(plot._y_val(1.), 0. if log else 1.)
+                self.assertEqual(plot._y_val(100.), 2. if log else 100.)
+                self.assertTrue(plot._y_val(0.) <= 0.)
+                self.assertEqual(plot.clone_for_popout()[1].log, log)
+
     def test_narrow_sidebar_fit_micro_radius_and_no_bottom_hint(self):
         from PySide6.QtWidgets import QApplication
         from modules.optviewer.ui import OptViewerWidget

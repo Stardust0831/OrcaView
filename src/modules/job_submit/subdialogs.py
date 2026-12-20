@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-from functools import wraps
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt
@@ -170,18 +169,6 @@ def _select_rows(atom_list, indices):
                 atom_list.item(index).setSelected(True)
 
 
-def _accept_legacy_basis_keywords(init):
-    @wraps(init)
-    def wrapped(self, *args, **kwargs):
-        if "structure" in kwargs:
-            kwargs["symbols"] = kwargs.pop("structure")
-        if "entries" in kwargs:
-            kwargs["current"] = kwargs.pop("entries")
-        init(self, *args, **kwargs)
-
-    return wrapped
-
-
 # ================================================================ 子窗口
 
 
@@ -190,7 +177,7 @@ class AuxBasisDialog(QDialog):
 
     def __init__(self, current: str, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("选择辅助基组")
+        self.setWindowTitle(tr("选择辅助基组"))
         self.setFont(FONT)
         self.setStyleSheet(_DIALOG_QSS)
         self.selected = current
@@ -201,7 +188,7 @@ class AuxBasisDialog(QDialog):
         lay.addWidget(_lab(tr("辅助基组（密度拟合与交换加速）"), dim=True))
 
         self.listw = QListWidget()
-        self.listw.addItem("（不使用辅助基组）")
+        self.listw.addItem(tr("自动匹配（按方法与加速设置）"))
         for name in AUX_BASES:
             self.listw.addItem(name)
         # 高亮当前值
@@ -217,8 +204,8 @@ class AuxBasisDialog(QDialog):
 
         lay.addLayout(_hbox(
             1,
-            self._btn("取消", self.reject),
-            self._btn("确定", self._ok, primary=True),
+            self._btn(tr("取消"), self.reject),
+            self._btn(tr("确定"), self._ok, primary=True),
         ))
 
     def _btn(self, text, slot, primary=False):
@@ -238,310 +225,7 @@ class AuxBasisDialog(QDialog):
         self.accept()
 
 
-class _BseTextDialog(QDialog):
-    """贴入 / 读取 Gaussian94 格式基组定义。"""
-
-    def __init__(self, initial: str = "", parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("BSE 基组定义文本")
-        self.setFont(FONT)
-        self.setStyleSheet(_DIALOG_QSS)
-        self.resize(560, 420)
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 14, 14, 14)
-        lay.setSpacing(10)
-        lay.addWidget(_lab("在下方贴入基组定义，或从文件读取（不内置任何基组参数）。",
-                           dim=True))
-        self.text = QPlainTextEdit()
-        self.text.setPlainText(initial)
-        lay.addWidget(self.text, 1)
-
-        row = QHBoxLayout()
-        btn_load = QPushButton("读取文件…")
-        btn_load.setFont(FONT)
-        btn_load.clicked.connect(self._load)
-        row.addWidget(btn_load)
-        row.addStretch(1)
-        btn_cancel = QPushButton("取消")
-        btn_cancel.setFont(FONT)
-        btn_cancel.clicked.connect(self.reject)
-        btn_ok = QPushButton("确定")
-        btn_ok.setFont(FONT)
-        btn_ok.setProperty("primary", True)
-        btn_ok.clicked.connect(self.accept)
-        row.addWidget(btn_cancel)
-        row.addWidget(btn_ok)
-        lay.addLayout(row)
-
-    def _load(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "读取基组定义文件", "",
-            "基组定义 (*.bas *.txt);;所有文件 (*)")
-        if path:
-            try:
-                self.text.setPlainText(Path(path).read_text(encoding="utf-8",
-                                                            errors="replace"))
-            except OSError as exc:
-                QMessageBox.warning(self, "读取失败", str(exc))
-
-    def result_text(self) -> str:
-        return self.text.toPlainText()
-
-
-class CustomBasisDialog(QDialog):
-    """自定义基组：按原子序号或元素种类给不同基组（可多个）。"""
-
-    @_accept_legacy_basis_keywords
-    def __init__(self, symbols, current=None, parent=None, *, pick_atoms=None,
-                 owner_dialogs=None):
-        super().__init__(parent)
-        self.setWindowTitle("自定义基组 / 赝势")
-        self.setFont(FONT)
-        self.setStyleSheet(_DIALOG_QSS)
-        self.resize(640, 480)
-        self.structure = symbols if isinstance(symbols, dict) else {"symbols": symbols}
-        stored_symbols = self.structure.get("symbols")
-        self.symbols = list(stored_symbols) if stored_symbols is not None else []
-        self.n = len(self.symbols)
-        self._entries: list[dict] = list(current or [])
-        self._pick_atoms = pick_atoms
-        self._owner_dialogs = list(owner_dialogs or [])
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 14, 14, 14)
-        lay.setSpacing(10)
-        hint = _lab("逐条添加：对指定元素 / 原子序号指定基组（系统名或 BSE 定义）；"
-                    "勾选赝势后填 ECP 名（def2-ECP / SDD / LANL2DZ 等）。",
-                    dim=True)
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
-
-        self.rows_box = QVBoxLayout()
-        self.rows_box.setSpacing(8)
-        self.rows_container = QWidget()
-        self.rows_container.setLayout(self.rows_box)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(self.rows_container)
-        lay.addWidget(scroll, 1)
-
-        btn_add = QPushButton("＋ 添加一条基组指定")
-        btn_add.setFont(FONT)
-        btn_add.clicked.connect(self._add_row)
-        lay.addWidget(btn_add)
-
-        lay.addLayout(_hbox(
-            1,
-            self._btn("取消", self.reject),
-            self._btn("确定", self._ok, primary=True),
-        ))
-
-        for e in self._entries:
-            self._add_row(e)
-
-    def _btn(self, text, slot, primary=False):
-        b = QPushButton(text)
-        b.setFont(FONT)
-        if primary:
-            b.setProperty("primary", True)
-        b.clicked.connect(slot)
-        return b
-
-    def _add_row(self, preset: dict | None = None):
-        preset = preset or {}
-        row = QWidget()
-        grid = QGridLayout(row)
-        grid.setContentsMargins(10, 8, 10, 8)
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(6)
-
-        # 目标：按元素 / 按原子序号（点选原子）
-        mode = QComboBox()
-        mode.addItem("按元素", "element")
-        mode.addItem("按原子序号", "atom")
-        target = QListWidget()
-        picker = QWidget()
-        picker_layout = QVBoxLayout(picker)
-        picker_layout.setContentsMargins(0, 0, 0, 0)
-        btn_pick_3d = QPushButton("3D 点选")
-        btn_pick_3d.setStyleSheet("padding: 2px 8px;")
-        picker_layout.addWidget(btn_pick_3d, alignment=Qt.AlignLeft)
-        picker_layout.addWidget(target)
-
-        def sync_targets():
-            scope = mode.currentData()
-            self._fill_targets(target, scope)
-            btn_pick_3d.setVisible(self._pick_atoms is not None and scope == "atom")
-
-        def pick_targets():
-            if self._pick_atoms is None or mode.currentData() != "atom":
-                return
-            picked = self._pick_atoms(
-                mode="multi", count=None, initial=_selected_rows(target),
-                title="请在三维视图中点选要指定自定义基组的原子",
-                parent_dialogs=[self, *self._owner_dialogs],
-            )
-            if picked is not None:
-                _select_rows(target, picked)
-
-        atom_index = preset.get("atom_index")
-        if atom_index is not None:
-            mode.setCurrentIndex(mode.findData("atom"))
-        sync_targets()
-        if atom_index is not None:
-            _select_rows(target, [atom_index])
-        elif element := preset.get("element"):
-            for item in target.findItems(element, Qt.MatchExactly):
-                item.setSelected(True)
-        mode.currentIndexChanged.connect(sync_targets)
-        btn_pick_3d.clicked.connect(pick_targets)
-        grid.addWidget(_lab("目标"), 0, 0)
-        grid.addWidget(mode, 0, 1)
-        grid.addWidget(picker, 0, 2)
-
-        # 基组名 / 定义（可下拉直接选择全部 ORCA 基组，也可手动输入或导入 BSE 文本）
-        basis_combo = QComboBox()
-        basis_combo.setEditable(True)
-        basis_combo.setInsertPolicy(QComboBox.NoInsert)
-        basis_combo.setMaxVisibleItems(16)
-        for bn in _all_basis_choices():
-            basis_combo.addItem(bn)
-        if basis_combo.lineEdit() is not None:
-            basis_combo.lineEdit().setPlaceholderText(tr("下拉选择基组（如 def2-TZVP / SDD）或手动输入"))
-        init_basis = str(preset.get("basis") or "")
-        if "\n" in init_basis:
-            basis_combo.setProperty("_bse_raw", init_basis)
-            basis_combo.setEditText(tr("[已载入 BSE 定义]"))
-        else:
-            basis_combo.setProperty("_bse_raw", "")
-            basis_combo.setEditText(init_basis)
-        basis_combo.editTextChanged.connect(
-            lambda txt, cb=basis_combo: (
-                cb.setProperty("_bse_raw", "")
-                if txt != tr("[已载入 BSE 定义]")
-                else None
-            )
-        )
-        btn_bse = QPushButton("BSE 定义…")
-        btn_bse.setFont(FONT)
-        btn_bse.clicked.connect(
-            lambda _=False, cb=basis_combo: self._open_bse(cb))
-        grid.addWidget(_lab("基组"), 1, 0)
-        grid.addWidget(basis_combo, 1, 1, 1, 1)
-        grid.addWidget(btn_bse, 1, 2)
-
-        # 赝势（可下拉选择常用 ECP，也支持手动输入）
-        ecp_check = QCheckBox("是否有赝势")
-        ecp_check.setFont(FONT)
-        ecp_combo = QComboBox()
-        ecp_combo.setEditable(True)
-        ecp_combo.setInsertPolicy(QComboBox.NoInsert)
-        for en in _COMMON_ECPS:
-            ecp_combo.addItem(en)
-        if ecp_combo.lineEdit() is not None:
-            ecp_combo.lineEdit().setPlaceholderText(tr("下拉选择有效核赝势或手动输入"))
-        init_ecp = str(preset.get("ecp") or "")
-        ecp_combo.setEditText(init_ecp)
-        ecp_combo.setEnabled(bool(init_ecp))
-        ecp_check.setChecked(bool(init_ecp))
-        ecp_check.toggled.connect(ecp_combo.setEnabled)
-        grid.addWidget(ecp_check, 2, 0)
-        grid.addWidget(ecp_combo, 2, 1, 1, 2)
-
-        btn_rm = QPushButton("删除")
-        btn_rm.setFont(FONT)
-        btn_rm.clicked.connect(lambda _=False: self._remove_row(row))
-        grid.addWidget(btn_rm, 0, 3, 3, 1)
-
-        self.rows_box.addWidget(row)
-
-    def _fill_targets(self, lst: QListWidget, mode: str):
-        lst.clear()
-        if mode == "element":
-            seen = []
-            for s in self.symbols:
-                if s not in seen:
-                    seen.append(s)
-            for s in seen:
-                lst.addItem(s)
-            lst.setSelectionMode(QListWidget.SingleSelection)
-        else:
-            for i, s in enumerate(self.symbols, 1):
-                lst.addItem(f"{i}: {s}")
-            lst.setSelectionMode(QListWidget.MultiSelection)
-        lst.setMaximumHeight(90)
-
-    def _open_bse(self, combo_or_edit):
-        if isinstance(combo_or_edit, QComboBox):
-            raw = str(combo_or_edit.property("_bse_raw") or "")
-            cur = raw if raw else combo_or_edit.currentText()
-            dlg = _BseTextDialog(cur, self)
-            if dlg.exec() == QDialog.Accepted:
-                txt = dlg.result_text()
-                if "\n" in txt:
-                    combo_or_edit.setProperty("_bse_raw", txt)
-                    combo_or_edit.setEditText(tr("[已载入 BSE 定义]"))
-                else:
-                    combo_or_edit.setProperty("_bse_raw", "")
-                    combo_or_edit.setEditText(txt.strip())
-            return
-        dlg = _BseTextDialog(combo_or_edit.text(), self)
-        if dlg.exec() == QDialog.Accepted:
-            combo_or_edit.setText(dlg.result_text())
-
-    def _remove_row(self, row):
-        row.setParent(None)
-        row.deleteLater()
-
-    def _ok(self):
-        entries: list[dict] = []
-        box = self.rows_box
-        for i in range(box.count()):
-            item = box.itemAt(i)
-            row = item.widget() if item is not None else None
-            if row is None:
-                continue
-            grid = row.layout()
-            mode = grid.itemAtPosition(0, 1).widget()      # QComboBox
-            target = grid.itemAtPosition(0, 2).widget().findChild(QListWidget)
-            basis = grid.itemAtPosition(1, 1).widget()     # QComboBox (editable)
-            ecp_check = grid.itemAtPosition(2, 0).widget()  # QCheckBox
-            ecp_edit = grid.itemAtPosition(2, 1).widget()   # QComboBox (editable)
-
-            if isinstance(basis, QComboBox):
-                bse_raw = str(basis.property("_bse_raw") or "")
-                basis_text = bse_raw.strip() if bse_raw else basis.currentText().strip()
-            else:
-                basis_text = basis.text().strip()
-            if isinstance(ecp_edit, QComboBox):
-                ecp_text = ecp_edit.currentText().strip() if ecp_check.isChecked() else ""
-            else:
-                ecp_text = ecp_edit.text().strip() if ecp_check.isChecked() else ""
-            if not basis_text and not ecp_text:
-                continue  # 空行忽略
-
-            if mode.currentData() == "atom":
-                # 按原子序号：多选原子，每个选中原子一条 entry
-                for idx in _selected_rows(target):
-                    if 0 <= idx < self.n:
-                        entries.append({"element": self.symbols[idx],
-                                        "atom_index": idx,
-                                        "basis": basis_text, "ecp": ecp_text})
-            else:
-                # 按元素：单选元素（或未选则取第一个）
-                sel = _selected_rows(target)
-                if sel:
-                    element = target.item(sel[0]).text()
-                else:
-                    continue
-                entries.append({"element": element, "basis": basis_text,
-                                "ecp": ecp_text})
-        self._entries = entries
-        self.accept()
-
-    def entries(self) -> list[dict]:
-        return self._entries
+from .mixed_editor import CustomBasisDialog as CustomBasisDialog
 
 
 class ScanDialog(QDialog):

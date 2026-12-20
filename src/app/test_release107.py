@@ -40,10 +40,23 @@ class ReleaseIntegration(unittest.TestCase):
             time.sleep(.01)
         self.fail("timed out")
 
+    def _release_canvas(self, canvas):
+        # Unparented test canvases do not go through the document's dispose
+        # path. Release native GL resources before another worker can run GC.
+        from PySide6.QtCore import QEvent
+        native = canvas.native
+        if hasattr(canvas, "dispose"):
+            canvas.dispose()
+        else:
+            canvas.close()
+            native.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+        gc.collect()
+
     def test_single_mode_and_legacy_match(self):
         from modules.structure_viewer.viewer import StructureCanvas
         canvas = StructureCanvas()
-        self.addCleanup(canvas.close)
+        self.addCleanup(self._release_canvas, canvas)
         canvas.size = (480, 320)
         canvas.show()
         self.app.processEvents()
@@ -71,7 +84,7 @@ class ReleaseIntegration(unittest.TestCase):
         from modules.structure_viewer.viewer import StructureCanvas
         from modules.orbital_viewer.viewer import OrbitalCanvas
         canvas = OrbitalCanvas() if orbital else StructureCanvas()
-        self.addCleanup(canvas.close)
+        self.addCleanup(self._release_canvas, canvas)
         canvas.size = (480, 320)
         canvas.native.setAttribute(Qt.WA_DontShowOnScreen)
         canvas.show()
@@ -165,7 +178,37 @@ class ReleaseIntegration(unittest.TestCase):
         canvas._rebuild_meshes()
         self.assertLess(np.abs(canvas.render().astype(float) - frame).mean(), .05)
 
-    def test_oit_order_clip_and_plain_export(self):
+    def test_esp_hidden_atoms_raw_and_cancel(self):
+        import time
+        from modules.structure_viewer.esp_field import Request
+        canvas=self._canvas()
+        xyz=np.array([[0.,0.,0.],[.75,0.,.58],[-.75,0.,.58]])
+        canvas.load_structure(["O","H","H"],xyz,"medium")
+        canvas._hidden={1}
+        canvas.set_surface_context(charges={"nbo":[-.8,.4,.4]},net=0,reference=xyz)
+        canvas.configure_esp(Request(mode="nbo",net=0),"smart",None,"a.u.")
+        canvas.set_surface_quality("coarse")
+        canvas.set_surface("esp")
+        end=time.monotonic()+10
+        while not canvas._surface_result and time.monotonic()<end:
+            self.app.processEvents()
+            time.sleep(.01)
+        surface=canvas._surface_result
+        self.assertIsNotNone(surface)
+        self.assertEqual(len(surface["point_charges"]),3)
+        self.assertFalse(canvas._atoms_visible)
+        canvas.set_surface_style("raw")
+        canvas.configure_esp(canvas._esp_request,"fixed",(-.015,.015),"V")
+        canvas.set_surface_probe_radius(1.5)
+        self.assertIs(surface,canvas._surface_result)
+        self.assertGreater(canvas.render().std(),1)
+        canvas.set_surface(None)
+        self.assertTrue(canvas._atoms_visible)
+        canvas.set_surface("esp")
+        canvas.cancel_surface()
+        self.assertFalse(canvas._esp_busy)
+
+    def test_oit_order_clip_and_composited_export(self):
         for orbital in (False, True):
             with self.subTest(orbital=orbital):
                 canvas = self._canvas(orbital)
@@ -186,9 +229,11 @@ class ReleaseIntegration(unittest.TestCase):
                 slots.reverse()
                 self.assertLess(np.abs(canvas.render().astype(float) - frame).mean(), .05)
                 slots.reverse()
-                with patch.object(canvas._effects, "_compose") as draw:
+                with patch.object(canvas._effects, "_compose", wraps=canvas._effects._compose) as draw:
                     exported = canvas.render_high_res(320, 240, transparent=True, supersample=1)
-                    draw.assert_not_called()
+                    draw.assert_called_once()
+                    self.assertFalse(canvas._effects.failed)
+                    self.assertEqual(exported.shape,(240,320,4))
                     self.assertGreater(exported.std(), 1.)
                     self.assertEqual(exported[0, 0, 3], 0)
                 slots[0].set_clip_plane(True)

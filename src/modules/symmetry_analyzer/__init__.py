@@ -88,6 +88,26 @@ def _match_operation(groups, rel, mat, cutoff):
     cutoff_squared = cutoff * cutoff
     for indices in groups:
         reference = rel[indices]
+        if len(indices)>256:
+            axis=int(np.ptp(reference,axis=0).argmax())
+            order=np.argsort(reference[:,axis],kind="stable")
+            coord=reference[order,axis]
+            target=img[indices,axis]
+            lo=np.searchsorted(coord,np.nextafter(target-cutoff,-np.inf))
+            hi=np.searchsorted(coord,np.nextafter(target+cutoff,np.inf),side="right")
+            if (lo>=hi).any():
+                return None
+            for source,a,b in zip(indices,lo,hi):
+                subset=np.sort(order[a:b])
+                d=reference[subset]-img[source]
+                d2=np.einsum("ij,ij->i",d,d)
+                best=int(d2.argmin())
+                if d2[best]>cutoff_squared:
+                    return None
+                permutation[source]=indices[subset[best]]
+            if len(np.unique(permutation[indices]))!=len(indices):
+                return None
+            continue
         chunk_size = max(1, min(128, 65536 // len(indices)))
         for start in range(0, len(indices), chunk_size):
             source = indices[start:start + chunk_size]
@@ -350,7 +370,23 @@ def _is_linear(coords, axis, cutoff):
     return np.linalg.norm(radial, axis=1).max() <= cutoff
 
 
-def detect_point_group(symbols: list[str], coords: np.ndarray,
+from functools import lru_cache
+from copy import deepcopy
+
+
+@lru_cache(maxsize=12)
+def _cached_detection(symbols, raw, tolerance):
+    return _detect_point_group(symbols,np.frombuffer(raw,dtype=np.float64).reshape(-1,3),tolerance)
+
+
+def detect_point_group(symbols, coords, tolerance=.05):
+    pts=np.asarray(coords,dtype=np.float64)
+    if pts.shape!=(len(symbols),3) or len(symbols)>4096:
+        return _detect_point_group(symbols,pts,tolerance)
+    return deepcopy(_cached_detection(tuple(symbols),pts.tobytes(),float(tolerance)))
+
+
+def _detect_point_group(symbols: list[str], coords: np.ndarray,
                        tolerance: float = 0.05) -> SymmetryResult:
     """分析分子点群，返回已验证的最高点群及其常用合法子群。"""
     n = len(symbols)

@@ -48,12 +48,12 @@ from .data import (
     BASIS_FAMILIES, BASIS_FAMILY_MIN_VERSION, BASIS_MIN_VERSION, DEFAULT_BASIS,
     DEFAULT_ORCA_VERSION, DISPERSION_OPTIONS, GEOM_COORDSYS,
     GEOM_INHESS_OPTIONS, GEOM_STEP_ALGOS, GEOM_UPDATERS, GRID_LEVELS,
-    IRC_DIRECTIONS, IRC_INITHESS, METHOD_CATEGORIES, METHOD_MIN_VERSION, METHODS,
+    IRC_DIRECTIONS, IRC_INITHESS, METHOD_MIN_VERSION, METHODS,
     MULTI_JOB_PRESETS, OPT_PRESET_THRESHOLDS, ORCA_VERSIONS, PNO_LEVELS, PRESETS,
     PRINT_LEVELS, QUICK_SOLVENTS, REFERENCE_TYPES,
     RELATIVISTIC_MIN_VERSION, RELATIVISTIC_OPTIONS, RI_OPTIONS, SCF_GUESSES,
     SCF_STRATEGIES, SCF_STRATEGY_MIN_VERSION, SOLVENT_INFO, SOLVENTS, SOLVENT_MODELS,
-    SYMMETRY, TASK_MIN_VERSION, TASKS, basis_covers, basis_family_index,
+    SYMMETRY, TASK_MIN_VERSION, TASKS, basis_family_index,
     method_is_composite, normalize_orca_version, recommended_templates_for_task,
     version_supports,
 )
@@ -424,11 +424,17 @@ class JobSubmitDialog(
         )
 
     def on_language_changed(self):
+        self.method_options.refresh()
+        if self.method_combo.panel is not None and self.method_combo.panel.isVisible():
+            self.method_combo.panel.refresh()
         # Only refresh presentation. Do not regenerate a manually edited input.
         self._set_iteration_hint()
+        self._rerank_basis()
+        self._validate_basis_covers()
         if self.uses_ssh:
             self._target_available()
-            self._ssh_batch_note.setText(self.target_note.text())
+            if hasattr(self,"_ssh_batch_note"):
+                self._ssh_batch_note.setText(self.target_note.text())
         self._update_mol_badge()
         self._update_mem_hint()
         self._update_geom_preview(self.collect_settings())
@@ -439,6 +445,8 @@ class JobSubmitDialog(
             button.setText(label)
             button.setToolTip(label if label == name else f"{label} ({name})")
         self._refresh_solvent_card_meta()
+        if not hasattr(self,"kw_table"):
+            return
         entry = self._selected_help_entry()
         self._refresh_help_table()
         if entry:
@@ -711,7 +719,7 @@ class JobSubmitDialog(
         self._stack.addWidget(self._wrap_scroll(self._build_tab_solvent()))
         self._stack.addWidget(self._wrap_scroll(self._build_tab_resources()))
         self._stack.addWidget(self._wrap_scroll(self._build_tab_chain()))
-        self._stack.addWidget(self._build_tab_help())
+        self._stack.addWidget(QWidget())
         left_lay.addWidget(self._stack, 1)
 
         right_pane = self._build_preview_pane(splitter)
@@ -815,7 +823,13 @@ class JobSubmitDialog(
 
     def _on_tab_changed(self, key: str) -> None:
         if key in self._tab_order:
-            self._stack.setCurrentIndex(self._tab_order.index(key))
+            index=self._tab_order.index(key)
+            if key=="help" and not hasattr(self,"kw_table"):
+                old=self._stack.widget(index)
+                self._stack.removeWidget(old)
+                old.deleteLater()
+                self._stack.insertWidget(index,self._build_tab_help())
+            self._stack.setCurrentIndex(index)
 
     # ------------------------------------------------------------ Tab 1: 任务
 
@@ -1458,9 +1472,21 @@ class JobSubmitDialog(
         lay.addWidget(self._method_ver_hint)
 
         mform = FormGrid(page, label_width=_FGRID_W)
-        self.method_combo = QComboBox(page)
+        from .method_picker import MethodCombo, MethodOptions
+        line = QWidget(page)
+        row = QHBoxLayout(line)
+        row.setContentsMargins(0,0,0,0)
+        self.method_combo = MethodCombo(self, line)
         self.method_combo.setFixedHeight(30)
-        mform.add_row(tr("计算方法"), self.method_combo)
+        row.addWidget(self.method_combo,1)
+        self.method_engine = QComboBox(line)
+        self.method_engine.addItems([tr("内置"), "LibXC"])
+        self.method_engine.setFixedHeight(30)
+        row.addWidget(self.method_engine)
+        self.method_options = MethodOptions(self, page)
+        self.method_engine.currentIndexChanged.connect(self.method_options._changed)
+        mform.add_row(tr("计算方法"), line)
+        mform.add_row("", self.method_options)
 
         self.dispersion_combo = QComboBox(page)
         self.dispersion_combo.setFixedHeight(30)
@@ -1497,7 +1523,9 @@ class JobSubmitDialog(
 
         self.basis_combo = QComboBox(self.basis_widget)
         self.basis_combo.setFixedHeight(30)
-        bform.add_row(tr("基组"), self.basis_combo)
+        from .basis_panel import BasisPanel
+        self.basis_advice = BasisPanel(self)
+        bform.add_row(tr("基组"), self.basis_advice)
 
         self.def2j_check = ToggleSwitch(tr("启用密度拟合与链球交换加速"), self.basis_widget)
         bform.add_row(tr("积分加速"), self.def2j_check)
@@ -1520,7 +1548,7 @@ class JobSubmitDialog(
         cr = QHBoxLayout(cust_wrap)
         cr.setContentsMargins(0, 0, 0, 0)
         cr.setSpacing(8)
-        self.custom_button = SecondaryButton(tr("自定义基组与赝势…"), cust_wrap)
+        self.custom_button = SecondaryButton(tr("编辑分配…"), cust_wrap)
         self.custom_button.setFixedHeight(28)
         self.custom_button.clicked.connect(self._open_custom_basis)
         self.custom_label = QLabel(tr("未设置"), cust_wrap)
@@ -1545,12 +1573,7 @@ class JobSubmitDialog(
 
         map_lay.addWidget(_section_label(tr("方法与拟合高级选项"), self._method_adv_panel))
         mform_adv = FormGrid(self._method_adv_panel, label_width=_FGRID_W)
-        self.method_cat_combo = QComboBox(self._method_adv_panel)
-        self.method_cat_combo.setFixedHeight(28)
-        for cat_name, _items in METHOD_CATEGORIES:
-            self.method_cat_combo.addItem(option_text(cat_name), cat_name)
-        mform_adv.add_row(tr("方法分类筛选"), self.method_cat_combo)
-        self._populate_methods(0)
+        self._populate_methods()
 
         self.ref_type_combo = QComboBox(self._method_adv_panel)
         self.ref_type_combo.setFixedHeight(28)
@@ -2099,6 +2122,10 @@ class JobSubmitDialog(
         slay.addStretch(1)
         self._queue_mode_stack.addWidget(serial_page)
 
+        lay.addWidget(self._queue_mode_stack,1)
+        return page
+
+    def _build_batch_pages(self):
         # ---- 子页 1：多作业动态装箱并联调度 ----
         par_page = QWidget(self._queue_mode_stack)
         par_page.setObjectName("jsTrans")
@@ -2245,9 +2272,10 @@ class JobSubmitDialog(
         play.addWidget(self.sched_table, 1)
         self._queue_mode_stack.addWidget(par_page)
         self._queue_mode_stack.addWidget(self._build_ssh_batch())
-
-        lay.addWidget(self._queue_mode_stack, 1)
-        return page
+        self._refresh_parallel_queue_table()
+        for w in self._queue_mode_stack.findChildren(QSpinBox):
+            w.setFocusPolicy(Qt.StrongFocus)
+            w.installEventFilter(self._wheel_guard)
 
     # ------------------------------------------------------------ Tab 6: 使用帮助（ORCA 6 关键词速查手册）
 
@@ -2466,7 +2494,6 @@ class JobSubmitDialog(
         self.inherit_geom_check.toggled.connect(self._refresh_summary)
         self.task_combo.currentIndexChanged.connect(self._on_task_combo_changed)
         self.method_template_combo.currentIndexChanged.connect(self._on_method_template_changed)
-        self.method_cat_combo.currentIndexChanged.connect(self._on_method_cat_changed)
         self.method_combo.currentIndexChanged.connect(self._on_method_changed)
         self.family_combo.currentIndexChanged.connect(self._on_family_changed)
         self.basis_combo.currentIndexChanged.connect(self._on_basis_changed)
@@ -2564,14 +2591,6 @@ class JobSubmitDialog(
         self.family_combo.blockSignals(False)
         self._populate_basis(fi, select_basis=basis)
         bi = self.basis_combo.findData(basis)
-        if bi < 0:
-            fi = basis_family_index(DEFAULT_BASIS)
-            fci = max(0, self.family_combo.findData(fi))
-            self.family_combo.blockSignals(True)
-            self.family_combo.setCurrentIndex(fci)
-            self.family_combo.blockSignals(False)
-            self._populate_basis(fi, select_basis=DEFAULT_BASIS)
-            bi = self.basis_combo.findData(DEFAULT_BASIS)
         if bi >= 0:
             self.basis_combo.blockSignals(True)
             self.basis_combo.setCurrentIndex(bi)
@@ -2596,32 +2615,19 @@ class JobSubmitDialog(
             self._select_method_by_name("B3LYP")
             fell_back = True
         else:
-            self._populate_methods(self.method_cat_combo.currentIndex(), select_name=cur_method)
+            self._populate_methods(select_name=cur_method)
 
         cur_fi = self.family_combo.currentData()
         if cur_fi is None:
             cur_fi = 0
         cur_basis = str(self.basis_combo.currentData() or DEFAULT_BASIS)
-        fam_entries = [(fam, fi, BASIS_FAMILY_MIN_VERSION.get(fam)) for fi, (fam, _names) in enumerate(BASIS_FAMILIES)]
-        fb_fam = _populate_versioned_combo(
-            self.family_combo,
-            fam_entries,
-            ver,
-            preserve_data=cur_fi,
-            fallback_data=basis_family_index(DEFAULT_BASIS) if allow_fallback else None,
-        )
-        fell_back |= fb_fam
-        new_fi = self.family_combo.currentData()
-        if new_fi is None:
-            new_fi = 0
-        self._populate_basis(
-            int(new_fi),
-            select_basis=(DEFAULT_BASIS if (fb_fam and allow_fallback) else cur_basis),
-            allow_fallback=allow_fallback,
-        )
-        if allow_fallback and not version_supports(ver, BASIS_MIN_VERSION.get(str(self.basis_combo.currentData() or ""))):
-            self._select_basis_by_name(DEFAULT_BASIS)
-            fell_back = True
+        self.family_combo.blockSignals(True)
+        self.family_combo.clear()
+        for fi, (fam, _) in enumerate(BASIS_FAMILIES):
+            self.family_combo.addItem(option_text(fam), fi)
+        self.family_combo.setCurrentIndex(cur_fi)
+        self.family_combo.blockSignals(False)
+        self._populate_basis(cur_fi, select_basis=cur_basis)
 
         cur_rel = str(self.rel_combo.currentData() or "")
         rel_entries = [(lbl, key, RELATIVISTIC_MIN_VERSION.get(key)) for lbl, key in RELATIVISTIC_OPTIONS]
@@ -2644,9 +2650,9 @@ class JobSubmitDialog(
         )
 
         if version_supports(ver, DEFAULT_ORCA_VERSION):
-            msg = tr("当前目标版本：ORCA 7.0（全部方法、基组与 SmartSCF 等新特性均可用）")
+            msg = tr("目标版本 ORCA 7.0")
         else:
-            msg = tr("当前目标版本：ORCA {ver}（低版本不可用选项已置灰并移至列表底部）").format(ver=ver)
+            msg = tr("目标版本 ORCA {ver} · 基组可保留，运行前检查兼容性").format(ver=ver)
             if fell_back:
                 msg += tr(" · 已自动切换不兼容选项")
         self._method_ver_hint.setText(msg)
@@ -2658,12 +2664,8 @@ class JobSubmitDialog(
         self._refresh_task_method_templates()
         self._force_refresh()
 
-    def _populate_methods(self, cat_idx: int, select_name: str | None = None) -> None:
-        _, names = METHOD_CATEGORIES[max(0, min(cat_idx, len(METHOD_CATEGORIES) - 1))]
-        # 默认首项「常用推荐」将常用方法置顶并附带其余全部方法，免去普通用户切分类的麻烦
-        if cat_idx == 0:
-            seen = set(names)
-            names = list(names) + [m for m, _ in METHODS if m not in seen]
+    def _populate_methods(self, select_name=None):
+        names = [m for m, _ in METHODS]
         cur = select_name or str(self.method_combo.currentData() or self.method_combo.currentText() or "")
         ver = self.current_orca_version()
         entries = [(nm, nm, METHOD_MIN_VERSION.get(nm)) for nm in names]
@@ -2675,6 +2677,12 @@ class JobSubmitDialog(
             preserve_data=cur,
             fallback_data=fallback,
         )
+        # A restored or explicitly selected draft retains the original method.
+        idx = self.method_combo.findData(cur)
+        if idx >= 0 and self.method_combo.currentIndex() != idx:
+            self.method_combo.blockSignals(True)
+            self.method_combo.setCurrentIndex(idx)
+            self.method_combo.blockSignals(False)
 
     def _refresh_task_method_templates(self, task_key: str | None = None) -> None:
         """按当前计算任务刷新方法与基组页顶部的智能推荐「计算模板」。"""
@@ -2707,18 +2715,9 @@ class JobSubmitDialog(
         self._force_refresh()
 
     def _select_method_by_name(self, name: str) -> None:
-        """定位方法所属分类并选中该方法；不在推荐类中则自动切至对应分类或全部方法。"""
-        upper = (name or "B3LYP").strip().upper()
-        canonical = next((m for m, _ in METHODS if m.upper() == upper), "B3LYP")
-        target_cat = len(METHOD_CATEGORIES) - 1
-        for ci, (_cname, items) in enumerate(METHOD_CATEGORIES):
-            if canonical in items:
-                target_cat = ci
-                break
-        self.method_cat_combo.blockSignals(True)
-        self.method_cat_combo.setCurrentIndex(target_cat)
-        self.method_cat_combo.blockSignals(False)
-        self._populate_methods(target_cat, select_name=canonical)
+        from .method_catalog import CANON, norm
+        self._populate_methods(select_name=CANON.get(norm(name or ""), "B3LYP"))
+        self.method_options.set_config({})
 
     def _apply_restored_memory_state(self, state: dict) -> bool:
         jobs = state.get("jobs")
@@ -2822,6 +2821,12 @@ class JobSubmitDialog(
                 and Path(self._memory_source_path).suffix.lower() == ".inp"
                 and Path(self._memory_source_path).is_file()):
             restored = None
+        if restored:
+            from .mixed_basis import atom_rule,signature
+            for cfg in restored.get("jobs",[]):
+                for assignment in cfg.get("custom_basis") or ():
+                    if atom_rule(assignment) and assignment.get("signature")!=signature(self.structure):
+                        assignment["stale"]=True
         if restored is not None and self._apply_restored_memory_state(restored):
             return
 
@@ -2864,6 +2869,7 @@ class JobSubmitDialog(
         init_sym = self._initial.get("symmetry") or ""
 
         self._select_method_by_name(method)
+        self.method_options.set_config(defaults)
 
         self._select_task_by_key(task)
         self._refresh_task_method_templates(task)
@@ -2896,6 +2902,7 @@ class JobSubmitDialog(
             self.preset_combo.setCurrentIndex(0)
             self.preset_combo.blockSignals(False)
             self._aux_basis = ""
+            self._aux_auto = True
             self._custom_basis = []
             self._constraints = []
             self._scan = None
@@ -3005,20 +3012,10 @@ class JobSubmitDialog(
         safe_fi = max(0, min(int(family_idx), len(BASIS_FAMILIES) - 1))
         _fam, names = BASIS_FAMILIES[safe_fi]
         cur = select_basis or str(self.basis_combo.currentData() or "")
-        ver = self.current_orca_version()
-        entries = [(nm, nm, BASIS_MIN_VERSION.get(nm)) for nm in names]
-        fallback = (names[0] if names else None) if allow_fallback else None
-        _populate_versioned_combo(
-            self.basis_combo,
-            entries,
-            ver,
-            preserve_data=cur,
-            fallback_data=fallback,
-        )
-
-    def _on_method_cat_changed(self, idx: int) -> None:
-        self._populate_methods(idx)
-        self._on_method_changed()
+        from .basis_panel import fill
+        if select_basis and all(select_basis not in group for _, group in BASIS_FAMILIES):
+            names = [*names, select_basis]
+        fill(self.basis_combo, self.basis_advice.rank(names), cur)
 
     def _reload_preset_combo(self, select_tpl_name: str | None = None) -> None:
         self._user_templates = load_templates(self._templates_path)
@@ -3100,6 +3097,11 @@ class JobSubmitDialog(
                 return False
             name = text.strip()
 
+        from .mixed_basis import atom_rule
+        if any(atom_rule(entry) for cfg in self._jobs for entry in cfg.get("custom_basis") or []):
+            if QMessageBox.question(self, tr("混合基组"), tr("通用模板仅保留元素规则。忽略单原子和原子群规则并继续？"),
+                                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return False
         existing_names = {t["name"] for t in self._user_templates}
         if name in existing_names and os.environ.get("QT_QPA_PLATFORM") != "offscreen":
             ans = QMessageBox.question(
@@ -3264,12 +3266,21 @@ class JobSubmitDialog(
 
     def _on_method_changed(self, *_a) -> None:
         name = str(self.method_combo.currentData() or self.method_combo.currentText())
+        from .method_catalog import GROUPS, D3
+        self.method_options.refresh()
         self._basis_hidden = method_is_composite(name)
+        self._composite_banner.setText(tr("此方法无需单独选择轨道基组。") if GROUPS.get(name) in ("semi","ff")
+            else tr("该复合方法已内置匹配基组与色散修正，无需另行指定基组。"))
         self.basis_widget.setVisible(not self._basis_hidden)
         self._composite_banner.setVisible(self._basis_hidden)
-        self.dispersion_combo.setEnabled(not self._basis_hidden)
+        self.dispersion_combo.setEnabled(not self._basis_hidden and name not in D3)
+        self._rerank_basis()
         self._validate_basis_covers()
         self._refresh_summary()
+
+    def _rerank_basis(self):
+        if self.basis_combo.currentData():
+            self._populate_basis(self.family_combo.currentData() or 0, select_basis=self.basis_combo.currentData())
 
     def _on_family_changed(self, idx: int) -> None:
         fi = self.family_combo.itemData(idx)
@@ -3506,22 +3517,37 @@ class JobSubmitDialog(
         dlg = AuxBasisDialog(self._aux_basis, self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._aux_basis = dlg.selected
+            self._aux_auto = not bool(dlg.selected)
             self.aux_label.setText(self._aux_basis or tr("未指定"))
             self._refresh_summary()
 
-    def _open_custom_basis(self) -> None:
+    def _open_custom_basis(self, checked=False, *, element=None) -> None:
+        from .mixed_basis import summary, read_section
+        before = self.collect_settings()
+        if self._summary_user_edited and self._echo_baseline is None:
+            import re
+            parts = re.split(r"(?im)^[ \t]*\$new_job\b[^\n]*\n?", self.summary_edit.toPlainText())
+            if self._active_job_idx >= len(parts):
+                self._echo_conflict = True
+                return
+            section = parts[self._active_job_idx]
+            if re.search(r"(?im)^\s*\*\s*(xyz|int)\b", section):
+                before["custom_basis"] = read_section(section)[0]
         dlg = CustomBasisDialog(
-            self.structure, self._custom_basis, self,
-            pick_atoms=self._pick_atoms, owner_dialogs=[self],
+            self.structure, before.get("custom_basis"), self, primary=self.basis_combo.currentData(),
+            method=self.method_combo.currentData(), version=self.current_orca_version(),
+            pick_atoms=self._pick_atoms, owner_dialogs=[self], focus_element=element,
         )
         code = _run_pickable_dialog(dlg) if self._pick_atoms is not None else dlg.exec()
         if code == QDialog.DialogCode.Accepted:
+            if self._summary_user_edited and self._echo_baseline is None:
+                self._echo_baseline = before
             self._custom_basis = dlg.entries()
-            self.custom_label.setText(
-                tr("已设 {n} 条", n=len(self._custom_basis)) if self._custom_basis else tr("未设置")
-            )
+            self._rerank_basis()
+            self.custom_label.setText(summary(self._custom_basis,self.structure["symbols"]))
             self._validate_basis_covers()
             self._refresh_summary()
+        dlg.deleteLater()
 
     def _open_scan(self) -> None:
         dlg = ScanDialog(
@@ -3585,22 +3611,22 @@ class JobSubmitDialog(
     def _on_generate(self, *, run: bool = False) -> None:
         if run and not self._target_available(warn=True):
             return
-        if not self._validate_all_jobs():
+        if not self._validate_all_jobs(check_basis=run):
             return
         text = self._final_text()
         suggested = self.structure.get("suggested_input", "job.inp")
         path, _ = QFileDialog.getSaveFileName(
-            self, tr("保存 ORCA 输入"), suggested, tr("ORCA 输入 (*.inp);;所有文件 (*)")
+            self, tr("保存 ORCA 输入"), suggested, tr("ORCA 输入 (*.inp);;所有文件 (*)"),
+            options=QFileDialog.DontConfirmOverwrite
         )
         if not path:
             return
         if not path.lower().endswith(".inp"):
             path += ".inp"
         target = Path(path)
-        if run and not self.uses_ssh and (target.with_suffix(".out").exists() or target.with_suffix(".gbw").exists()):
-            QMessageBox.warning(
-                self, tr("作业文件已存在"), tr("请选择另一个文件名，以保留已有计算结果。")
-            )
+        from .overwrite import confirm
+        approved = confirm(self, target, run=run and not self.uses_ssh)
+        if approved is None:
             return
         import file_output
         res = file_output.export_inp(target, text, overwrite=True)
@@ -3615,7 +3641,10 @@ class JobSubmitDialog(
             return
         if run:
             try:
-                self._run_requested(path)
+                if approved:
+                    self._run_requested(path, overwrite=approved)
+                else:
+                    self._run_requested(path)
             except (OSError, ValueError) as exc:
                 QMessageBox.warning(self, tr("输入已保存，启动失败"), str(exc))
                 return

@@ -72,6 +72,40 @@ class RemoteTests(unittest.TestCase):
         out.pull()
         self.assertEqual(out.local.read_bytes(), self.io.data)
 
+    def test_final_prefix_is_verified_without_repeating_pending_data(self):
+        out=self.output
+        out.CHUNK=75000
+        self.io.data=b"A"*450000
+        while out.pull()[1]:
+            pass
+        self.io.data+=b"B"*37000+b"FATAL ERROR"
+        with patch.object(self.io,"read",wraps=self.io.read) as read:
+            self.assertTrue(out.pull()[1])
+            self.assertEqual(out.offset,450000)
+            while out.pull()[1]:
+                pass
+            self.assertEqual(sum(c.args[1]==450000 for c in read.call_args_list),2)
+        self.assertEqual(out.local.read_bytes(),self.io.data)
+        self.io.data+=b"ORCA TERMINATED NORMALLY"
+        self.assertTrue(out.pull()[1])
+        self.io.data+=b"new data"
+        while out.pull()[1]:
+            pass
+        self.assertEqual(out.local.read_bytes(),self.io.data)
+
+    def test_pending_rewrite_same_mtime_and_size(self):
+        out=self.output
+        out.CHUNK=70000
+        self.io.data=b"A"*210000
+        while out.pull()[1]:
+            pass
+        self.io.data+=b"1"*500+b"ORCA TERMINATED NORMALLY"
+        self.assertTrue(out.pull()[1])
+        self.io.data=self.io.data.replace(b"1"*500,b"2"*500)
+        while out.pull()[1]:
+            pass
+        self.assertEqual(out.local.read_bytes(),self.io.data)
+
     def test_missing_and_reappearing(self):
         self.io.data = b"old"
         self.output.pull()

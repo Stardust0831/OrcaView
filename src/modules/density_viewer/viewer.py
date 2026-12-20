@@ -23,12 +23,14 @@ from PySide6.QtWidgets import (  # noqa: E402
 )
 
 from vendor.orcaview.camera import QuatTurntableCamera  # noqa: E402
-from vendor.orcaview.colormap import ESP_RWB, RDBU, map_diverging  # noqa: E402
 from vendor.orcaview.colorbar import ColorBar  # noqa: E402
-from vendor.orcaview.grid import Grid  # noqa: E402
-from vendor.orcaview.isosurface import extract_surface, trilinear  # noqa: E402
+from vendor.orcaview.isosurface import extract_surface  # noqa: E402
 from vendor.orcaview.lighting import apply_glass_surface, apply_matcap  # noqa: E402
-from core import settings  # noqa: E402
+from core import settings,esp  # noqa: E402
+from core.i18n import tr,attach_retranslator
+from vendor.orcaview.esp_surface import cube_grid,density_surface,potential,samples
+from PySide6.QtWidgets import QFileDialog,QPushButton,QComboBox
+from shiboken6 import isValid
 from vendor.orcaview.molecule import (  # noqa: E402
     SKELETON_PRESETS, build_ball_stick_meshes, preset_material, resolve_preset_appearance,
 )
@@ -42,7 +44,7 @@ BORDER = "#E4E7EC"
 SURFACE = "#FFFFFF"
 SURFACE_2 = "#FBFCFD"
 
-DEFAULT_LEVEL = 0.002   # 密度等值面（e/Å³）
+DEFAULT_LEVEL = esp.ISO
 
 
 class EspCanvas(SceneCanvas):
@@ -126,7 +128,7 @@ class EspCanvas(SceneCanvas):
             self._bond_mesh = bmesh
         self.update()
 
-    def set_surface(self, verts, faces, colors, opacity: float = 0.62) -> None:
+    def set_surface(self, verts, faces, colors, opacity: float = 1., normals=None) -> None:
         if self._surf_mesh is not None:
             self._surf_mesh.parent = None
         if len(verts) == 0 or len(faces) == 0:
@@ -137,7 +139,10 @@ class EspCanvas(SceneCanvas):
                             faces=faces.astype(np.uint32),
                             vertex_colors=colors.astype(np.float32),
                             shading=None)
-        apply_glass_surface(mesh, self.view.camera, opacity=opacity, spec_scale=0.60)
+        shade=apply_glass_surface(mesh,self.view.camera,opacity=opacity,style=esp.STYLE)
+        if normals is not None:
+            shade._skip_auto_normals=True
+            shade.set_normals_fast(normals)
         self.view.add(mesh)
         self._surf_mesh = mesh
         self.update()
@@ -312,29 +317,23 @@ class EspWindow(QMainWindow):
         super().__init__(parent)
         self.path = str(path)
         self.cube: Cube = cube if cube is not None else parse_cube(path)
-        comments_txt = " ".join(self.cube.comments).lower()
-        self._is_bohr = ("bohr" in comments_txt) or ("orca" in comments_txt)
-        scale = (1.0 / 1.8897261254578281) if self._is_bohr else 1.0
-        self._coords_ang = self.cube.coords * scale
-        self._is_esp_only = (
-            self.cube.n_datasets == 1
-            and ("esp" in comments_txt or "electrostatic potential" in comments_txt)
-        )
-        self._level = 0.001 if self._is_esp_only else DEFAULT_LEVEL
-        self._is_density_only = (self.cube.n_datasets == 1 and not self._is_esp_only)
-        axes_ang = np.asarray(self.cube.axes, dtype=np.float64) * scale
-        self._grid = Grid(origin=self.cube.origin * scale,
-                          step=float(np.linalg.norm(axes_ang[0])),
-                          shape=self.cube.shape,
-                          axes=axes_ang)
-        self._promol_density: np.ndarray | None = None
+        self._coords_ang=self.cube.coords_ang
+        self._level=esp.ISO
+        self._grid=cube_grid(self.cube)
+        self._field=self.cube if self.cube.role=="esp" else None
+        self._density=self.cube if self.cube.role=="density" else None
+        self._seq=0
+        self._token=None
+        self._last=None
+        self._use_approx=False
         self._build_ui()
         self._refresh_surface()
+        attach_retranslator(self)
 
     # ------------------------------------------------------------ UI
     def _build_ui(self):
         import os
-        self.setWindowTitle(f"ESP 表面 — {os.path.basename(self.path)}")
+        self.setWindowTitle(tr("格点数据 · {name}",name=os.path.basename(self.path)))
         self.resize(1100, 760)
 
         central = QWidget()
@@ -360,52 +359,50 @@ class EspWindow(QMainWindow):
         lv.addWidget(title)
 
         n_atoms = self.cube.n_atoms
-        info = (f"{n_atoms} 原子 · 网格 {self.cube.shape[0]}×"
-                f"{self.cube.shape[1]}×{self.cube.shape[2]} · "
-                f"{self.cube.n_datasets} 个数据集")
+        info=tr("{n} 个原子 · {m} 个数据集",n=n_atoms,m=self.cube.n_datasets)+"\n"+" × ".join(map(str,self.cube.shape))
         self.lbl_info = QLabel(info)
         self.lbl_info.setStyleSheet(f"font-size: 11px; color: {DIM};")
         self.lbl_info.setWordWrap(True)
         lv.addWidget(self.lbl_info)
 
-        mode = ("密度表面 + ESP 着色" if self.cube.n_datasets >= 2
-                else ("前分子密度表面 + ESP 着色" if self._is_esp_only
-                      else ("等值面自着色" if self.cube.n_datasets == 1 else "")))
-        self.lbl_mode = QLabel(mode)
-        self.lbl_mode.setStyleSheet(f"font-size: 11px; color: {DIM};")
+        self.lbl_mode=QLabel()
         self.lbl_mode.setWordWrap(True)
         lv.addWidget(self.lbl_mode)
+        self.dataset=QComboBox()
+        self.dataset.addItems([f"#{i+1}" for i in range(self.cube.n_datasets)])
+        self.dataset.setVisible(self.cube.n_datasets>1)
+        self.dataset.currentIndexChanged.connect(self._refresh_surface)
+        lv.addWidget(self.dataset)
+        for role,label in (("density",tr("选择密度 Cube")),("esp",tr("选择 ESP Cube"))):
+            btn=QPushButton(label)
+            btn.clicked.connect(lambda _,r=role:self._pair(r))
+            lv.addWidget(btn)
+        self._export=QPushButton(tr("导出当前 ESP"))
+        self._export.clicked.connect(self._export_field)
+        self._export.setEnabled(False)
+        lv.addWidget(self._export)
+        self._approx=QPushButton(tr("使用近似表面"))
+        self._approx.clicked.connect(lambda:self._refresh_surface(approx=True))
+        lv.addWidget(self._approx)
 
-        # 等值面 level
         self.spin = QDoubleSpinBox()
         self.spin.setDecimals(4)
         self.spin.setRange(0.0001, 1.0)
         self.spin.setSingleStep(0.001)
         self.spin.setValue(self._level)
-        self.spin.setSuffix(" e/Å³")
+        self.spin.setSuffix(" e/bohr³" if self._density is not None else "")
         self.spin.valueChanged.connect(self._on_level)
         lv.addWidget(self.spin)
 
         self.slider = QSlider(Qt.Horizontal)
-        self.slider.setRange(1, 200)
+        self.slider.setRange(1, 2000)
         self.slider.setValue(int(self._level * 100000))
         self.slider.valueChanged.connect(self._on_slider)
         lv.addWidget(self.slider)
 
-        hint = QLabel("红 = 负电势（亲电）· 蓝 = 正电势（亲核）")
-        hint.setStyleSheet(f"font-size: 10px; color: {DIM};")
-        hint.setWordWrap(True)
-        if self._is_density_only:
-            hint.setText("冰蓝玻璃等值面 · 电子密度分布")
-        lv.addWidget(hint)
-
-        # color bar
         self.colorbar = ColorBar()
-        lv.addWidget(self.colorbar, 1)
-        if self._is_density_only:
-            self.colorbar.hide()
-            lv.addStretch(1)
-
+        lv.addWidget(self.colorbar,1)
+        self.colorbar.hide()
         self.lbl_status = QLabel("")
         self.lbl_status.setWordWrap(True)
         self.lbl_status.setStyleSheet(f"font-size: 11px; color: {DIM};")
@@ -418,63 +415,110 @@ class EspWindow(QMainWindow):
         root.addWidget(self.canvas.native, 1)
 
     # ------------------------------------------------------------ 计算
-    def _ensure_promol_density(self) -> np.ndarray:
-        if self._promol_density is not None:
-            return self._promol_density
-        from core.elements import lookup as _lookup
-        axes = [self._grid.axis(a) for a in range(3)]
-        field = np.zeros(self._grid.shape, dtype=np.float32)
-        for sym, center in zip(self.cube.symbols, self._coords_ang):
-            radius = float(_lookup(sym)["rvdw"])
-            cutoff = radius + 2.2
-            indices = [slice(np.searchsorted(vals, c - cutoff),
-                             np.searchsorted(vals, c + cutoff, side="right"))
-                       for vals, c in zip(axes, center)]
-            if any(seg.start >= seg.stop for seg in indices):
-                continue
-            x, y, z = np.ix_(*(vals[seg] - c for vals, seg, c in zip(axes, indices, center)))
-            r = np.sqrt(x * x + y * y + z * z)
-            field[tuple(indices)] += (0.001 * np.exp(np.clip((radius - r) / 0.28, -30.0, 12.0))).astype(np.float32)
-        self._promol_density = field
-        return field
+    def closeEvent(self,event):
+        if self._token:
+            self._token.cancel()
+        super().closeEvent(event)
 
-    def _compute(self):
-        """密度等值面 + ESP 插值着色。"""
-        density = self._ensure_promol_density() if self._is_esp_only else self.cube.datasets[0]
-        surf = extract_surface(density, self._grid, self._level, sign=1)
-        verts, faces = surf["vertices"], surf["faces"]
-        if len(verts) == 0:
-            return None
-        esp = trilinear(self.cube.datasets[-1], self._grid, verts)
-        return verts, faces, esp
-
-    def _refresh_surface(self):
-        t0 = time.perf_counter()
-        result = self._compute()
-        dt = time.perf_counter() - t0
-        if result is None:
-            self.canvas.set_surface(np.zeros((0, 3)), np.zeros((0, 3), np.int64),
-                                    np.zeros((0, 3)))
-            self.lbl_status.setText("当前等值面阈值下无有效等值面，请适当降低阈值")
+    def _export_field(self):
+        import file_output
+        from core.tasks import run_in_background
+        result=self._last
+        field=self._field
+        if not result or not field or "scale" not in result:
             return
-        verts, faces, esp = result
-        if self._is_density_only:
-            # 单数据集纯电子密度 cube：清透冰蓝玻璃等值面，不套 ESP 红白蓝色标误导
-            colors = np.tile(np.array([0.36, 0.66, 0.94], dtype=np.float32), (len(verts), 1))
-            self.canvas.set_surface(verts, faces, colors, opacity=0.56)
+        name,_=QFileDialog.getSaveFileName(self,tr("导出当前 ESP"),"esp.cube","Cube (*.cube)")
+        if not name:
+            return
+        self._export.setEnabled(False)
+        def work():
+            from core.volume import iter_text
+            return file_output.export_cube(name,iter_text(field),overwrite=True).require_success()
+        def done(saved,error):
+            if isValid(self):
+                self._export.setEnabled(True)
+                self.lbl_status.setText(str(error) if error else tr("已生成：{path}",path=name))
+        run_in_background(work,on_done=done)
+
+    def _pair(self,role):
+        from core.tasks import run_in_background
+        p,_=QFileDialog.getOpenFileName(self,tr("选择密度 Cube") if role=="density" else tr("选择 ESP Cube"),"","Cube (*.cube *.cub)")
+        if not p:
+            return
+        def load():
+            cube=parse_cube(p)
+            cube.check(self.cube.symbols,self._coords_ang,role)
+            return cube
+        def done(result,error):
+            if isValid(self) and self.isVisible():
+                if error:
+                    self.lbl_status.setText(str(error))
+                    return
+                if role=="density":
+                    self._density=result
+                else:
+                    self._field=result
+                self._refresh_surface()
+        run_in_background(load,on_done=done)
+
+    def _refresh_surface(self,*_,approx=False):
+        from core.tasks import run_in_background
+        from core.cancellation import CancellationToken
+        if self._token:
+            self._token.cancel()
+        self._token=token=CancellationToken()
+        self._export.setEnabled(False)
+        density,field=self._density,self._field
+        self._approx.setVisible(bool(field and not density))
+        self.spin.setSuffix(" e/bohr³" if density else "")
+        if approx:
+            self._use_approx=True
+        if field and not density and not self._use_approx:
+            self.lbl_mode.setText(tr("只有电势数据。请选择对应密度，或使用近似表面。"))
+            return
+        self.lbl_mode.setText((tr("总电子密度 · ESP") if field else tr("总电子密度"))
+                              if density else (tr("近似表面") if field else tr("标量场 · 未指定物理量")))
+        level=self._level
+        cube=self.cube
+        dataset=self.dataset.currentIndex()
+        self.lbl_status.setText(tr("正在提取等值面…"))
+        def work():
+            if density:
+                density.check(cube.symbols,cube.coords_ang,"density")
+                result=density_surface(density.datasets[0],cube_grid(density),level)
+            elif field:
+                from vendor.orcaview.esp_surface import approximate_shell
+                result=approximate_shell(cube.symbols,cube.coords_ang)
+            else:
+                return extract_surface(cube.datasets[dataset],cube_grid(cube),level,sign=1)
+            if field:
+                field.check(cube.symbols,cube.coords_ang,"esp")
+                potential(result,samples(field.datasets[0],cube_grid(field),result["vertices"]))
+            return result
+        def ready(result,error):
+            if not isValid(self) or self._token is not token:
+                return
             self.colorbar.hide()
-            self.lbl_status.setText(
-                f"{len(faces)} 面 · 电子密度 ρ = {self._level:.4f} e/Å³ · {dt * 1000:.0f} ms")
-        else:
-            vmax = float(np.percentile(np.abs(esp), 98)) if len(esp) else 0.05
-            vmax = max(vmax, 0.015)
-            colors = map_diverging(esp, vmax=vmax, lut=ESP_RWB)
-            self.canvas.set_surface(verts, faces, colors)
-            self.colorbar.show()
-            self.colorbar.set_data(ESP_RWB, -vmax, vmax, title="ESP", unit="a.u.")
-            self.lbl_status.setText(
-                f"{len(faces)} 面 · ESP ±{vmax:.4f} a.u. · {dt * 1000:.0f} ms")
-        self.canvas.fit_camera()
+            if error or not result or not len(result["faces"]):
+                self.lbl_status.setText(str(error or tr("未生成有效表面。")))
+                self.canvas.set_surface([],[],[])
+                return
+            self._last=result
+            self._export.setEnabled("scale" in result)
+            verts=result["vertices"]
+            colors=result.get("colors")
+            if colors is None:
+                colors=np.tile([.36,.66,.94],(len(verts),1))
+            self.canvas.set_surface(verts,result["faces"],colors,normals=result.get("normals"))
+            self.canvas.fit_camera()
+            if "scale" in result:
+                s=result["scale"]
+                self.colorbar.set_data(result["legend_lut"],s.low,s.high,title="ESP",unit="a.u.",fmt="{:.4g}",ticks=esp.ticks(s))
+                self.colorbar.show()
+                self.lbl_status.setText(f"{esp.tick(s.minimum)} … {esp.tick(s.maximum)} a.u.")
+            else:
+                self.lbl_status.setText(tr("{n} 个三角面",n=len(result["faces"])))
+        run_in_background(work,on_done=ready,token=token)
 
     def _on_level(self, value: float):
         self._level = float(value)

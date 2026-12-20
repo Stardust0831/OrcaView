@@ -1,4 +1,4 @@
-// ORCA View — Native C++20 Isosurface, GTO Evaluation, EDT & Ambient Occlusion Engine (ov_iso.dll v1.0.2)
+// ORCA View — Native C++20 Isosurface, GTO Evaluation, EDT & Ambient Occlusion Engine (ov_iso.dll v1.0.5)
 // Zero third-party dependencies, statically linked CRT (/MT).
 // Algorithms:
 //   1. 8x8x8 spatial block min/max acceleration + single-pass dual-phase (+level / -level) Marching Cubes
@@ -24,6 +24,8 @@
 #else
 #define OV_ISO_EXPORT extern "C" __attribute__((visibility("default")))
 #endif
+
+#include "gaussian_field.hpp"
 
 namespace {
 
@@ -411,7 +413,7 @@ inline void compute_block_extrema(
 } // namespace
 
 OV_ISO_EXPORT int ov_iso_version(void) {
-    return 102;  // v1.0.2
+    return 105;  // analytic density and electrostatic potential
 }
 
 OV_ISO_EXPORT int ov_build_block_minmax(

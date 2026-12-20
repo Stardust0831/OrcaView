@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import groupby
 from math import isfinite
 from threading import Lock
@@ -23,6 +23,26 @@ class SpinMatch:
     # All keys refer to original, unique wavefunction indices, never table rows.
     partners: dict[int, tuple[int, float]]
     unpaired: dict[int, float]
+    # An empty opposite-spin partner is evidence, never a second occupied MO.
+    virtual: dict[int, tuple[int, float]] = field(default_factory=dict)
+    weights: dict[int, float] = field(default_factory=dict)
+    ambiguous: frozenset[int] = frozenset()
+    uco: tuple = field(default_factory=tuple, compare=False, repr=False)
+
+    signature: str = ""
+
+    def assignments(self, confirm=.9, candidate=.7):
+        if not 0 < candidate < confirm <= 1:
+            raise ValueError("Invalid SOMO thresholds")
+        result, possible = set(), set()
+        for idx, w in (self.weights or self.unpaired).items():
+            if idx in self.ambiguous:
+                continue
+            if w+1.e-12>=confirm:
+                result.add(idx)
+            elif w+1.e-12>=candidate:
+                possible.add(idx)
+        return result, possible
 
 
 def _matrix(orbitals):
@@ -66,21 +86,42 @@ def _classify(alpha, beta, overlap) -> SpinMatch:
     """Conservative canonical labels from the occupied corresponding-orbital subspaces."""
     aocc = [i for i, o in enumerate(alpha) if o.occupation > .5]
     bocc = [i for i, o in enumerate(beta) if o.occupation > .5]
-    unpaired = {}
+    weights, virtual, ambiguous = {}, {}, set()
+    block = overlap[np.ix_(aocc,bocc)]
+    u, singular, vt = np.linalg.svd(block, full_matrices=True)
     if len(aocc) != len(bocc):
-        majority, indices = alpha, aocc
-        block = overlap[np.ix_(aocc, bocc)]
-        if len(bocc) > len(aocc):
-            majority, indices, block = beta, bocc, block.T
-        # The excess subspace is invariant to rotation of either occupied set.
-        # Mark a canonical orbital only when it is localized in that subspace.
-        # Near-null paired singular directions make the assignment ambiguous.
-        u, values, _ = np.linalg.svd(block, full_matrices=True)
-        if not values.size or values[-1] > .1:
-            weights = np.sum(u[:, len(values):] ** 2, axis=1)
-            for i, weight in zip(indices, weights):
-                if weight >= _MIN_UNPAIRED_WEIGHT:
-                    unpaired[majority[i].index] = float(weight)
+        majority, indices, left, cross, opposite = alpha, aocc, u, overlap, beta
+        if len(bocc)>len(aocc):
+            majority, indices, left, cross, opposite = beta, bocc, vt.T, overlap.T, alpha
+        shares = np.sum(left[:, len(singular):]**2,axis=1)
+        for i, weight in zip(indices,shares):
+            idx = majority[i].index
+            weights[idx] = min(1.,float(weight))
+            # A small paired singular value indicates additional spin coupling.
+            # An occupied degeneracy across subspaces permits arbitrary rotations.
+            if ((len(singular) and singular[-1] < .85) or
+                any(k!=i and abs(majority[i].energy-majority[k].energy)<=1.e-8 and
+                    (min(weight,other)<1.-1.e-7 and max(weight,other)>1.e-7)
+                    for k,other in zip(indices,shares))):
+                ambiguous.add(idx)
+            if weight>=.01:
+                j=int(np.argmax(abs(cross[i])))
+                strength=float(abs(cross[i,j]))
+                if (opposite[j].occupation<=1.e-6 and strength>=_MIN_PAIR_OVERLAP
+                        and int(np.argmax(abs(cross[:,j])))==i):
+                    virtual[idx]=(opposite[j].index,strength)
+    unpaired = {i:w for i,w in weights.items() if w+1.e-12>=_MIN_UNPAIRED_WEIGHT and i not in ambiguous}
+    # UCOs rotate only occupied columns; singular values (not energies) label pairs.
+    transformed = []
+    for group, indices, rotation in ((alpha,aocc,u),(beta,bocc,vt.T)):
+        checkpoint()
+        if not indices:
+            transformed.append(np.empty((len(alpha),0)))
+            continue
+        coeff = np.column_stack([group[i].transient_coeffs() for i in indices])
+        rotated = np.asfortranarray(coeff @ rotation)
+        rotated.flags.writeable=False
+        transformed.append(rotated)
     checkpoint()
     partners = {}
     magnitude = np.abs(overlap)
@@ -93,7 +134,12 @@ def _classify(alpha, beta, overlap) -> SpinMatch:
             continue
         partners[a.index] = (b.index, strength)
         partners[b.index] = (a.index, strength)
-    return SpinMatch(partners, unpaired)
+    from hashlib import sha256
+    signature=sha256()
+    for c in transformed:
+        signature.update(c.T.tobytes())
+    return SpinMatch(partners, unpaired, virtual, weights, frozenset(ambiguous),
+                     (*transformed,singular),signature.hexdigest()[:20])
 
 
 def match_wavefunction(molden) -> SpinMatch | None:
@@ -110,7 +156,8 @@ def match_wavefunction(molden) -> SpinMatch | None:
         if name not in ("alpha", "beta"):
             return None
         (beta if name == "beta" else alpha).append(orb)
-    if len(alpha) != n or len(beta) != n:
+    if (len(alpha) != n or len(beta) != n or not getattr(molden, "complete", True)
+            or len({o.index for o in molden.orbitals}) != 2*n):
         return None
     # Bound peak memory across document tabs. Waiting jobs are cancellable.
     while not _SOLVE_LOCK.acquire(timeout=.1):

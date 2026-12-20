@@ -33,7 +33,9 @@ class ScheduledJob:
     _active_run_inp: Path | None = None
     diagnostic: str = ""
     cancelling: bool = False
+    overwrite: dict | None = None
     peak_memory_mb: int | None = None
+    verified_revision: tuple | None = None
 
     @property
     def total_mem_mb(self) -> int:
@@ -227,14 +229,15 @@ class DynamicJobScheduler:
         override: bool = False,
         nprocs: int | None = None,
         maxcore_mb: int | None = None,
+        overwrite=None, verified=None,
     ) -> ScheduledJob:
         p = Path(inp_path).resolve()
         existing = self.find_active(p)
         if existing is not None:
             return existing
-        def_np, def_mc, peak_memory = _resource_peaks(p)
+        def_np, def_mc, peak_memory = verified[1] if verified else _resource_peaks(p)
         job = ScheduledJob(
-            inp_path=p,
+            inp_path=p, overwrite=overwrite,verified_revision=verified[0] if verified else None,
             nprocs=int(nprocs) if (override and nprocs) else def_np,
             maxcore_mb=int(maxcore_mb) if (override and maxcore_mb) else def_mc,
             override_resources=override,
@@ -289,7 +292,8 @@ class DynamicJobScheduler:
         out_path = run_inp.with_suffix(".out")
         # Reserve the output before writing any resource copy. Other instances
         # sharing this folder must never replace a running job's input.
-        with out_path.open("xb") as fh:
+        from .job_files import reserve
+        with reserve(run_inp, None if job.override_resources else job.overwrite), out_path.open("xb") as fh:
             try:
                 gbw = run_inp.with_suffix(".gbw")
                 if gbw.exists():
@@ -432,7 +436,16 @@ class DynamicJobScheduler:
             if any(j.status == "running" and _job_key(job.inp_path) in
                    (_job_key(j.inp_path), _job_key(j._active_run_inp or j.inp_path)) for j in self.jobs):
                 continue
-            if not job.override_resources and job.peak_memory_mb is not None:
+            if job.verified_revision:
+                try:
+                    st=job.inp_path.stat()
+                    if (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns)!=job.verified_revision:
+                        job.status,job.diagnostic="failed",tr("输入文件已更改，请重新确认。")
+                        continue
+                except OSError as exc:
+                    job.status,job.diagnostic="failed",str(exc)
+                    continue
+            elif not job.override_resources and job.peak_memory_mb is not None:
                 try:
                     job.nprocs, job.maxcore_mb, job.peak_memory_mb = _resource_peaks(job.inp_path)
                 except OSError as exc:

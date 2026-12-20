@@ -4,22 +4,18 @@ from __future__ import annotations
 
 from core.cancellation import checkpoint
 
-import io
 import os
 from pathlib import Path
 import shutil
-import subprocess
-import tempfile
 
 import numpy as np
 
 from core import settings
+from core.esp import TIERS as SURFACE_QUALITIES, PROBE as PROBE_RADIUS
 from core.elements import lookup
-from vendor.orcaview.colormap import ESP_RWB, map_diverging
 from vendor.orcaview.grid import Grid, make_grid
 from vendor.orcaview.isosurface import extract_surface, trilinear
 
-PROBE_RADIUS = 1.4
 ANG_TO_BOHR = 1.8897261254578281
 BOHR_TO_ANG = 1.0 / ANG_TO_BOHR
 
@@ -29,48 +25,6 @@ SURFACE_LABELS = {
     "ses": "溶剂排除表面",
     "esp": "静电势表面",
 }
-
-# 4 档精细程度（大幅提升 VDW / SAS / SES 网格分辨率，彻底告别粗糙多面体感）
-SURFACE_QUALITIES = {
-    "coarse": {
-        "label": "流畅",
-        "min_step": 0.16,
-        "max_points": 500_000,
-        "target_axis": 115,
-        "orca_n": 65,
-    },
-    "medium": {
-        "label": "标准",
-        "min_step": 0.10,
-        "max_points": 1_400_000,
-        "target_axis": 165,
-        "orca_n": 90,
-    },
-    "fine": {
-        "label": "精细",
-        "min_step": 0.068,
-        "max_points": 3_200_000,
-        "target_axis": 225,
-        "orca_n": 120,
-    },
-    "ultra": {
-        "label": "极细",
-        "min_step": 0.048,
-        "max_points": 6_400_000,
-        "target_axis": 290,
-        "orca_n": 150,
-    },
-}
-
-# Pauling 电负性兜底（仅当无 QM 电荷且 RDKit 无法识别金属配合物时使用）
-_EN_FALLBACK = {
-    "H": 2.20, "B": 2.04, "C": 2.55, "N": 3.04, "O": 3.44, "F": 3.98,
-    "Si": 1.90, "P": 2.19, "S": 2.58, "Cl": 3.16, "Br": 2.96, "I": 2.66,
-    "Li": 0.98, "Na": 0.93, "K": 0.82, "Mg": 1.31, "Ca": 1.00,
-    "Fe": 1.83, "Co": 1.88, "Ni": 1.91, "Cu": 1.90, "Zn": 1.65,
-    "Pd": 2.20, "Pt": 2.28, "Au": 2.54, "Ag": 1.93,
-}
-
 
 def _sphere_field(grid, coords, radii, *, margin: float | None = None):
     """Negative inside the union of spheres, positive outside."""
@@ -89,30 +43,6 @@ def _sphere_field(grid, coords, radii, *, margin: float | None = None):
         distances = np.sqrt(x * x + y * y + z * z) - radius
         current = field[tuple(indices)]
         np.minimum(current, distances, out=current)
-    return field
-
-
-def _promolecular_density_field(grid, coords, radii):
-    """光滑前分子电子密度场：单原子在 r=rvdw 处等于 0.001 a.u.，成键处自然融合无硬棱。"""
-    axes = [grid.axis(axis) for axis in range(3)]
-    decay = 0.28  # Å，控制密度衰减斜率，贴近真实 DFT ρ=0.001 e/bohr³ 轮廓
-    pad = 2.2     # Å，超越 rvdw+2.2 Å 处贡献 < 4e-7，可安全截断加速
-    field = np.zeros(grid.shape, dtype=np.float32)
-    for center, radius in zip(coords, radii):
-        checkpoint()
-        cutoff = float(radius) + pad
-        indices = [slice(np.searchsorted(values, coord - cutoff),
-                         np.searchsorted(values, coord + cutoff, side="right"))
-                   for values, coord in zip(axes, center)]
-        if any(seg.start >= seg.stop for seg in indices):
-            continue
-        x, y, z = np.ix_(*(values[segment] - coord for values, segment, coord in
-                            zip(axes, indices, center)))
-        r = np.sqrt(x * x + y * y + z * z)
-        # 截断指数防止核中心溢出 float32
-        expo = np.clip((radius - r) / decay, -30.0, 12.0)
-        contrib = (0.001 * np.exp(expo)).astype(np.float32)
-        field[tuple(indices)] += contrib
     return field
 
 
@@ -231,20 +161,13 @@ def _extract_oriented_mesh(field, grid, level: float, *, sign: int = 1):
 # ---------------------------------------------------------------- 电荷与静电势计算
 
 def _extract_charge_array(entries, n_atoms: int) -> np.ndarray | None:
-    if not entries or len(entries) != n_atoms:
+    from core.esp import charges
+    try:
+        return charges(entries, [""]*n_atoms)
+    except (ValueError,TypeError):
         return None
-    if isinstance(entries[0], dict):
-        vals = np.zeros(n_atoms, dtype=np.float64)
-        for k, row in enumerate(entries):
-            idx = int(row.get("index", k))
-            if 0 <= idx < n_atoms:
-                vals[idx] = float(row.get("charge", 0.0))
-        return vals
-    arr = np.asarray(entries, dtype=np.float64)
-    return arr if len(arr) == n_atoms and np.isfinite(arr).all() else None
 
 
-# Classic Gasteiger-Marsili (1980) orbital electronegativity parameters: (a, b, c)
 _GASTEIGER_PARAMS: dict[tuple[str, str], tuple[float, float, float]] = {
     ("H", "sp3"): (7.17, 6.24, -0.56),
     ("H", "sp2"): (7.17, 6.24, -0.56),
@@ -319,7 +242,7 @@ def _gasteiger_charges(symbols: list[str], coords: np.ndarray) -> np.ndarray | N
         hyb = "sp" if (max_ord[i] >= 2.5 or n_double[i] >= 2) else ("sp2" if max_ord[i] >= 1.35 else "sp3")
         params = _GASTEIGER_PARAMS.get((sym, hyb))
         if params is None:
-            return None  # 含过渡金属或非常规元素，交由电负性兜底
+            return None
         ai, bi, ci = params
         a[i], b[i], c[i] = ai, bi, ci
         d_plus[i] = 20.02 if sym == "H" else (ai + bi + ci)
@@ -345,89 +268,28 @@ def _gasteiger_charges(symbols: list[str], coords: np.ndarray) -> np.ndarray | N
     return q
 
 
-def _electronegativity_charges(symbols: list[str], coords: np.ndarray) -> np.ndarray:
-    """极简 Pauling 电负性键极化兜底（保证任何金属/未知配合物都不崩）。"""
-    from .geometry import guess_bonds
-    n = len(symbols)
-    q = np.zeros(n, dtype=np.float64)
-    bonds = guess_bonds(symbols, coords)
-    for i, j in bonds:
-        en_i = _EN_FALLBACK.get(symbols[i], 2.2)
-        en_j = _EN_FALLBACK.get(symbols[j], 2.2)
-        dq = 0.22 * (en_j - en_i)
-        q[i] += dq
-        q[j] -= dq
-    return q
+def _resolve_charges(symbols,coords,charges_map):
+    from core import esp
+    from core.i18n import tr
+    for key,label in esp.CHARGES.items():
+        if key in (charges_map or {}) and len(charges_map[key]):
+            return esp.charges(charges_map[key], symbols), tr("{method} 电荷",method=label)
+    raise ValueError(tr("没有可核对的原子电荷。"))
 
 
-def _resolve_charges(symbols: list[str], coords: np.ndarray,
-                     charges_map: dict | None) -> tuple[np.ndarray, str]:
-    """按精度优先级选电荷：MBIS → Hirshfeld → NBO → Löwdin → Mulliken → Gasteiger → 电负性兜底。"""
-    n = len(symbols)
-    if isinstance(charges_map, dict):
-        for key, label in (("mbis", "MBIS 电荷"),
-                           ("hirshfeld", "Hirshfeld 电荷"),
-                           ("nbo", "NBO 电荷"),
-                           ("loewdin", "Löwdin 电荷"),
-                           ("mulliken", "Mulliken 电荷")):
-            arr = _extract_charge_array(charges_map.get(key), n)
-            if arr is not None and np.abs(arr).max() > 1e-6:
-                return arr, label
-    q = _gasteiger_charges(symbols, coords)
-    if q is not None:
-        return q, "Gasteiger 电荷"
-    return _electronegativity_charges(symbols, coords), "电负性估算电荷"
+def _eval_esp_at_points(points_ang, coords, charges):
+    from core.esp import point_potential
+    return point_potential(points_ang,coords,charges)
 
 
-def _compute_esp_grid(grid: Grid, coords: np.ndarray, charges: np.ndarray) -> np.ndarray:
-    """在 3D 均匀网格上向量化计算静电势 V(r)（单位 Hartree/e = a.u.，分片低内存）。"""
-    nx, ny, nz = grid.shape
-    coords_b = np.asarray(coords, dtype=np.float32) * np.float32(ANG_TO_BOHR)
-    q_arr = np.asarray(charges, dtype=np.float32)
-    ax_x = (grid.axis(0) * ANG_TO_BOHR).astype(np.float32)
-    ax_y = (grid.axis(1) * ANG_TO_BOHR).astype(np.float32)
-    ax_z = (grid.axis(2) * ANG_TO_BOHR).astype(np.float32)
-    soft2 = np.float32(0.35 * 0.35)  # 仅平滑核内奇点，在 VDW 表面（r>2 Bohr）误差 < 1%
+def _compute_esp_grid(grid, coords, charges):
+    values = np.empty(grid.size, float)
+    for start in range(0,grid.size,65536):
+        end = min(start+65536,grid.size)
+        p = grid.world(np.column_stack(np.unravel_index(np.arange(start,end),grid.shape)))
+        values[start:end] = _eval_esp_at_points(p,coords,charges)
+    return values.reshape(grid.shape)
 
-    esp = np.zeros((nx, ny, nz), dtype=np.float32)
-    # 沿 X 分片计算：每个 (slab_x, ny, nz) × n_atoms 控制在 ~20 MB 以内
-    slab = max(1, min(nx, int(3_000_000 // max(1, ny * nz * max(1, len(q_arr))))))
-    yy = ax_y[None, :, None, None]  # (1, ny, 1, 1)
-    zz = ax_z[None, None, :, None]  # (1, 1, nz, 1)
-    cx = coords_b[None, None, None, :, 0]
-    cy = coords_b[None, None, None, :, 1]
-    cz = coords_b[None, None, None, :, 2]
-
-    for x0 in range(0, nx, slab):
-        checkpoint()
-        x1 = min(nx, x0 + slab)
-        xx = ax_x[x0:x1, None, None, None]
-        dx = xx - cx
-        dy = yy - cy
-        dz = zz - cz
-        inv_r = 1.0 / np.sqrt(dx * dx + dy * dy + dz * dz + soft2)
-        esp[x0:x1] = np.tensordot(inv_r, q_arr, axes=([-1], [0]))
-    return esp
-
-
-def _eval_esp_at_points(points_ang: np.ndarray, coords: np.ndarray,
-                        charges: np.ndarray) -> np.ndarray:
-    """在表面顶点处直接求精确解析库仑静电势（单位 Hartree/e = a.u.）。"""
-    pts_b = np.asarray(points_ang, dtype=np.float64) * ANG_TO_BOHR
-    c_b = np.asarray(coords, dtype=np.float64) * ANG_TO_BOHR
-    q = np.asarray(charges, dtype=np.float64)
-    out = np.zeros(len(pts_b), dtype=np.float64)
-    batch = 8192
-    for i0 in range(0, len(pts_b), batch):
-        checkpoint()
-        i1 = min(len(pts_b), i0 + batch)
-        diff = pts_b[i0:i1, None, :] - c_b[None, :, :]
-        dist = np.sqrt(np.einsum("ijk,ijk->ij", diff, diff) + 1e-6)
-        out[i0:i1] = (1.0 / dist) @ q
-    return out
-
-
-# ---------------------------------------------------------------- 标准 Gaussian .cube 读写
 
 def default_esp_cube_path(source_path: str | None) -> Path:
     """根据当前打开文件路径推导同步生成的 `_esp.cube` 路径。"""
@@ -445,37 +307,10 @@ def write_gaussian_cube(path: str | Path, symbols: list[str], coords: np.ndarray
     """写出标准 Gaussian .cube 文件（Bohr 单位，6 列科学计数，VMD/Multiwfn/GV6/ORCA 通用）。"""
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    nx, ny, nz = grid.shape
-    origin_b = np.asarray(grid.origin, dtype=np.float64) * ANG_TO_BOHR
-    if step_vec_ang is not None:
-        sv_b = np.asarray(step_vec_ang, dtype=np.float64) * ANG_TO_BOHR
-        sx_b, sy_b, sz_b = float(sv_b[0]), float(sv_b[1]), float(sv_b[2])
-    else:
-        sx_b = sy_b = sz_b = float(grid.step) * ANG_TO_BOHR
-    coords_b = np.asarray(coords, dtype=np.float64) * ANG_TO_BOHR
-    vals = np.asarray(values, dtype=np.float64).reshape(nx * ny, nz)
-
-    c1 = comment1.encode("ascii", errors="ignore").decode("ascii").strip() or "ORCA View ESP Cube"
-    c2 = comment2.encode("ascii", errors="ignore").decode("ascii").strip() or "Units: Bohr, Hartree/e"
-    buf = io.StringIO()
-    buf.write(f"{c1}\n{c2}\n")
-    buf.write(f"{len(symbols):5d}{origin_b[0]:12.6f}{origin_b[1]:12.6f}{origin_b[2]:12.6f}\n")
-    buf.write(f"{nx:5d}{sx_b:12.6f}{0.0:12.6f}{0.0:12.6f}\n")
-    buf.write(f"{ny:5d}{0.0:12.6f}{sy_b:12.6f}{0.0:12.6f}\n")
-    buf.write(f"{nz:5d}{0.0:12.6f}{0.0:12.6f}{sz_b:12.6f}\n")
-    for sym, xyz in zip(symbols, coords_b):
-        z_num = int(lookup(sym)["z"])
-        buf.write(f"{z_num:5d}{float(z_num):12.6f}{xyz[0]:12.6f}{xyz[1]:12.6f}{xyz[2]:12.6f}\n")
-
-    # 按标准 Gaussian cube 顺序（x 最慢, y 次之, z 最快，每条 z 柱每 6 个数换行）经 C-speed 格式串写出
+    from core.volume import iter_cube
     import file_output
-    q_cols, rem_cols = divmod(nz, 6)
-    line_parts = ["%13.5E" * 6] * q_cols
-    if rem_cols:
-        line_parts.append("%13.5E" * rem_cols)
-    row_fmt = "\n".join(line_parts) + "\n"
-    buf.writelines(row_fmt % tuple(row) for row in vals.tolist())
-    file_output.export_cube(out_path, buf.getvalue(), overwrite=True).require_success()
+    text=iter_cube(symbols,coords,grid,values,comment1,comment2,step_vec_ang)
+    file_output.export_cube(out_path, text, overwrite=True).require_success()
     return out_path
 
 
@@ -488,17 +323,17 @@ def _tool(name: str) -> str:
 
 def _find_orca_dir() -> Path | None:
     """探测本机 ORCA 安装目录（设置 → PATH → 常见安装路径）。"""
-    plot, vpot = _tool("orca_plot"), _tool("orca_vpot")
+    plot = _tool("orca_plot")
     cfg = settings.resolve_orca_dir() or settings.get("orca_path", "")
     if cfg:
         p = Path(cfg)
         cand = p if p.is_dir() else p.parent
-        if (cand / plot).is_file() and (cand / vpot).is_file():
+        if (cand / plot).is_file():
             return cand
     which = shutil.which("orca_plot") or shutil.which("orca")
     if which:
         cand = Path(which).parent
-        if (cand / plot).is_file() and (cand / vpot).is_file():
+        if (cand / plot).is_file():
             return cand
     roots = [Path("D:/Apps"), Path("C:/"), Path("D:/")] if os.name == "nt" else \
         [Path("/opt"), Path("/usr/local"), Path.home()]
@@ -506,185 +341,18 @@ def _find_orca_dir() -> Path | None:
         if not base.is_dir():
             continue
         for item in sorted(base.glob("ORCA*") if os.name == "nt" else base.glob("orca*"), reverse=True):
-            if (item / plot).is_file() and (item / vpot).is_file():
+            if (item / plot).is_file():
                 return item
     return None
 
-
-def _parse_single_cube_bohr(path: Path) -> tuple[Grid, np.ndarray, np.ndarray]:
-    """极速读取 orca_plot 生成的 Bohr 单位 .cube（头部逐行 + np.fromfile 零百万级字符串分配）。"""
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        _ = fh.readline()
-        _ = fh.readline()
-        p3 = fh.readline().split()
-        raw_n_atoms = int(p3[0])
-        n_atoms = abs(raw_n_atoms)
-        origin_b = np.array([float(x) for x in p3[1:4]], dtype=np.float64)
-        shape = []
-        steps_b = []
-        for _r in range(3):
-            p = fh.readline().split()
-            shape.append(abs(int(p[0])))
-            steps_b.append(float(np.linalg.norm([float(x) for x in p[1:4]])))
-        for _a in range(n_atoms):
-            fh.readline()
-        if raw_n_atoms < 0:
-            mo_tokens: list[str] = []
-            need = 1
-            while len(mo_tokens) < need:
-                ln = fh.readline()
-                if not ln:
-                    break
-                mo_tokens.extend(ln.split())
-                if len(mo_tokens) >= 1 and need == 1:
-                    need = 1 + abs(int(mo_tokens[0]))
-        n_per = shape[0] * shape[1] * shape[2]
-        data_pos = fh.tell()
-        raw = np.fromfile(fh, sep=" ", dtype=np.float32)
-        if raw.size < n_per:
-            fh.seek(data_pos)
-            rem = fh.read().replace("D", "E").replace("d", "e")
-            raw = np.fromstring(rem, sep=" ", dtype=np.float32)
-    step_vec_ang = np.asarray(steps_b, dtype=np.float64) * BOHR_TO_ANG
-    grid = Grid(origin=origin_b * BOHR_TO_ANG,
-                step=float(np.mean(step_vec_ang)),
-                shape=(shape[0], shape[1], shape[2]))
-    return grid, raw[:n_per].reshape(grid.shape), step_vec_ang
-
-
-def _try_orca_exact_esp(source_path: str | None, quality: str,
-                        out_cube_path: Path, symbols: list[str],
-                        coords: np.ndarray) -> dict | None:
-    """若源文件旁存在 .gbw + .scfp 且本机装有 ORCA，调用 orca_plot + orca_vpot 算精确 QM 密度与 ESP。"""
-    if not source_path:
-        return None
-    src = Path(source_path)
-    gbw = src.with_suffix(".gbw")
-    scfp = src.with_suffix(".scfp")
-    if not gbw.is_file() or not scfp.is_file():
-        return None
-    orca_dir = _find_orca_dir()
-    if orca_dir is None:
-        return None
-    orca_plot = orca_dir / _tool("orca_plot")
-    orca_vpot = orca_dir / _tool("orca_vpot")
-    n_grid = int(SURFACE_QUALITIES.get(quality, SURFACE_QUALITIES["medium"])["orca_n"])
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
-    try:
-        with tempfile.TemporaryDirectory(prefix="orcaview_esp_") as tmp:
-            tdir = Path(tmp)
-            # 复制 .gbw/.scfp 到纯 ASCII 临时工作目录，彻底规避 ORCA 中文路径限制
-            w_gbw = tdir / "mol.gbw"
-            w_scfp = tdir / "mol.scfp"
-            shutil.copy2(gbw, w_gbw)
-            shutil.copy2(scfp, w_scfp)
-            dens = src.with_suffix(".densities")
-            if dens.is_file():
-                shutil.copy2(dens, tdir / "mol.densities")
-
-            # 1) orca_plot 生成电子密度 .cube：1(类型)→2(电子密度)→4(网格点数)→5(格式)→7(Gaussian cube)→11(生成)→12(退出)
-            script = f"1\n2\n4\n{n_grid}\n5\n7\n11\n12\n"
-            checkpoint()
-            subprocess.run(
-                [str(orca_plot), "mol.gbw", "-i"],
-                input=script, text=True, cwd=str(tdir),
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                creationflags=creationflags, timeout=180, check=False,
-            )
-            eldens_candidates = list(tdir.glob("*.eldens.cube")) + list(tdir.glob("*.cube"))
-            if not eldens_candidates:
-                return None
-            grid, dens_vol, step_vec_ang = _parse_single_cube_bohr(eldens_candidates[0])
-
-            # 2) 用精确三轴网格坐标调用 orca_vpot 求每个格点的精确 QM 静电势 V(r)（Bohr 坐标）
-            nx, ny, nz = grid.shape
-            origin_b = np.asarray(grid.origin, dtype=np.float64) * ANG_TO_BOHR
-            steps_b = step_vec_ang * ANG_TO_BOHR
-            ax_x = origin_b[0] + np.arange(nx, dtype=np.float64) * steps_b[0]
-            ax_y = origin_b[1] + np.arange(ny, dtype=np.float64) * steps_b[1]
-            ax_z = origin_b[2] + np.arange(nz, dtype=np.float64) * steps_b[2]
-            gx, gy, gz = np.meshgrid(ax_x, ax_y, ax_z, indexing="ij")
-            pts_b = np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()])
-            vpot_xyz = tdir / "mol.vpot.xyz"
-            vpot_out = tdir / "mol.vpot.out"
-            with open(vpot_xyz, "wb") as fh:
-                fh.write(f"{len(pts_b)}\n".encode("ascii"))
-                np.savetxt(fh, pts_b, fmt="%.6f %.6f %.6f")
-
-            checkpoint()
-            subprocess.run(
-                [str(orca_vpot), "mol.gbw", "mol.scfp", "mol.vpot.xyz", "mol.vpot.out"],
-                cwd=str(tdir),
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                creationflags=creationflags, timeout=300, check=False,
-            )
-            if not vpot_out.is_file():
-                return None
-            with open(vpot_out, "r", encoding="ascii", errors="replace") as fh:
-                first_line = fh.readline()
-                n_pts = int(first_line.strip())
-                if n_pts != len(pts_b):
-                    return None
-                raw_vpot = np.fromstring(fh.read(), sep=" ", dtype=np.float64)
-            if n_pts <= 0 or raw_vpot.size < n_pts or raw_vpot.size % n_pts != 0:
-                return None
-            n_cols = raw_vpot.size // n_pts
-            pot = raw_vpot.reshape(n_pts, n_cols)[:, -1].reshape(grid.shape)
-
-            # 3) 写出标准 Gaussian ESP .cube 并提取精确 ρ = 0.001 e/bohr³ 表面
-            checkpoint()
-            saved = write_gaussian_cube(
-                out_cube_path, symbols, coords, grid, pot,
-                comment1="ORCA View Exact QM Electrostatic Potential (orca_plot + orca_vpot)",
-                comment2="Units: Bohr, Hartree/e (a.u.) | Isodensity: 0.001 e/bohr^3",
-                step_vec_ang=step_vec_ang,
-            )
-            mesh = _extract_oriented_mesh(dens_vol.astype(np.float32), grid, 0.001, sign=1)
-            if not len(mesh["faces"]):
-                return None
-            # 先在索引对齐网格上采样静电势，再还原各向异性物理坐标与法线
-            v_esp = trilinear(pot, grid, mesh["vertices"])
-            scale = step_vec_ang / float(grid.step)
-            if np.max(np.abs(scale - 1.0)) > 1e-5:
-                origin = np.asarray(grid.origin, dtype=np.float64)
-                verts = np.asarray(mesh["vertices"], dtype=np.float64)
-                mesh["vertices"] = (origin + (verts - origin) * scale).astype(np.float32)
-                if "normals" in mesh and len(mesh["normals"]):
-                    inv_scale = (1.0 / np.maximum(scale, 1e-9)).astype(np.float32)
-                    nrm = np.asarray(mesh["normals"], dtype=np.float32) * inv_scale
-                    nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-7)
-                    mesh["normals"] = nrm
-            vmax = float(np.percentile(np.abs(v_esp), 98)) if len(v_esp) else 0.05
-            vmax = max(vmax, 0.015)
-            mesh["colors"] = map_diverging(v_esp, vmax=vmax, lut=ESP_RWB).astype(np.float32)
-            mesh["esp_values"] = v_esp
-            mesh["esp_vmax"] = vmax
-            mesh["cube_path"] = str(saved)
-            mesh["esp_source"] = "精确波函数格点计算"
-            return mesh
-    except Exception:  # noqa: BLE001
-        checkpoint()
-        return None
-
-
-# ---------------------------------------------------------------- 统一主入口
 
 def molecular_surface(symbols, coords, kind, *, quality: str = "medium",
                       charges: dict | None = None,
                       source_path: str | None = None,
                       cube_path: str | Path | None = None,
                       export_cube: bool | None = None,
-                      probe_radius: float = PROBE_RADIUS):
-    """生成分子表面网格。
-
-    - ``vdw``：范德华表面
-    - ``sas``：溶剂可及表面（1.4 Å 探针）
-    - ``ses``：溶剂排除表面（1.4 Å 探针回滚，代数恒等式单次球场 + 线性 EDT）
-    - ``esp``：静电势着色分子表面：
-      常规交互查看（``cube_path=None, export_cube=None``）默认仅提取等密度面并在表面顶点直算库仑势（`< 100 ms` 秒出，不隐式写盘）；
-      仅当显式传入 ``cube_path`` 或 ``export_cube=True`` 时才计算全三维网格并写出标准 Gaussian ``.cube`` 文件。
-    """
+                      probe_radius: float = PROBE_RADIUS, request=None, checked=None):
+    """Build a surface using the requested data source. Only an explicit export writes a Cube."""
     if kind not in SURFACE_LABELS:
         raise ValueError("未知分子表面")
     xyz = np.asarray(coords, dtype=np.float64)
@@ -694,53 +362,11 @@ def molecular_surface(symbols, coords, kind, *, quality: str = "medium",
     radii = np.array([lookup(symbol)["rvdw"] for symbol in symbols], dtype=float)
 
     if kind == "esp":
-        should_export = bool(export_cube) if export_cube is not None else (cube_path is not None)
-        if should_export:
-            target_cube = Path(cube_path) if cube_path is not None else default_esp_cube_path(source_path)
-            exact = _try_orca_exact_esp(source_path, quality, target_cube, list(symbols), xyz)
-            if exact is not None:
-                return exact
-
-        grid = make_grid(
-            xyz, padding=float(radii.max()) + 2.4,
-            min_step=q_cfg["min_step"],
-            max_points=q_cfg["max_points"],
-            target_axis=q_cfg["target_axis"],
-        )
-        dens = _promolecular_density_field(grid, xyz, radii)
-        q_arr, q_label = _resolve_charges(list(symbols), xyz, charges)
-
-        saved_path: str | None = None
-        if should_export:
-            target_cube = Path(cube_path) if cube_path is not None else default_esp_cube_path(source_path)
-            esp_grid = _compute_esp_grid(grid, xyz, q_arr)
-            ascii_tag = {
-                "MBIS 电荷": "MBIS charges",
-                "Hirshfeld 电荷": "Hirshfeld charges",
-                "NBO 电荷": "NBO charges",
-                "Löwdin 电荷": "Loewdin charges",
-                "Mulliken 电荷": "Mulliken charges",
-                "Gasteiger 电荷": "Gasteiger charges",
-                "电负性估算电荷": "Electronegativity charges",
-            }.get(q_label, "Atomic charges")
-            checkpoint()
-            saved = write_gaussian_cube(
-                target_cube, list(symbols), xyz, grid, esp_grid,
-                comment1=f"ORCA View Electrostatic Potential ({ascii_tag})",
-                comment2=f"Units: Bohr, Hartree/e (a.u.) | Grid: {grid.shape[0]}x{grid.shape[1]}x{grid.shape[2]}",
-            )
-            saved_path = str(saved)
-
-        result = _extract_oriented_mesh(dens, grid, 0.001, sign=1)
-        if len(result["faces"]):
-            v_esp = _eval_esp_at_points(result["vertices"], xyz, q_arr)
-            vmax = float(np.percentile(np.abs(v_esp), 98)) if len(v_esp) else 0.05
-            vmax = max(vmax, 0.015)
-            result["colors"] = map_diverging(v_esp, vmax=vmax, lut=ESP_RWB).astype(np.float32)
-            result["esp_values"] = v_esp
-            result["esp_vmax"] = vmax
-        result["cube_path"] = saved_path
-        result["esp_source"] = q_label
+        from .esp_field import Request, build, export
+        result = build(list(symbols),xyz,quality,charges,source_path,request or Request(),checked=checked)
+        if export_cube or (cube_path is not None and export_cube is not False):
+            target = cube_path or default_esp_cube_path(source_path)
+            result["cube_path"] = str(export(result,target))
         return result
 
     probe = 0.0 if kind == "vdw" else max(0.3, float(probe_radius))

@@ -67,6 +67,9 @@ class MonitoringMixin:
             on_open_result=self.open_file, on_sync_result=self._sync_from_job_monitor,
             on_select_step=self._select_step_from_job_monitor,
         )
+        from app.wave_tasks import remote_dialog
+        from core.cluster import Cluster
+        win.wave_button.clicked.connect(lambda: remote_dialog(self, cluster=config or Cluster.load(profile), output=path))
         if config:
             win.attach_queue(config, job_id, self._open_cluster_queue)
         self._track_child_window(win)
@@ -139,7 +142,7 @@ class MonitoringMixin:
             return
         self._show_job_monitor(path)
 
-    def _show_job_monitor(self, path, *, require_start=False):
+    def _show_job_monitor(self, path, *, require_start=False, overwrite=None):
         from modules.job_runner import JobRunnerWindow
         from pathlib import Path
 
@@ -154,7 +157,11 @@ class MonitoringMixin:
                     continue
                 if window.output_path == output:
                     if require_start:
-                        raise FileExistsError("此作业已打开，请使用新的输入文件名。")
+                        if overwrite and not window._is_running():
+                            window.close()
+                            self._untrack_child_window(window)
+                            continue
+                        raise FileExistsError(tr("此任务已打开，请先停止活动作业。"))
                     window.show()
                     window.raise_()
                     window.activateWindow()
@@ -173,9 +180,22 @@ class MonitoringMixin:
             on_sync_result=self._sync_from_job_monitor,
             on_select_step=self._select_step_from_job_monitor,
         )
+        def handle_wave():
+            from app.wave_tasks import start
+            if win.wave_result:
+                request, result = win.wave_result
+                if result.ok:
+                    self.open_file(result.path)
+                else:
+                    start(self, request, error=result)
+        win.wave_button.clicked.connect(handle_wave)
         if require_start:
             try:
-                win.start_orca(raise_error=True)
+                from core.job_files import reserve
+                with reserve(path, overwrite):
+                    win.start_orca(raise_error=True)
+                    if overwrite and win._proc is None:
+                        raise OSError(tr("同名任务正在排队或运行，请等待结束或另存文件。"))
             except OSError:
                 win.close()
                 win.deleteLater()
@@ -187,5 +207,5 @@ class MonitoringMixin:
         win.raise_()
         self.lbl_status.setText(tr("已打开作业监控 {name}", name=os.path.basename(path)))
 
-    def _run_generated_job(self, path):
-        self._show_job_monitor(path, require_start=True)
+    def _run_generated_job(self, path, *, overwrite=None):
+        self._show_job_monitor(path, require_start=True, overwrite=overwrite)

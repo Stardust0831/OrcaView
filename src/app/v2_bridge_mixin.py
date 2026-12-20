@@ -132,13 +132,11 @@ class V2BridgeMixin:
         if getattr(self, "_v2_overlay", None) is not None:
             self._v2_overlay.cancel.setVisible(bool(
                 isinstance(owner_doc, dict) and owner_doc.get("_load_token") and owner_doc.get("loading")))
-            if isinstance(owner_doc, dict) and owner_doc.get("_converting_gbw"):
-                pct = -1
             if hasattr(self, "_task_hint"):
                 self._task_hint.hide_progress()
             self._v2_overlay.show_progress(pct, stage, opaque=opaque, rect=self._v2_overlay_rect(),
                                            task=id(owner_doc),
-                                           immediate=bool(opaque and owner_doc.get("path")))
+                                           immediate=bool(opaque and owner_doc.get("path") and not owner_doc.get("_converting_gbw")))
 
     def _sync_results_progress(self, doc: dict | None = None) -> None:
         """同步右侧结果面板加载进度条（分子已秒开、后台解析计算结果时显示）。"""
@@ -323,7 +321,7 @@ class V2BridgeMixin:
         if self._v2_priority_dock is not None or self._workspace is None:
             return
         from PySide6.QtWidgets import QWidget
-        from display.right_panel import PriorityResultPanel
+        from display.right_panel import DockGrip, PriorityResultPanel
         dock = QDockWidget("检查器", self._workspace)
         dock.setObjectName("v2PriorityDock")
         dock.setFeatures(
@@ -339,7 +337,36 @@ class V2BridgeMixin:
         dock.setTitleBarWidget(empty_title)
         panel = PriorityResultPanel(dock)
         panel.active_tab_changed.connect(self._on_result_tab_changed)
-        panel.close_requested.connect(dock.hide)
+        def dismiss():
+            if (doc := self._doc_by_path(None)) is not None:
+                doc.pop("_results_collapsed", None)
+                doc["_results_manually_closed"] = True
+            panel.grip.set_collapsed(False)
+            dock.hide()
+
+        def toggle_grip():
+            doc = self._doc_by_path(None)
+            if doc is None or dock.isFloating():
+                return
+            if dock.isHidden():
+                state = doc.pop("_results_collapsed", None)
+                if not state:
+                    return
+                doc.pop("_results_manually_closed", None)
+                panel.grip.set_collapsed(False)
+                dock.show()
+                width, tab = state
+                if tab in panel.available_tab_ids():
+                    panel.select_tab(tab)
+                self._workspace.resizeDocks([dock], [width], Qt.Horizontal)
+                self._sync_orbital_sub_sidebar()
+            else:
+                doc["_results_collapsed"] = (dock.width(), panel.current_tab_id())
+                doc["_results_manually_closed"] = True
+                dock.hide()
+                panel.grip.set_collapsed(True)
+
+        panel.close_requested.connect(dismiss)
         panel.dock_show_requested.connect(
             lambda d=dock: (
                 activate_dock(self._workspace, d, Qt.RightDockWidgetArea),
@@ -347,6 +374,8 @@ class V2BridgeMixin:
             ) if self._workspace is not None else None
         )
         dock.setWidget(panel)
+        panel.grip = DockGrip(self._workspace, dock)
+        panel.grip.toggle_requested.connect(toggle_grip)
         dock.visibilityChanged.connect(self._on_priority_dock_visibility)
         self._workspace.addDockWidget(Qt.RightDockWidgetArea, dock)
         dock.hide()
@@ -354,6 +383,12 @@ class V2BridgeMixin:
         self._v2_priority_panel = panel
 
     def _on_priority_dock_visibility(self, visible: bool = False) -> None:
+        panel = self._v2_priority_panel
+        if visible and panel is not None and hasattr(panel,"grip") and panel.grip.collapsed:
+            panel.grip.set_collapsed(False)
+            if (doc := self._doc_by_path(None)) is not None:
+                doc.pop("_results_collapsed",None)
+                doc.pop("_results_manually_closed",None)
         self._sync_rail_active()
         if not visible:
             self._hide_orbital_sub_sidebar(collapse_panel=True)
@@ -583,84 +618,14 @@ class V2BridgeMixin:
             doc = self._doc_by_path(None)
         if doc is None or doc.get("_loading_orbitals") or doc.get("_converting_gbw"):
             return
-        doc["_loading_orbitals"] = True
-        self._on_v2_progress(8, f"正在解析分子轨道文件 {os.path.basename(molden_path)} …", owner_doc=doc)
-        from core.tasks import run_in_background
-        from modules.orbital_viewer.molden import parse_molden
-
-        def _work(mp):
-            return parse_molden(
-                mp,
-                progress=lambda pct, st: self._emit_v2_progress(min(92, pct), st, doc=doc),
-            )
-
-        def _done(parsed, err):
-            doc["_loading_orbitals"] = False
-            self._sync_v2_progress_visibility()
-            if err is not None or parsed is None:
-                if self._doc_by_path(None) is doc:
-                    self.lbl_status.setText(tr("轨道文件解析失败：{error}", error=err))
-                return
-            if not any(item is doc for item in getattr(self, "_docs", [])):
-                return
-            still_selected = (self._doc_by_path(None) is doc and self._v2_priority_dock.isVisible()
-                              and self._v2_priority_panel.current_tab_id() == "orbitals")
-            symbols, coords = self._extract_last_step_geometry(doc)
-            if symbols and not self._orbital_geometry_matches(symbols, coords, parsed):
-                if self._doc_by_path(None) is doc:
-                    self.lbl_status.setText(tr("轨道文件与当前结构不符，请单独打开轨道文件。"))
-                return
-            rows = (doc.get("meta") or {}).get("orbital_energies")
-            if automatic and not self._orbital_table_matches(rows, parsed):
-                if self._doc_by_path(None) is doc:
-                    self.lbl_status.setText(tr("同名轨道文件与输出的能量或占据数不符，已保留输出能级。"))
-                return
-            if still_selected and self._frames and self._frame_idx != len(self._frames) - 1:
-                self._goto_frame(len(self._frames) - 1)
-            self._attach_orbital_panel(doc, molden_path, parsed, select_tab=still_selected)
-            if self._doc_by_path(None) is doc:
-                self.lbl_status.setText(
-                    tr("已载入 {name} · {count} 条轨道", name=os.path.basename(molden_path), count=len(parsed.orbitals))
-                )
-
-        run_in_background(_work, (molden_path,), on_done=_done)
+        from app.wave_tasks import start
+        from core.wave import Request
+        start(self, Request(molden_path, existing=True), doc=doc, automatic=automatic)
 
     def _convert_gbw_into_current_doc(self, doc: dict | None, gbw_path: str) -> None:
-        """从同名 .gbw 调用 orca_2mkl（缺路径自动弹窗选择 ORCA 目录）并原位载入三维轨道。"""
-        if not gbw_path or not os.path.isfile(gbw_path):
-            return
-        if doc is None and hasattr(self, "_doc_by_path"):
-            doc = self._doc_by_path(None)
-        if doc is None or doc.get("_converting_gbw") or doc.get("_loading_orbitals"):
-            return
-        orca_dir = self._ensure_orca_dir(
-            require_2mkl=True, reason=tr("转换 {name} 以显示三维分子轨道", name=os.path.basename(gbw_path))
-        )
-        if not orca_dir:
-            self.lbl_status.setText(tr("已取消轨道转换：未指定 ORCA 安装目录"))
-            return
-        if doc is not None:
-            doc["_converting_gbw"] = True
-        self._on_v2_progress(-1, tr("正在转换波函数文件 {name}…", name=os.path.basename(gbw_path)), owner_doc=doc)
-        from core.tasks import run_in_background
-        from modules.job_runner.runner import run_orca_2mkl
-
-        def _conv(gp, od):
-            return run_orca_2mkl(gp, orca_dir=od, molden_mode="molden")
-
-        def _done(molden_path, err):
-            if doc is not None:
-                doc["_converting_gbw"] = False
-            if doc is not None and not any(item is doc for item in self._docs):
-                self._sync_v2_progress_visibility()
-                return
-            if err is not None or not molden_path or not os.path.isfile(molden_path):
-                self._sync_v2_progress_visibility()
-                self.lbl_status.setText(tr("GBW 转换 Molden 失败：{error}", error=err or tr("orca_2mkl 未生成输出文件")))
-                return
-            self._load_orbital_into_current_doc(doc, molden_path)
-
-        run_in_background(_conv, (gbw_path, orca_dir), on_done=_done)
+        from app.wave_tasks import start
+        from core.wave import Request
+        start(self, Request(gbw_path), doc=doc)
 
     def _pick_orbital_into_current_doc(self, doc: dict | None) -> None:
         p, _ = QFileDialog.getOpenFileName(
@@ -702,6 +667,9 @@ class V2BridgeMixin:
         if panel is None or dock is None:
             return False
         if panel.select_tab(tab_id):
+            if current := self._doc_by_path(None):
+                current.pop("_results_manually_closed", None)
+                current.pop("_results_collapsed",None)
             self._on_result_tab_changed(tab_id)
             if tab_id in panel._tab_ids:
                 activate_dock(self._workspace, dock, Qt.RightDockWidgetArea)
@@ -753,6 +721,10 @@ class V2BridgeMixin:
                     w_mo.loadMoldenRequested.connect(lambda mp, _d=doc: self._load_orbital_into_current_doc(_d, mp))
                     w_mo.convertGbwRequested.connect(lambda gp, _d=doc: self._convert_gbw_into_current_doc(_d, gp))
                     w_mo.pickExternalRequested.connect(lambda _d=doc: self._pick_orbital_into_current_doc(_d))
+                    from app.wave_tasks import start, remote_dialog
+                    from core.wave import Request
+                    w_mo.remoteRequested.connect(lambda: remote_dialog(self, doc=doc))
+                    w_mo.toolRequested.connect(lambda: start(self, Request(comp_gbw or ""), doc=doc, manual=True))
                     return w_mo
                 tabs.append(("orbitals", "分子轨道", DeferredPage(make_levels)))
 
@@ -882,7 +854,10 @@ class V2BridgeMixin:
             )
         else:
             self._v2_priority_panel.set_loading(False)
-        if (not tabs and not loading_res) or self._editing:
+        collapsed = bool(doc and doc.get("_results_collapsed") and tabs and not self._editing)
+        if hasattr(self._v2_priority_panel,"grip"):
+            self._v2_priority_panel.grip.set_collapsed(collapsed)
+        if (not tabs and not loading_res) or self._editing or collapsed:
             self._v2_priority_dock.hide()
         elif bool(_settings.get("auto_show_results_on_open", True)) and (
             doc is None or not doc.get("_results_manually_closed")
@@ -953,12 +928,23 @@ class V2BridgeMixin:
 
     def _wire_charge_widget(self, w_chg) -> None:
         w_chg.color_spec_requested.connect(self._v2_color_charge_spec)
-        w_chg.clear_color_requested.connect(self._clear_color)
+        w_chg.clear_color_requested.connect(self._clear_charge_overlay)
         w_chg.labels_requested.connect(self._v2_set_atom_labels)
         w_chg.dipole_requested.connect(self._v2_set_dipole)
         w_chg.atom_selected.connect(self._v2_highlight_atom)
         if hasattr(w_chg, "calc_input_requested"):
             w_chg.calc_input_requested.connect(lambda p: self._open_job_submit(preset_calc=p))
+
+    def _clear_charge_overlay(self):
+        canvas = self.canvas
+        if canvas is None or canvas._attr_colors is None:
+            return
+        canvas.set_attribute_colors(None)
+        self._last_charge_color_args = None
+        if canvas._surface_kind == "esp" and canvas._surface_result is not None:
+            canvas._update_surface_legend(canvas._surface_result)
+        else:
+            self._hide_colorbar()
 
     def _v2_set_atom_labels(self, labels) -> None:
         if self.canvas is not None and hasattr(self.canvas, "set_custom_atom_labels"):
@@ -969,14 +955,15 @@ class V2BridgeMixin:
             return
         if vec is None:
             self.canvas.set_dipole(None)
-            self.lbl_status.setText("已隐藏分子偶极矩矢量")
+            self.lbl_status.setText(tr("已隐藏分子偶极矩矢量"))
             return
         self.canvas.set_dipole(vec, scale=float(scale), origin_mode=str(origin_mode))
         dx, dy, dz = (float(v) * 2.541746473 for v in vec)
-        origin_names = {"geometry": "几何中心", "mass": "质心", "nuclear": "核电荷中心"}
-        oname = origin_names.get(str(origin_mode), "几何中心")
+        origin_names = {"geometry": tr("几何中心"), "mass": tr("质心"), "nuclear": tr("核电荷中心")}
+        oname = origin_names.get(str(origin_mode), tr("几何中心"))
         self.lbl_status.setText(
-            f"偶极矩矢量（{oname} · {scale:.2f}×）  X {dx:+.3f}  Y {dy:+.3f}  Z {dz:+.3f} D"
+            tr("偶极矩矢量（{oname} · {scale:.2f}×）  X {dx:+.3f}  Y {dy:+.3f}  Z {dz:+.3f} D",
+               oname=oname,scale=scale,dx=dx,dy=dy,dz=dz)
         )
 
     def _v2_color_charge_spec(
@@ -985,23 +972,23 @@ class V2BridgeMixin:
         if self.canvas is None or not len(self.canvas.symbols):
             return
         from core.table_colors import get_charge_polarity_summary
-        from display.viewport3d import get_charge_lut, map_esp_range
+        from display.viewport3d import get_charge_lut
         n = len(self.canvas.symbols)
-        vals = np.zeros(n, dtype=np.float64)
+        from core.esp import charges
         fld = "spin" if field == "spin" else "charge"
-        for r in rows or []:
-            idx = int(r.get("index", 0))
-            if scheme_key == "nbo" and idx > 0:
-                idx -= 1  # NBO 输出 1-based
-            if 0 <= idx < n:
-                vals[idx] = float(r.get(fld) or 0.0)
+        try:
+            vals=charges([dict(row,charge=row.get(fld)) for row in rows], self.canvas.symbols)
+        except ValueError as exc:
+            self.lbl_status.setText(str(exc))
+            return
         lo, hi = float(vmin), float(vmax)
         if hi <= lo:
             m = float(np.abs(vals).max()) or 1.0
             lo, hi = -m, m
         lut = get_charge_lut()
         neg_lbl, pos_lbl = get_charge_polarity_summary()
-        self.canvas.set_attribute_colors(map_esp_range(vals, lo, hi, lut))
+        from vendor.orcaview.colormap import lookup
+        self.canvas.set_attribute_colors(lookup(lut,(vals-lo)/(hi-lo)))
         unit = "μ_B" if fld == "spin" else "e"
         from core.i18n import tr as _tr
         label = f"{scheme_key.upper()} {_tr('自旋')}" if fld == "spin" else scheme_key.upper()
@@ -1432,8 +1419,11 @@ class V2BridgeMixin:
             old.deleteLater()
 
         if area == Qt.LeftDockWidgetArea:
-            card_w = 296 if key == "symmetry" else (276 if key == "surfaces" else 320)
-            card = FloatingToolCard(title, width=card_w, external=key == "symmetry")
+            card_w = 296 if key == "symmetry" else (390 if key == "surfaces" else 320)
+            card = FloatingToolCard(title, width=card_w, external=key in ("symmetry","surfaces"))
+            if key=="surfaces":
+                screen=self.screen().availableGeometry()
+                card.setMinimumHeight(min(480, max(220,screen.height()-50)))
             card.setObjectName(key + "Dock")
             card.geometry_source = geometry
             card.setWidget(widget)
@@ -1701,9 +1691,10 @@ class V2BridgeMixin:
         doc = self._doc_by_path(None) if hasattr(self, "_doc_by_path") else None
         # 再次点击且当前正展示基本信息 → 收起右侧检查器
         if not dock.isHidden() and panel.current_tab_id() == "overview":
-            if doc is not None:
-                doc["_results_manually_closed"] = True
-            dock.hide()
+            if dock.isFloating():
+                panel.close_requested.emit()
+            else:
+                panel.grip.toggle_requested.emit()
             self._sync_rail_active()
             return
 
@@ -1745,8 +1736,29 @@ class V2BridgeMixin:
             widget.set_document(self._geometry_document(symbols, coords))
             self._identify_overview(widget, symbols, coords)
 
+    def _surface_molden_source(self,doc,path,request):
+        """Reuse a deliberate selection, the current file, or a fresh companion."""
+        from core.wave import MOLDEN
+        doc=doc or {}
+        current=doc.get("molden_path","")
+        companion=""
+        if path and not str(path).lower().endswith(MOLDEN):
+            companion,_=self._find_companion_orbital_files(path)
+        if request.mode=="molden" and request.molden and Path(request.molden).is_file():
+            source=request.molden
+        else:
+            source=(current or (path if str(path).lower().endswith(MOLDEN) else "")
+                    or companion or doc.get("orbital_path",""))
+        if not source or not Path(source).is_file():
+            return "",""
+        if Path(source)==Path(path):
+            return str(source),"current"
+        if companion and Path(source)==Path(companion):
+            return str(source),"companion"
+        return str(source),"converted" if current and Path(source)==Path(current) else "manual"
+
     def _v2_open_surfaces_menu(self) -> None:
-        """左侧活动栏「分子表面」：直接以左侧工具抽屉切换显示，不再弹出右键菜单。"""
+        """Toggle the active document’s surface tool."""
         dock = self._structure_panels.get("surfaces")
         if dock is not None and not dock.isHidden():
             dock.hide()
@@ -1755,55 +1767,139 @@ class V2BridgeMixin:
         self._v2_open_surfaces()
 
     def _v2_open_surfaces(self, initial_kind: str | None = None) -> None:
-        """在左侧工具抽屉打开「分子表面」控制页，表面直接原位叠加在主三维画布上。"""
+        """The surface tool floats independently of the 3D viewport."""
         from modules.surface_viewer import build_widget
         w = build_widget()
 
-        if self.canvas is not None:
-            cur_kind = initial_kind if initial_kind is not None else (getattr(self.canvas, "_surface_kind", None) or "none")
-            cur_q = getattr(self.canvas, "_surface_quality", "fine") or "fine"
-            cur_op = float(getattr(self.canvas, "_surface_opacity", 0.68))
-            cur_pr = float(getattr(self.canvas, "_surface_probe_radius", 1.40))
-            cur_style = str(getattr(self.canvas, "_surface_style", "edgy_glass"))
-            cur_cmap = str(getattr(self.canvas, "_esp_colormap", "bwr"))
-            cur_vmax = float(getattr(self.canvas, "_esp_vmax_override", 0.0))
-            cur_ext = bool(getattr(self.canvas, "_esp_show_extrema", False))
-            if hasattr(w, "sync_state"):
-                w.sync_state(
-                    kind=cur_kind, quality=cur_q, opacity=cur_op,
-                    probe_radius=cur_pr, show_surface=(cur_kind != "none"),
-                    show_atoms=bool(getattr(self.canvas, "_atoms_visible", True)),
-                    style=cur_style, colormap=cur_cmap, esp_vmax=cur_vmax,
-                    show_extrema=cur_ext, skeleton_preset="",
-                )
-            else:
-                for widget in (w.combo_kind, w.combo_q, w.slider_op, w.spin_probe, w.chk_surface, w.chk_atoms):
-                    widget.blockSignals(True)
-                ik = w.combo_kind.findData(cur_kind)
-                if ik >= 0:
-                    w.combo_kind.setCurrentIndex(ik)
-                iq = w.combo_q.findData(cur_q)
-                if iq >= 0:
-                    w.combo_q.setCurrentIndex(iq)
-                w.slider_op.setValue(int(round(cur_op * 100)))
-                w.lbl_op.setText(f"{w.slider_op.value()}%")
-                w.spin_probe.setValue(cur_pr)
-                w.chk_surface.setChecked(cur_kind != "none")
-                w.chk_atoms.setChecked(bool(getattr(self.canvas, "_atoms_visible", True)))
-                for widget in (w.combo_kind, w.combo_q, w.slider_op, w.spin_probe, w.chk_surface, w.chk_atoms):
-                    widget.blockSignals(False)
+        from core import esp
+        from modules.structure_viewer.esp_field import Request
+        from shiboken6 import isValid
+        canvas = self.canvas
+        if not canvas:
+            return
+        doc = self._doc_by_path(None)
+        cur_kind = initial_kind or canvas._surface_kind or "esp"
+        request = canvas._esp_request or Request()
+        mode,limits,unit=canvas._esp_scale_mode,canvas._esp_limits,canvas._esp_unit
+        quality,cmap=canvas._surface_quality,canvas._esp_colormap
+        locked=getattr(self,"_esp_lock",None)
+        if locked:
+            from dataclasses import replace
+            mode,limits,unit,quality,cmap,level=locked
+            request=replace(request,level=level)
+            w.fields.lock.setChecked(True)
+        original=(doc or {}).get("path") or getattr(self,"_current_path","") or ""
+        molden, origin = self._surface_molden_source(doc,original,request)
+        rows=((doc or {}).get("meta") or self._meta or {}).get("orbital_energies") or ()
+        orbitals=tuple(("b" if str(r.get("spin")).lower().startswith("b") else "a",
+                        int(r["index"]),float(r["energy_eh"]),float(r["occ"])) for r in rows
+                       if all(r.get(k) is not None for k in ("index","energy_eh","occ")))
+        w.fields.configure(canvas._surface_charges,request.net,(request,mode,limits,unit),
+                           molden=molden,origin=origin,orbitals=orbitals)
+        w.sync_state(kind=cur_kind,quality=quality,opacity=canvas._surface_opacity,
+                     probe_radius=canvas._surface_probe_radius,show_surface=cur_kind!="none",
+                     show_atoms=canvas._atoms_visible if canvas._surface_kind=="esp" else canvas._surface_opacity<.995,
+                     style=canvas._surface_style,colormap=cmap,show_extrema=canvas._esp_show_extrema)
+        w.lighting.load(w.combo_style.currentData(), canvas._surface_light)
+        def valid():
+            return isValid(self) and isValid(w) and self.canvas is canvas and self._doc_by_path(None) is doc
+        def lighting(values):
+            if valid():
+                canvas.set_surface_light(values)
+        w.lighting.changed.connect(lighting)
+        def show_result(res, error):
+            if not isValid(w):
+                return
+            w.fields.action_state(canvas._esp_busy)
+            if w.fields.source.currentData()=="molden":
+                if error and w.fields._file_state!="ready":
+                    w.fields.set_notice("cancelled" if error==tr("已取消") else "error")
+                elif canvas._esp_busy and not res:
+                    w.fields.set_notice("checking")
+            w.set_status(error)
+            w.fields.show_result(res if res and res.get("_kind")=="esp" else None)
+            if res and res.get("backend") in ("scalar","fallback"):
+                key = "_esp_seen_" + res["backend"]
+                if not getattr(self,key,False):
+                    setattr(self,key,True)
+                    msg = (tr("GPU 不可用或未通过校验，已使用 CPU。") if res["backend"]=="fallback" else
+                           tr("AVX2 加速不可用，已切换到兼容模式。"))
+                    notice = w.fields.backend_notice
+                    notice.setText(msg)
+                    notice.show()
+                    QTimer.singleShot(3600, notice, notice.hide)
+            if res and w.fields.lock.isChecked() and res.get("scale"):
+                scale=res["scale"]
+                self._esp_lock=("fixed",(scale.low,scale.high),canvas._esp_unit,canvas._surface_quality,
+                                canvas._esp_colormap,canvas._esp_request.level)
+        def checked(generation):
+            if isValid(w) and generation==canvas._surface_generation:
+                w.fields.set_notice("ready")
+        def notify_checked(generation):
+            if isValid(w.fields):
+                w.fields.molden_checked.emit(generation)
+        w.fields.molden_checked.connect(checked,Qt.QueuedConnection)
+        canvas._esp_checked=notify_checked
+        canvas._esp_notify=show_result
+        show_result(canvas._surface_result,"")
 
         def _open_cube():
             p, _ = QFileDialog.getOpenFileName(self, "选择 .cube 文件", "", "Gaussian Cube (*.cube);;所有文件 (*)")
             if p:
                 self.open_file(p)
 
-        def _on_cfg(cfg):
-            if self.canvas is None:
+        def _on_cfg(cfg, force=False):
+            if not valid():
                 return
             if cfg.kind == "density":
                 _open_cube()
                 return
+            if cfg.kind=="esp":
+                try:
+                    kw,scale_mode,bounds,field_unit=w.fields.values()
+                    if not w.fields.can_compute():
+                        canvas.set_surface(None)
+                        w.fields.show_result(None)
+                        w.fields.set_notice()
+                        w.set_status("" if kw["mode"] else tr("请载入含原子电荷的输出文件，或选择 Gasteiger 电荷。"))
+                        return
+                    if kw["mode"]=="molden":
+                        try:
+                            st=Path(kw["molden"]).stat()
+                            kw["molden_stamp"]=(st.st_size,st.st_mtime_ns)
+                        except OSError:
+                            canvas.set_surface(None)
+                            w.fields.files["molden"]=""
+                            w.fields.show_result(None)
+                            w.fields.set_notice()
+                            return
+                    kw["charge_origin"]="output" if request.charge_origin=="output" else "manual"
+                    kw["frame"]=getattr(self,"_frame_idx",-1)
+                    if not w.fields.lock.isChecked():
+                        self._esp_lock=None
+                    candidate = Request(**kw)
+                    same = candidate == canvas._esp_request and cfg.quality == canvas._surface_quality
+                    cached = (same and canvas._surface_result is not None
+                              and canvas._surface_result.get("_kind") == "esp")
+                    pending = (same and canvas._surface_kind == "esp" and
+                               (canvas._esp_busy or canvas._surface_timer.isActive()))
+                    if force or not (cached or pending):
+                        if canvas._surface_kind is not None:
+                            canvas.set_surface(None)
+                        if force or not same:
+                            canvas._surface_result = None
+                        w.fields.show_result(None)
+                        w.set_status("")
+                    canvas.configure_esp(candidate,scale_mode,bounds,field_unit)
+                    # An uncalculated request is a draft. Display edits may only
+                    # re-use a result or update a job the user already started.
+                    if not force and not cached and not pending:
+                        w.fields.action_state(False)
+                        return
+                except ValueError as exc:
+                    w.set_status(str(exc))
+                    return
+                canvas._esp_pick=w.chk_atoms.isChecked()
             sk_p = getattr(cfg, "skeleton_preset", "")
             if sk_p and sk_p != getattr(self.canvas, "display_preset", None):
                 if hasattr(self, "_sync_appearance_to_all_views"):
@@ -1814,8 +1910,6 @@ class V2BridgeMixin:
                 self.canvas.set_surface_style(getattr(cfg, "style", "edgy_glass"))
             if hasattr(self.canvas, "set_esp_colormap"):
                 self.canvas.set_esp_colormap(getattr(cfg, "colormap", "bwr"))
-            if hasattr(self.canvas, "set_esp_vmax"):
-                self.canvas.set_esp_vmax(float(getattr(cfg, "esp_vmax", 0.0)))
             if hasattr(self.canvas, "set_esp_extrema_visible"):
                 self.canvas.set_esp_extrema_visible(bool(getattr(cfg, "show_extrema", False)))
             if hasattr(self.canvas, "set_surface_quality"):
@@ -1825,10 +1919,13 @@ class V2BridgeMixin:
             if hasattr(self.canvas, "set_surface_probe_radius"):
                 self.canvas.set_surface_probe_radius(cfg.probe_radius)
             active = None if (not cfg.show_surface or cfg.kind == "none") else cfg.kind
-            if active is not None and hasattr(self.canvas, "show_atoms") and w.chk_atoms.isChecked():
-                self.canvas.show_atoms(True)
             self.canvas.set_surface(active)
-            w.set_status("已关闭分子表面" if active is None else f"已在主视图原位显示 {active.upper()} 表面")
+            if not active:
+                w.set_status(tr("已关闭分子表面"))
+                w.fields.show_result(None)
+            elif active=="esp" and canvas._surface_result is not None:
+                canvas.show_atoms(w.chk_atoms.isChecked())
+                show_result(canvas._surface_result,"")
 
         def _export_esp_cube():
             if self.canvas is None or not len(self.canvas.symbols):
@@ -1844,34 +1941,53 @@ class V2BridgeMixin:
             )
             if not out_p:
                 return
-            syms_snap = list(self.canvas.symbols)
-            coords_snap = self.canvas.coords.copy()
-            q_snap = getattr(self.canvas, "_surface_quality", "medium")
-            chg_snap = getattr(self.canvas, "_surface_charges", None)
-            src_snap = self._current_path
+            from modules.structure_viewer.esp_field import export
+            from core.cancellation import cancellation_scope
+            res=canvas._surface_result
+            if not valid() or canvas._surface_kind!="esp" or not res or "esp_values" not in res:
+                w.set_status(tr("请先生成并核对 ESP。"))
+                return
+            gen=canvas._surface_generation
+            w._btn_cube.setEnabled(False)
+            canvas._esp_busy=True
+            w.fields.action_state(True)
+            w.fields.actions.show()
             w.set_status(tr("正在后台计算并导出 ESP .cube 文件…"))
-
-            def _work():
-                return molecular_surface(
-                    syms_snap, coords_snap, "esp",
-                    quality=q_snap, charges=chg_snap,
-                    source_path=src_snap, cube_path=out_p, export_cube=True,
-                )
-
-            def _done(res, err):
-                if err is not None or not res or not res.get("cube_path"):
-                    w.set_status(tr("导出 ESP .cube 失败：{err}").format(err=err or "unknown"))
+            if canvas.surface_progress:
+                canvas.surface_progress(gen,tr("正在后台计算并导出 ESP .cube 文件…"))
+            def work():
+                with cancellation_scope(lambda: gen!=canvas._surface_generation):
+                    return export(res,out_p)
+            def done(path,error):
+                if isValid(w):
+                    w._btn_cube.setEnabled(True)
+                if gen!=canvas._surface_generation:
                     return
-                saved_name = _P(res["cube_path"]).name
-                w.set_status(tr("已导出 ESP .cube：{name}").format(name=saved_name))
-                self.lbl_status.setText(tr("已导出 ESP 格点文件：{path}").format(path=res["cube_path"]))
+                canvas._esp_busy=False
+                if canvas.surface_progress:
+                    canvas.surface_progress(gen,None)
+                if not valid():
+                    return
+                w.fields.action_state(False)
+                w.set_status(tr("导出 ESP .cube 失败：{err}",err=error) if error else
+                             tr("已导出 ESP .cube：{name}",name=_P(out_p).name))
+            run_in_background(work,on_done=done)
 
-            run_in_background(_work, on_done=_done)
-
+        def retry():
+            if not w.chk_surface.isChecked():
+                w.chk_surface.setChecked(True)
+            _on_cfg(w.cfg,True)
         w.config_changed.connect(_on_cfg)
-        w.atoms_visibility_changed.connect(
-            lambda on: self.canvas.show_atoms(on) if (self.canvas is not None and hasattr(self.canvas, "show_atoms")) else None
-        )
+        w.fields.retry.clicked.connect(retry)
+        w.fields.stop.clicked.connect(canvas.cancel_surface)
+        def visibility(on):
+            if valid():
+                if w.combo_kind.currentData()=="esp":
+                    canvas._esp_pick=bool(on)
+                    if canvas._surface_kind!="esp" or not canvas._surface_result:
+                        return
+                canvas.show_atoms(on)
+        w.atoms_visibility_changed.connect(visibility)
         w.open_cube_requested.connect(_open_cube)
         if hasattr(w, "export_esp_cube_requested"):
             w.export_esp_cube_requested.connect(_export_esp_cube)
@@ -1883,10 +1999,10 @@ class V2BridgeMixin:
         if getattr(self, "_workspace", None) is not None:
             symbols, coords = self._current_geometry()
             self._show_structure_panel("surfaces", "分子表面", w, Qt.LeftDockWidgetArea, (symbols, coords))
-            if initial_kind is not None:
+            if initial_kind is not None or cur_kind=="esp":
                 w._emit()
             return
 
-        self._v2_open_widget_dialog(tr("分子表面设置"), w, w=420, h=320)
-        if initial_kind is not None:
+        self._v2_open_widget_dialog(tr("分子表面设置"), w, w=380, h=592)
+        if initial_kind is not None or cur_kind=="esp":
             w._emit()

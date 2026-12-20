@@ -328,13 +328,13 @@ class MainWindow(
         self._gl_surface_warmup = warm
 
     def _apply_default_window_geometry(self, *, width: int | None = None, height: int | None = None) -> None:
-        """按设置应用默认启动窗口尺寸（默认 1248×792，即原 1040×660 的 1.2 倍，并自适应屏幕居中）。"""
-        raw_w = width if width is not None else settings.get("window_width", 1248)
-        raw_h = height if height is not None else settings.get("window_height", 792)
+        """按设置应用默认启动窗口尺寸（默认 1100×640，并自适应屏幕居中）。"""
+        raw_w = width if width is not None else settings.get("window_width", 1100)
+        raw_h = height if height is not None else settings.get("window_height", 640)
         try:
-            target_w = max(800, min(3840, int(raw_w or 1000)))
+            target_w = max(800, min(3840, int(raw_w or 1100)))
         except (TypeError, ValueError):
-            target_w = 1000
+            target_w = 1100
         try:
             target_h = max(540, min(2160, int(raw_h or 640)))
         except (TypeError, ValueError):
@@ -408,9 +408,20 @@ class MainWindow(
             return
         if getattr(self, "_toolbar_chooser", None) is not None:
             self._toolbar_chooser.reject()
+        from app.wave_tasks import WaveTask
+        for task in self.findChildren(WaveTask):
+            task.stop(dispose=True)
         for doc in self._docs:
             if doc.get("_load_token"):
                 doc["_load_token"].cancel()
+            if pending := doc.pop("_reload_token", None):
+                pending.cancel()
+            doc.pop("_next_reload", None)
+            doc.pop("_queued_snapshot", None)
+            if (panel := doc.get("orbital_panel")) is not None:
+                from shiboken6 import isValid
+                if isValid(panel) and not getattr(panel, "_closed", False):
+                    panel.stop_background()
         cb = getattr(self, "_i18n_cb", None)
         if cb is not None:
             i18n.unregister_listener(cb)
@@ -584,6 +595,10 @@ class MainWindow(
             _add_tool_act(title, lambda checked=False, k=key: self._on_sidebar_action(k))
         self.tools_menu.addSeparator()
         _add_tool_act("orca_2mkl（GBW 转 Molden 轨道）…", self._open_orca_2mkl)
+        _add_tool_act("从超算加载轨道", self._open_cluster_orbitals)
+        self._wave_retry = None
+        self._wave_retry_action = _add_tool_act("继续上次转换…", self._retry_wave)
+        self._wave_retry_action.setVisible(False)
         _add_tool_act("orca_plot（GBW 生成 Cube 格点）…", self._open_orca_plot)
         _add_tool_act("orca_2aim（GBW 转 WFN/WFX）…", self._open_orca_2aim)
         _add_tool_act("orca_2json（GBW 转 JSON）…", self._open_orca_2json)
@@ -856,10 +871,10 @@ class MainWindow(
                     tab_btn.update()
         if "window_width" in payload or "window_height" in payload:
             try:
-                new_w = int(payload.get("window_width", settings.get("window_width", 1248)) or 1248)
-                new_h = int(payload.get("window_height", settings.get("window_height", 792)) or 792)
+                new_w = int(payload.get("window_width", settings.get("window_width", 1100)) or 1100)
+                new_h = int(payload.get("window_height", settings.get("window_height", 640)) or 640)
             except (TypeError, ValueError):
-                new_w, new_h = 1248, 792
+                new_w, new_h = 1100, 640
             is_max_fn = getattr(self, "isMaximized", None)
             apply_geo_fn = getattr(self, "_apply_default_window_geometry", None)
             if (
@@ -880,6 +895,7 @@ class MainWindow(
             doc = self._doc_by_path(None)
             if bool(payload["auto_show_results_on_open"]) and doc is not None and doc.get("loaded"):
                 doc.pop("_results_manually_closed", None)
+                doc.pop("_results_collapsed",None)
                 self._refresh_v2_priority_panel(self._meta, doc=doc)
         if "table_value_coloring" in payload and hasattr(self, "_refresh_all_table_colors"):
             self._refresh_all_table_colors()
@@ -945,7 +961,15 @@ class MainWindow(
                 if idx == self._active and self.lbl_status.text() == status:
                     self.lbl_status.setText(doc["_paste_status"])
         cur_status = self.lbl_status.text()
-        if cur_status in ("就绪", "Ready"):
+        if (cur_status.startswith(("原子着色", "Atom colors ·")) and self.canvas is not None
+                and self.canvas._attr_colors is not None):
+            doc = self._doc_by_path(None) or {}
+            charge_panel = doc.get("_charge_widget")
+            if charge_panel is not None and charge_panel.chk_color_atoms.isChecked():
+                charge_panel._emit_color()
+            elif getattr(self, "_last_charge_color_args", None) and self._last_charge_color_args[0]=="kind":
+                self._reapply_last_charge_color()
+        elif cur_status in ("就绪", "Ready"):
             self.lbl_status.setText(tr("就绪"))
         elif cur_status in ("已应用编辑", "Edits applied"):
             self.lbl_status.setText(tr("已应用编辑"))
@@ -1105,8 +1129,13 @@ class MainWindow(
             if path.lower().endswith(".xyz"):
                 try:
                     with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-                        lines = fh.read().splitlines()
-                    n = int(lines[0].split()[0])
+                        lines = [fh.readline(),fh.readline()]
+                        n=int(lines[0].split()[0])
+                        for _ in range(n):
+                            row=fh.readline()
+                            if not row:
+                                break
+                            lines.append(row)
                     if n <= 0:
                         return False
                     # 兼容标准 XYZ（首行后第 2 行为注释，原子自第 3 行起）与 Tinker XYZ（原子自第 2 行起）
@@ -1214,12 +1243,72 @@ class MainWindow(
             target_opt_step=int(opt_step),
         )
 
+    def _prepare_replacement(self,doc,path,kind,steal_focus,target_opt_step):
+        """Parse into an isolated snapshot. Only a still-current, valid result may replace the tab."""
+        from shiboken6 import isValid
+        if doc.get("_reload_token"):
+            doc["_next_reload"]=(path,steal_focus,target_opt_step)
+            return True
+        token=doc["_reload_token"]=CancellationToken()
+        mirror=doc.get("_ssh_mirror")
+        quality=settings.get("mesh_quality","high")
+        appearance=dict(settings.get("appearance",{}))
+        original=self._file_signature(path)
+        def load():
+            import parsing
+            from modules.structure_viewer.viewer import precompute_structure_buffers
+            if kind==sniff.KIND_STRUCTURE_XYZ:
+                from modules.structure_viewer.io import load_frames
+                struct,frames=load_frames(path,strict=True)
+                if not struct.atoms:
+                    raise ValueError
+                symbols=[a.symbol for a in struct.atoms]
+                coords=np.asarray([[a.x,a.y,a.z] for a in struct.atoms],dtype=float)
+                if not np.isfinite(coords).all():
+                    raise ValueError
+                return struct,precompute_structure_buffers(symbols,coords,quality,appearance),frames
+            data=parsing.parse_file(path,write_json=mirror is None,use_cache=mirror is None,async_write=True)
+            if not data.get("geometry") or (kind==sniff.KIND_ORCA_HESS and not data.get("frequencies")):
+                raise ValueError
+            atoms=data["geometry"]
+            symbols=[a["symbol"] for a in atoms]
+            coords=np.asarray([[a["x"],a["y"],a["z"]] for a in atoms],dtype=float)
+            if not np.isfinite(coords).all():
+                raise ValueError
+            data["_precomputed_mesh"]=precompute_structure_buffers(symbols,coords,quality,appearance)
+            return data
+
+        def done(result,error):
+            if not isValid(self) or doc.get("_reload_token") is not token or token.cancelled():
+                return
+            doc.pop("_reload_token",None)
+            pending=doc.pop("_next_reload",None)
+            active=self._doc_by_path(None) is doc
+            if pending and (self._file_signature(path)!=original or pending[2]!=target_opt_step):
+                self.reload_document(pending[0],steal_focus=pending[1],target_opt_step=pending[2])
+                return
+            if error or not result or self._file_signature(path)!=original:
+                if active:
+                    self.lbl_status.setText(tr("文件仍在写入或结构不完整，已保留当前视图。"))
+                return
+            if (not active and not steal_focus) or (not active and self._editing):
+
+                # Never activate or discard the state of an inactive tab on a timer.
+                doc["_queued_snapshot"]=(original,result,kind,target_opt_step)
+                return
+            # Make the user decision about dirty edits against the latest state.
+            self.reload_document(path,steal_focus=steal_focus,target_opt_step=target_opt_step,
+                                 _prepared=(original,result,kind))
+        run_in_background(load,on_done=done,token=token)
+        return True
+
     def reload_document(
         self,
         path: str,
         *,
         steal_focus: bool = True,
         target_opt_step: int | None = None,
+        _prepared=None,
     ) -> bool:
         """从磁盘重新载入同名文档（作业监控「同步」与外部修改提示共用）。
 
@@ -1251,11 +1340,21 @@ class MainWindow(
             self.lbl_status.setText(f"{doc['title']} 正在载入，请稍后再同步")
             return False
         is_active = idx == self._active
+        kind=doc.get("kind")
+        if _prepared is None and kind in (sniff.KIND_ORCA_OUT,sniff.KIND_ORCA_HESS,sniff.KIND_STRUCTURE_XYZ):
+            if (doc.get("dirty") or doc.get("edited") or is_active and self._editing) and not steal_focus:
+                self.lbl_status.setText(tr("已保留未保存的编辑，请手动同步。"))
+                return False
+            return self._prepare_replacement(doc,key,kind,steal_focus,target_opt_step)
+        if _prepared is not None and self._file_signature(key)!=_prepared[0]:
+            return False
         editor_dirty = bool(
             is_active and getattr(self, "_editing", False)
             and self._editor_vc is not None and getattr(self._editor_vc, "_edited", False)
         )
         if editor_dirty or doc.get("edited") or doc.get("dirty"):
+            if not steal_focus:
+                return False
             ans = QMessageBox.question(
                 self, "重新载入文档",
                 f"「{doc['title']}」存在尚未保存的结构编辑。\n重新载入最新文件将丢弃这些编辑，是否继续？",
@@ -1290,11 +1389,21 @@ class MainWindow(
             keep["_reload_preferred_tab"] = prev_result_tab
         if doc.get("_results_manually_closed"):
             keep["_results_manually_closed"] = True
+        if doc.get("_results_collapsed"):
+            keep["_results_collapsed"] = doc["_results_collapsed"]
         if target_opt_step is not None:
             keep["_pending_monitor_step"] = int(target_opt_step)
         elif doc.get("_pending_monitor_step") is not None:
             keep["_pending_monitor_step"] = int(doc["_pending_monitor_step"])
-        if key.lower().endswith(".gbw"):
+        if _prepared is not None:
+            sig,result,kind=_prepared
+            keep["kind"]=kind
+            keep["_file_sig"]=sig
+            keep["load_result"]=(self._structure_ready if kind==sniff.KIND_STRUCTURE_XYZ else self._out_ready,result,None)
+            frame=self._frame_idx if is_active else doc.get("frame_idx",0)
+            if frame is not None and frame>=0 and target_opt_step is None:
+                keep["_reload_frame"]=frame
+        elif key.lower().endswith(".gbw"):
             # GBW 标签重新走新鲜度检查：同名 .molden 旧于 .gbw 时重新调用 orca_2mkl 转换
             keep["kind"] = sniff.KIND_GBW
         elif doc.get("molden_path"):
@@ -1304,7 +1413,7 @@ class MainWindow(
             if sniffed != sniff.KIND_UNKNOWN:
                 keep["kind"] = sniffed
         check_path = keep.get("molden_path") or key
-        if keep["kind"] != sniff.KIND_GBW and not self._reload_precheck(check_path, keep["kind"]):
+        if _prepared is None and keep["kind"] != sniff.KIND_GBW and not self._reload_precheck(check_path, keep["kind"]):
             self.lbl_status.setText(f"「{doc['title']}」尚未写入完整的分子结构，已保留当前视图，请稍后再同步")
             return False
 
@@ -1330,7 +1439,8 @@ class MainWindow(
         if steal_focus:
             self.raise_()
             self.activateWindow()
-        self.lbl_status.setText(f"正在同步载入最新文件：{doc['title']}")
+        if _prepared is None:
+            self.lbl_status.setText(tr("正在同步载入最新文件：{name}",name=doc["title"]))
         return True
 
     def _refresh_watch_baseline(self, doc, saved_path) -> None:
@@ -1492,6 +1602,16 @@ class MainWindow(
         """orca_plot：图形化配置并非交互驱动生成密度/轨道 Gaussian .cube。"""
         from app.orca_tools import run_orca_plot_dialog
         run_orca_plot_dialog(self)
+
+    def _retry_wave(self):
+        from app.wave_tasks import start
+        if self._wave_retry:
+            req, detail, site = self._wave_retry
+            start(self, req, manual=True, error=detail, fixed_site=site)
+
+    def _open_cluster_orbitals(self):
+        from app.wave_tasks import remote_dialog
+        remote_dialog(self)
 
     def _open_orca_2mkl(self) -> None:
         """orca_2mkl：将 .gbw/.qro/.uno 转换为 .molden.input/.mkl 并可一键载入预览。"""
@@ -1941,6 +2061,7 @@ class MainWindow(
         if has_orb and doc is not None and doc.get("orbital_panel") is not None:
             suffix_tag = f"_{doc['orbital_panel'].current_orbital_tag()}"
 
+        opts = {}
         export_w, export_h = 2400, 1800
         chosen_fmt = str(settings.get("export_format", "png") or "png").lower()
         transparent_bg = (
@@ -2015,7 +2136,11 @@ class MainWindow(
         transparent_bg = bool(transparent_bg) and fmt in ("png", "tiff")
 
         # 固定出版尺寸的高清离屏超采样渲染（突出原子细节与高光，不受屏幕分辨率制约）
-        payload = active_canvas.native
+        if opts.get("renderer")=="cpu":
+            from app.publication import start
+            start(self,active_canvas,doc,target_path,opts,fmt,transparent_bg)
+            return None
+        payload = None
         try:
             if hasattr(active_canvas, "render_high_res"):
                 arr = active_canvas.render_high_res(
@@ -2023,6 +2148,7 @@ class MainWindow(
                     transparent=transparent_bg,
                     supersample=supersample,
                     enhance_detail=enhance_detail,
+                    **({"white":True} if opts.get("white") and editing_vc is None else {}),
                 )
             elif editing_vc is not None and hasattr(editing_vc, "render_high_res"):
                 arr = editing_vc.render_high_res(
@@ -2035,24 +2161,41 @@ class MainWindow(
                     size=(export_w, export_h),
                     bgcolor=(0.0, 0.0, 0.0, 0.0) if transparent_bg else None,
                 )
-            if arr is not None and getattr(arr, "size", 0) > 0:
-                payload = np.ascontiguousarray(arr, dtype=np.uint8)
-        except Exception:  # noqa: BLE001
-            payload = active_canvas.native
+            if arr is None or not getattr(arr,"size",0):
+                raise ValueError(tr("导出失败"))
+            payload=np.ascontiguousarray(arr,dtype=np.uint8)
+            surface=getattr(active_canvas,"_surface_result",None)
+            if surface and getattr(active_canvas,"_surface_kind",None)=="esp" and "scale" in surface:
+                from vendor.orcaview.publication import legend_image
+                payload=legend_image(payload,(surface["scale"],active_canvas._esp_unit,surface["legend_lut"]),
+                                     opts.get("legend","right"),opts.get("legend_size",1.))
+        except Exception as exc:
+            self.lbl_status.setText(tr("图像导出失败：{message}",message=exc))
+            if ask_path:
+                QMessageBox.warning(self,tr("导出失败"),str(exc))
+            return None
 
-        res = file_output.export_image(
-            target_path, payload, fmt=fmt, overwrite=overwrite,
-            auto_increment=auto_inc, dpi=300,
-        )
-        if res.ok:
-            self.lbl_status.setText(
-                f"已导出高清图像（{export_w}×{export_h} · 300 DPI）：{res.path}"
-            )
-            return res.path
-        self.lbl_status.setText(f"图像导出失败：{res.message}")
-        if ask_path and path is None:
-            QMessageBox.warning(self, tr("导出失败"), res.message)
-        return None
+        def save():
+            return file_output.export_image(target_path,payload,fmt=fmt,overwrite=overwrite,
+                                            auto_increment=auto_inc,dpi=300)
+        def saved(res,error):
+            from shiboken6 import isValid
+            if not isValid(self) or self._doc_by_path(None) is not doc:
+                return
+            if res and res.ok:
+                self.lbl_status.setText(tr("高清图像已保存到 {path}",path=res.path))
+            else:
+                reason=str(error or res.message)
+                self.lbl_status.setText(tr("图像导出失败：{message}",message=reason))
+                if ask_path and path is None:
+                    QMessageBox.warning(self,tr("导出失败"),reason)
+        if payload.nbytes >= 2*1024*1024 and path is None:
+            self.lbl_status.setText(tr("正在保存高清图像…"))
+            run_in_background(save,on_done=saved)
+            return None
+        res=save()
+        saved(res,None)
+        return res.path if res.ok else None
 
     def _export_svg(self) -> None:
         """出版级矢量导出（SVG，经 file_output 统一调度）。"""
@@ -2564,6 +2707,8 @@ class MainWindow(
         if getattr(self, "spectra_panel", None) is not None:
             self.spectra_panel.hide()
         if getattr(self, "_v2_priority_dock", None) is not None:
+            if hasattr(self._v2_priority_panel,"grip"):
+                self._v2_priority_panel.grip.set_collapsed(False)
             self._v2_priority_dock.hide()
         if getattr(self, "analysis_dock", None) is not None:
             self.analysis_dock.hide()
@@ -2898,7 +3043,7 @@ class MainWindow(
             self._exit_edit_mode()
         self._generate_input(symbols, coords)
 
-    def _attach_orbital_panel(self, doc: dict, path: str, parsed, *, select_tab: bool = True, mount=True):
+    def _attach_orbital_panel(self, doc: dict, path: str, parsed, *, select_tab: bool = True, mount=True, auto_molden=False):
         """将分子轨道控制面板挂载至当前文档的右侧统一标签页，并直接在主 3D 画布渲染轨道。"""
         from modules.orbital_viewer import build_panel
 
@@ -2919,6 +3064,9 @@ class MainWindow(
 
         canvas = doc.get("canvas") or self.canvas
         panel = build_panel(path, molden=parsed)
+        panel._restore_orbital = doc.pop("_wave_selection", None)
+
+        panel.set_auto_molden(str(path) if auto_molden else "")
 
         doc.pop("_frame_orbitals", None)
 
@@ -3033,8 +3181,6 @@ class MainWindow(
 
     def _open_orbitals(self, path: str):
         """解析 .molden 并直接在当前主画面显示分子轨道（不另开独立窗口）。"""
-        from modules.orbital_viewer.molden import parse_molden
-
         active_doc = self._doc_by_path(None)
         if active_doc is None or self.canvas is None or not len(self.canvas.symbols):
             self.open_file(path)
@@ -3047,37 +3193,7 @@ class MainWindow(
             active_doc["orbital_panel"].set_orbitals_shown(True, emit=True)
             return
 
-        name = os.path.basename(path)
-        active_doc["_loading_orbitals"] = True
-        self._on_v2_progress(3, f"正在解析轨道文件 {name} …", owner_doc=active_doc)
-
-        def _work(p):
-            return parse_molden(
-                p,
-                progress=lambda pct, st: self._emit_v2_progress(min(94, pct), st, doc=active_doc),
-            )
-
-        def _done(parsed, err):
-            active_doc["_loading_orbitals"] = False
-            self._sync_v2_progress_visibility()
-            if err is not None or parsed is None:
-                self.lbl_status.setText(tr("轨道文件解析失败：{error}", error=err))
-                return
-            if self._doc_by_path(None) is not active_doc:
-                return
-            cur_doc = active_doc
-            if self.canvas is not None and self._orbital_geometry_matches(self.canvas.symbols, self.canvas.coords, parsed):
-                self._attach_orbital_panel(cur_doc, path, parsed, select_tab=True)
-                self.lbl_status.setText(
-                    tr("已载入 {name} · {count} 条轨道", name=name, count=len(parsed.orbitals))
-                )
-                settings.set("last_dir", os.path.dirname(path))
-            else:
-                self.open_file(path)
-
-        run_in_background(_work, (path,), on_done=_done)
-
-    # ---------------------------------------------------------------- 面板回调
+        self._load_orbital_into_current_doc(active_doc, path)
 
     def _on_quality(self, name: str):
         if name != self._quality:

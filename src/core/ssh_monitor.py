@@ -335,7 +335,7 @@ class SFTP:
             raise SSHError(tr("SFTP 响应无效。"))
         return p.string().decode("utf-8")
 
-    def listdir(self, path):
+    def listdir(self, path, *, waves=False):
         handle = _string(self._call(11, _string(remote_path(path)), 102).string())
         entries = []
         for _ in range(256):
@@ -345,11 +345,13 @@ class SFTP:
             for _ in range(p.u32()):
                 name = p.string().decode("utf-8", "replace")
                 p.string()
-                size, mode, _ = p.attrs()
+                size, mode, modified = p.attrs()
                 if name.startswith(".") or "/" in name:
                     continue
-                if stat.S_ISDIR(mode) or name.lower().endswith((".out", ".log")):
-                    entries.append((name, stat.S_ISDIR(mode), size))
+                extensions = (".gbw", ".molden", ".molden.input") if waves else (".out", ".log")
+                if stat.S_ISDIR(mode) or name.lower().endswith(extensions):
+                    item = (name, stat.S_ISDIR(mode), size)
+                    entries.append((*item, modified) if waves else item)
         else:
             raise SSHError(tr("目录过大，请直接输入完整输出路径。"))
         self._call(4, handle, 101)

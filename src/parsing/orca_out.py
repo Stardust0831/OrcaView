@@ -147,7 +147,7 @@ def _neb_frames_from_text(text: str) -> list[dict]:
     frames: list[dict] = []
     for m in re.finditer(r"(?:REACTANT|SADDLE POINT|PRODUCT)\s*\(ANGSTROEM\)", text):
         end = min(len(text), m.start() + 200_000)
-        atoms = _parse_geometry_block(text[m.start():end], False)
+        atoms = _parse_geometry_block(_frame_text(text,m.start(),end), False)
         if atoms:
             label = m.group(0).split("(")[0].strip()
             frames.append({"atoms": atoms, "label": label})
@@ -159,14 +159,14 @@ def _frames_from_text(text: str) -> list[dict]:
     positions = []
     for m in re.finditer(r"CARTESIAN COORDINATES \(ANGSTROEM\)", text):
         end = min(len(text), m.start() + 1_000_000)
-        atoms = _parse_geometry_block(text[m.start():end], False)
+        atoms = _parse_geometry_block(_frame_text(text,m.start(),end), False)
         if atoms:
             frames.append({"atoms": atoms})
             positions.append(m.start())
     if not frames:
         for m in re.finditer(r"CARTESIAN COORDINATES \(A\.U\.\)", text):
             end = min(len(text), m.start() + 1_000_000)
-            atoms = _parse_geometry_block(text[m.start():end], True)
+            atoms = _parse_geometry_block(_frame_text(text,m.start(),end), True)
             if atoms:
                 frames.append({"atoms": atoms})
                 positions.append(m.start())
@@ -706,11 +706,11 @@ def _charges_from_text(text: str) -> dict:
         i = text.rfind(marker)
         if i < 0:
             continue
-        for line in text[i:i + 20000].splitlines()[1:]:
+        for line in text[i:i+4_000_000].splitlines()[1:]:
             m = re.match(r"^\s*(\d+)\s+([A-Za-z]{1,2})\s*:\s*([-+\d.]+)", line)
             if m:
                 out[key].append({"index": int(m.group(1)), "element": m.group(2),
-                                 "charge": float(m.group(3))})
+                                 "charge": float(m.group(3)), "decimals":len(m.group(3).partition(".")[2])})
             elif out[key] and (not line.strip() or line.strip().startswith("Sum of atomic charges")
                                or line.strip().startswith("---")):
                 break
@@ -718,18 +718,30 @@ def _charges_from_text(text: str) -> dict:
     if i >= 0:
         j = text.find("ATOM     CHARGE    POPULATION     SPIN", i)
         if j >= 0:
-            for line in text[j:j + 8000].splitlines()[1:]:
+            for line in text[j:j + 4_000_000].splitlines()[1:]:
                 m = re.match(r"^\s*(\d+)\s+([A-Za-z]{1,2})\s+([-+\d.]+)"
                              r"\s+([-+\d.]+)\s+([-+\d.]+)", line)
                 if m:
                     out["mbis"].append({"index": int(m.group(1)),
                                         "element": m.group(2),
-                                        "charge": float(m.group(3)),
+                                        "charge": float(m.group(3)), "decimals":len(m[3].partition(".")[2]),
                                         "population": float(m.group(4)),
                                         "spin": float(m.group(5))})
                 elif out["mbis"] and not line.strip():
                     break
     out["hirshfeld"] = parse_hirshfeld(text)
+    marker = list(re.finditer(r"(?im)^\s*CHELPG Charges\s*$",text))
+    if marker:
+        rows=[]
+        for line in text[marker[-1].end():].splitlines():
+            hit = re.match(r"^\s*(\d+)\s+([A-Za-z]{1,2})\s*:\s*([-+\d.]+)",line)
+            if hit:
+                rows.append(dict(index=int(hit[1]),element=hit[2],charge=float(hit[3]),
+                                 decimals=len(hit[3].partition(".")[2])))
+            elif rows:
+                break
+        if rows:
+            out["chelpg"]=rows
     return out
 
 
@@ -853,7 +865,7 @@ def _nbo_from_text(text: str) -> dict:
             if m and m.group(1) in _ELM:
                 out["charges"].append({"index": int(m.group(2)),
                                        "element": m.group(1),
-                                       "charge": float(m.group(3).replace("D", "E"))})
+                                       "charge": float(m.group(3).replace("D", "E")), "decimals":len(m[3].partition(".")[2])})
             if line.strip().startswith("* Total *"):
                 break
     j = text.rfind("SECOND ORDER PERTURBATION THEORY ANALYSIS OF FOCK MATRIX IN NBO BASIS")
@@ -901,7 +913,40 @@ def _detect_encoding(head: bytes) -> tuple[str, str, str]:
     return detect_encoding(head)
 
 
+from functools import lru_cache
+
+
+@lru_cache(maxsize=160)
+def _known_geometry(block,bohr):
+    return tuple(_parse_frame_atoms(block,bohr))
+
+
 def _parse_geometry_block(block: str, bohr: bool) -> list[dict]:
+    # Reuse only an identical, complete geometry, never infer unchanged
+    # coordinates from the frame ordinal or from an output path.
+    if len(block)>65536:
+        return _parse_frame_atoms(block,bohr)
+    return [dict(a) for a in _known_geometry(block,bohr)]
+
+
+def _frame_text(source, start, stop, encoding=None):
+    # Keep all of a long geometry but never decode the following SCF history.
+    chunk=8192
+    while True:
+        end=min(stop,start+chunk)
+        text=source[start:end]
+        if encoding:
+            text=text.decode(encoding,errors="replace")
+        boundary=re.search(r"\r?\n[ \t]*\r?\n",text)
+        if boundary and any(row.split() and row.split()[0].capitalize() in _ELM
+                            and len(row.split())>=4 for row in text[:boundary.start()].splitlines()[:12]):
+            return text[:boundary.start()]
+        if end>=stop:
+            return text
+        chunk*=2
+
+
+def _parse_frame_atoms(block: str, bohr: bool) -> list[dict]:
     factor = BOHR_TO_ANGSTROM if bohr else 1.0
     atoms, started = [], False
     for line in block.splitlines():
@@ -949,7 +994,7 @@ def _frames_from_mmap(mm, enc: str) -> list[dict]:
         checkpoint()
         end = (positions[i + 1] if i + 1 < len(positions)
                else min(len(mm), pos + 4 * 1024 * 1024))
-        atoms = _parse_geometry_block(mm[pos:end].decode(enc, errors="replace"), bohr)
+        atoms = _parse_geometry_block(_frame_text(mm,pos,end,enc), bohr)
         if atoms:
             frames.append({"atoms": atoms})
             parsed_positions.append(pos)
@@ -1292,6 +1337,9 @@ def _parse_large(path: Path, progress: Callable[[int, str], None] | None = None)
         if hir != -1:
             charges["hirshfeld"] = parse_hirshfeld(mm[hir:hir + cw * max(40_000, chg_win)].decode(search_enc, errors="replace"))
 
+        chelpg = max(mm.rfind(eb("CHELPG Charges")),mm.rfind(eb("CHELPG CHARGES")))
+        if chelpg >= 0:
+            charges["chelpg"] = _charges_from_text(mm[chelpg:chelpg+chg_win].decode(search_enc,errors="replace")).get("chelpg",[])
         freqs, normal_modes, raman, vcd, thermo = _vibration_result(mm, n_at, search_enc)
 
         nmr = []

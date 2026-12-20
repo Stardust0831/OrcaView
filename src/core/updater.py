@@ -139,7 +139,6 @@ def select_preferred_asset(
     if not items:
         return None
     plat = platform or sys.platform
-    mode = install_mode or detect_install_mode()
 
     def _find(pred) -> ReleaseAsset | None:
         for it in items:
@@ -148,20 +147,7 @@ def select_preferred_asset(
         return None
 
     if plat == "win32":
-        if mode == "portable":
-            checks = (
-                lambda n: "win64" in n and "portable" in n and n.endswith(".zip"),
-                lambda n: "win64" in n and "setup" in n and n.endswith(".exe"),
-                lambda n: n.endswith(".zip"),
-                lambda n: n.endswith(".exe"),
-            )
-        else:
-            checks = (
-                lambda n: "win64" in n and "setup" in n and n.endswith(".exe"),
-                lambda n: "win64" in n and "portable" in n and n.endswith(".zip"),
-                lambda n: n.endswith(".exe"),
-                lambda n: n.endswith(".zip"),
-            )
+        checks = (lambda n: "win64" in n and "portable" in n and n.endswith(".zip"),)
     else:
         checks = (
             lambda n: "linux64" in n and n.endswith(".tar.gz"),
@@ -693,7 +679,7 @@ def _stage_portable_update(zip_path, app_dir, current_pid, staging_dir=None, scr
     try:
         work = Path(tempfile.mkdtemp(prefix=".ov-", dir=dest))
     except PermissionError as exc:
-        raise UpdateError(tr("当前目录不可写，请将便携包解压到可写目录：{path}", path=zip_path)) from exc
+        raise UpdateError(tr("当前程序目录不可写，请以具有写入权限的账户重试。")) from exc
     try:
         with tempfile.TemporaryDirectory(prefix="ov-", dir=cache) as tmp:
             _safe_extract_zip(Path(zip_path).resolve(), Path(tmp))
@@ -703,6 +689,13 @@ def _stage_portable_update(zip_path, app_dir, current_pid, staging_dir=None, scr
                   else cache / f"apply_{work.name[1:]}.ps1")
         script.parent.mkdir(parents=True, exist_ok=True)
         names = ("ORCA-View.exe", "_internal", "LICENSE", "THIRD_PARTY_NOTICES.md", _PORTABLE_README_NAME)
+        receipt = None
+        payload = work / "new"
+        if (dest / "ov.cmd").is_file() or detect_install_mode(dest) == "installed":
+            from core.installed_files import prepare_manifest_update
+            names = names[:-1]
+            if (dest / "ov.cmd").is_file():
+                receipt = prepare_manifest_update(Path(settings.data_root()), dest, payload)
         header = "\n".join([
             "param([switch]$Handshake)",
             "$ErrorActionPreference = 'Stop'",
@@ -710,7 +703,10 @@ def _stage_portable_update(zip_path, app_dir, current_pid, staging_dir=None, scr
             f"$appDir = {_ps_single_quote(str(dest))}",
             f"$work = {_ps_single_quote(str(work))}",
             f"$log = {_ps_single_quote(str(script.with_suffix('.log')))}",
-            f"$failure = {_ps_single_quote(tr('便携版更新失败。请查看日志：'))}",
+            f"$failure = {_ps_single_quote(tr('更新失败，请查看日志。'))}",
+            f"$title = {_ps_single_quote(tr('正在更新 OrcaView…'))}",
+            f"$receipt = {_ps_single_quote(str(receipt or ''))}",
+            "$showProgress = $" + str(bool(getattr(sys, "frozen", False))).lower(),
             "$names = @(" + ", ".join(map(_ps_single_quote, names)) + ")",
         ])
         body = header + _PORTABLE_SCRIPT
@@ -727,6 +723,14 @@ $backupDir = Join-Path $work 'old'
 $moved = @()
 $installed = @()
 $approved = $false
+$receiptChanged = $false
+$form = $null
+function Show-UpdateProgress([int]$percent) {
+    if ($null -ne $form) {
+        $bar.Value = $percent
+        [Windows.Forms.Application]::DoEvents()
+    }
+}
 try {
     if (-not (Test-Path -LiteralPath (Join-Path $newDir 'ORCA-View.exe') -PathType Leaf) -or
         -not (Test-Path -LiteralPath (Join-Path $newDir '_internal') -PathType Container)) {
@@ -742,10 +746,25 @@ try {
             exit 0
         }
         $approved = $true
+        if ($showProgress) {
+            Add-Type -AssemblyName System.Windows.Forms
+            $form = New-Object Windows.Forms.Form
+            $form.Text = $title
+            $form.StartPosition = 'CenterScreen'
+            $form.ControlBox = $false
+            $form.FormBorderStyle = 'FixedDialog'
+            $form.ClientSize = New-Object Drawing.Size(360,56)
+            $bar = New-Object Windows.Forms.ProgressBar
+            $bar.SetBounds(20,20,320,16)
+            $form.Controls.Add($bar)
+            $form.Show()
+            Show-UpdateProgress 90
+        }
     }
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     while (Get-Process -Id $targetPid -ErrorAction SilentlyContinue) {
         if ([DateTime]::UtcNow -ge $deadline) { throw 'Application is still running. Update cancelled.' }
+        Show-UpdateProgress 91
         Start-Sleep -Milliseconds 150
     }
     foreach ($n in $names) {
@@ -758,7 +777,15 @@ try {
         }
         Move-Item -LiteralPath $next -Destination $cur
         $installed += $n
+        Show-UpdateProgress (91 + $installed.Count)
     }
+    if ($receipt) {
+        $temp = $receipt + '.' + [IO.Path]::GetFileName($work)
+        [IO.File]::Copy((Join-Path $work 'receipt.ps1'), $temp)
+        [IO.File]::Replace($temp,$receipt,($temp+'.old'))
+        $receiptChanged = $true
+    }
+    Show-UpdateProgress 97
     # Start-Process in Windows PowerShell expands brackets in the working directory.
     $start = New-Object System.Diagnostics.ProcessStartInfo
     $start.FileName = [IO.Path]::Combine($appDir, 'ORCA-View.exe')
@@ -770,10 +797,23 @@ try {
     if ($app.WaitForExit(1000) -and $app.ExitCode -ne 0) {
         throw "Application startup failed ($($app.ExitCode))."
     }
+    Show-UpdateProgress 100
+    if ($receiptChanged) {
+        Remove-Item -LiteralPath ($temp+'.old') -ErrorAction SilentlyContinue
+        $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ORCAView'
+        $ver = Join-Path $appDir '_internal\VERSION'
+        if ((Test-Path -LiteralPath $ver) -and ((Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue).InstallLocation -eq $appDir)) {
+            Set-ItemProperty -LiteralPath $key -Name DisplayVersion -Value ([IO.File]::ReadAllText($ver).Trim()) -ErrorAction SilentlyContinue
+        }
+    }
 } catch {
     $message = $_.Exception.Message
     [Console]::Error.WriteLine($_.InvocationInfo.PositionMessage)
     $failed = @()
+    if ($receiptChanged) {
+        try { [IO.File]::Replace(($temp+'.old'),$receipt,$temp) }
+        catch { $failed += $receipt }
+    }
     foreach ($n in $names) {
         $cur = Join-Path $appDir $n
         try {
@@ -797,6 +837,8 @@ try {
         [System.Windows.Forms.MessageBox]::Show("$failure $log`n`n$message", 'OrcaView') | Out-Null
     }
     exit 1
+} finally {
+    if ($form) { $form.Dispose() }
 }
 Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 if ($Handshake) { [Console]::WriteLine('Update complete.') }
@@ -886,20 +928,7 @@ def launch_downloaded_update(
     pid = int(os.getpid() if current_pid is None else current_pid)
     low = p.name.lower()
 
-    detached = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
-        subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
-    )
-
-    if sys.platform == "win32" and low.endswith(".exe"):
-        subprocess.Popen(
-            [str(p)],
-            cwd=str(p.parent),
-            creationflags=detached,
-            close_fds=True,
-        )
-        return "launched_installer"
-
-    if sys.platform == "win32" and low.endswith(".zip") and mode == "portable":
+    if sys.platform == "win32" and low.endswith(".zip") and mode in ("portable", "installed"):
         pending = begin_portable_update(p, app_dir=target_dir, current_pid=pid)
         pending.apply()
         return "launched_portable_updater"

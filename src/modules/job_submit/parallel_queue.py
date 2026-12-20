@@ -24,7 +24,7 @@ class ParallelQueueMixin:
             sug_p = Path(suggested).with_name(f"{Path(suggested).stem}_{seq}{Path(suggested).suffix or '.inp'}")
             seq += 1
         path, _ = QFileDialog.getSaveFileName(
-            self, tr("保存输入文件并加入动态调度队列"), str(sug_p), tr("ORCA 输入 (*.inp);;所有文件 (*)")
+            self, tr("保存输入文件并加入动态调度队列"), str(sug_p), tr("ORCA 输入 (*.inp);;所有文件 (*)"), options=QFileDialog.DontConfirmOverwrite
         )
         if not path:
             return
@@ -37,6 +37,10 @@ class ParallelQueueMixin:
                 tr("该输入文件正处于排队或运行状态，请另存为新文件名以免覆盖待运行输入。"),
             )
             return
+        from .overwrite import confirm
+        approved = confirm(self, path, run=not self.chk_sched_override.isChecked())
+        if approved is None:
+            return
         import file_output
         res = file_output.export_inp(Path(path), text, overwrite=True)
         if not res.ok:
@@ -44,7 +48,7 @@ class ParallelQueueMixin:
             return
         self._persist_job_memory(extra_paths=[path])
         self._scheduler.add_job(
-            path,
+            path, overwrite=approved,
             override=self.chk_sched_override.isChecked(),
             nprocs=self.spin_sched_job_cores.value(),
             maxcore_mb=self.spin_sched_job_mem.value(),
@@ -55,20 +59,94 @@ class ParallelQueueMixin:
         paths, _ = QFileDialog.getOpenFileNames(
             self, tr("选择要加入动态调度队列的输入文件"), "", tr("ORCA 输入 (*.inp);;所有文件 (*)")
         )
-        for p in paths:
-            self._scheduler.add_job(
-                p,
-                override=self.chk_sched_override.isChecked(),
-                nprocs=self.spin_sched_job_cores.value(),
-                maxcore_mb=self.spin_sched_job_mem.value(),
-            )
-        self._refresh_parallel_queue_table()
+        if paths:
+            self._check_batch(tuple(map(Path,paths)), enqueue=True)
+
+    def _check_batch(self,paths,*,enqueue):
+        from core import textio
+        from core.tasks import run_in_background
+        from .basis_advice import input_issues
+        from .cluster_submit import _revision
+        from core.orca_scheduler import resource_peaks
+        from shiboken6 import isValid
+        if getattr(self,"_batch_running",False):
+            return
+        self._batch_running=True
+        version=self.current_orca_version()
+        def check():
+            checked=[]
+            for path in paths:
+                revision=_revision(path)
+                data=textio.read_text(path)[0]
+                error=input_issues(data,version)
+                checked.append((path,revision,error,resource_peaks(data)))
+            return checked
+        def done(checked,error):
+            if not isValid(self):
+                return
+            self._batch_running=False
+            if error or version!=self.current_orca_version():
+                QMessageBox.warning(self,tr("无法启动计算"),str(error or tr("输入文件已更改，请重新确认。")))
+                return
+            if not self.isVisible():
+                return
+            from .overwrite import confirm
+            if not enqueue and paths!=tuple(j.inp_path for j in self._scheduler.jobs if j.status=="queued"):
+                return
+            for p,stamp,problem,peaks in checked:
+                if problem or not stamp or stamp!=_revision(p):
+                    reason=problem[1] if problem else tr("输入文件已更改，请重新确认。")
+                    QMessageBox.warning(self,tr("无法启动计算"),p.name+"\n"+reason)
+                    if not enqueue:
+                        return
+                    continue
+                if enqueue:
+                    override=self.chk_sched_override.isChecked()
+                    approved=confirm(self,p,run=not override,save=False)
+                    if approved is None:
+                        continue
+                    if stamp!=_revision(p):
+                        QMessageBox.warning(self,tr("无法启动计算"),tr("输入文件已更改，请重新确认。"))
+                        continue
+                    self._scheduler.add_job(p,overwrite=approved,override=override,
+                        nprocs=self.spin_sched_job_cores.value(),maxcore_mb=self.spin_sched_job_mem.value(),
+                        verified=(stamp,peaks))
+                else:
+                    job=self._scheduler.find_active(p)
+                    if job is None or job.status!="queued":
+                        return
+                    job.verified_revision=stamp
+                    if not job.override_resources:
+                        job.nprocs,job.maxcore_mb,job.peak_memory_mb=peaks
+            if not enqueue:
+                set_shared_scheduler_running(True)
+            self._refresh_parallel_queue_table()
+        run_in_background(check,on_done=done)
+
+    def _file_basis_ok(self, path):
+        from core import textio
+        from .basis_advice import input_issues
+        path = Path(path)
+        try:
+            if path.stat().st_size > 16 * 1024 * 1024:
+                return True
+            text = textio.read_text(path)[0]
+        except (ValueError, OSError):
+            return True
+        problem = input_issues(text, self.current_orca_version() if hasattr(self, "current_orca_version") else None)
+        if not problem:
+            return True
+        step, detail = problem
+        QMessageBox.warning(self, tr("第 {n} 步 · 方法与基组", n=step), path.name + "\n" + detail)
+        return False
 
     def _toggle_parallel_scheduler(self) -> None:
         if not self._scheduler.is_running:
             if not self._target_available(warn=True):
                 return
-            set_shared_scheduler_running(True)
+            self._check_batch(tuple(job.inp_path for job in self._scheduler.jobs if job.status=="queued"),
+                              enqueue=False)
+            return
         else:
             set_shared_scheduler_running(False)
         self._refresh_parallel_queue_table()
@@ -127,6 +205,11 @@ class ParallelQueueMixin:
                 self._scheduler.status_text(job),
             )
             for c, txt in enumerate(vals):
+                existing = self.sched_table.item(i,c)
+                if existing is not None:
+                    if existing.text()!=txt:
+                        existing.setText(txt)
+                    continue
                 it = QTableWidgetItem(txt)
                 it.setTextAlignment(
                     Qt.AlignmentFlag.AlignCenter if c > 0

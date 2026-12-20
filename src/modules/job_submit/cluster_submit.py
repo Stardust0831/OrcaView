@@ -20,12 +20,22 @@ from display.cluster_queue import QueueView, session_for
 from display.ui_kit import SegmentedControl
 
 
+def _revision(path):
+    try:
+        st=Path(path).stat()
+        return st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns
+    except OSError:
+        return None
+
+
 class _Sending(QDialog):
     """Do not retry an ambiguous response or abandon the in-flight acknowledgement."""
-    def __init__(self, parent, config, inputs):
+    def __init__(self, parent, config, inputs, revisions=None):
         super().__init__(parent)
         self.setWindowTitle(tr("提交到集群"))
         self.config, self.inputs = config, inputs
+        self.revisions=revisions if revisions is not None else {p:_revision(p) for p,content in inputs if content is None}
+        self.version = parent.current_orca_version() if hasattr(parent, "current_orca_version") else None
         self.jobs = []
         self.error = ""
         self.stopping = False
@@ -58,6 +68,12 @@ class _Sending(QDialog):
                 if text is None and path.stat().st_size > 16 * 1024 * 1024:
                     raise SSHError(tr("请选择非空且不超过 16 MiB 的文本输入文件。"))
                 data = text if text is not None else textio.read_text(path)[0]
+                from .basis_advice import input_issues
+                if problem := input_issues(data, self.version):
+                    step, detail = problem
+                    return None, path.name + " · " + tr("第 {n} 步 · 方法与基组", n=step) + "\n" + detail
+                if text is None and (not self.revisions.get(path) or self.revisions[path]!=_revision(path)):
+                    raise SSHError(tr("输入文件已更改，请重新确认。"))
                 return submit_input(config, data, path.stem), ""
             except SSHError as exc:
                 return None, str(exc)
@@ -116,6 +132,21 @@ class TargetMixin:
                 cluster.validate(submit=True)
             except SSHError as exc:
                 error = tr("SSH 未配置完整。") + str(exc)
+        elif not warn:
+            from shiboken6 import isValid
+            serial=self._probe_serial=getattr(self,"_probe_serial",0)+1
+            self.target_note.setStyleSheet(f"color:{T.TEXT_2};")
+            self.target_note.setText(tr("正在检查本机 ORCA…"))
+            self.target_note.show()
+            def ready(result,err):
+                if not isValid(self) or serial!=self._probe_serial or self.uses_ssh:
+                    return
+                self._local_program=result or ""
+                self.target_note.setStyleSheet(f"color:{T.DANGER};")
+                self.target_note.setText("" if result else tr("未找到本机 ORCA，请在计算设置中指定程序位置。"))
+                self.target_note.setVisible(not result)
+            run_in_background(find_orca_exe,on_done=ready)
+            return False
         elif not find_orca_exe():
             error = tr("未找到本机 ORCA，请在计算设置中指定程序位置。")
         detail = f"{cluster.kind} · {cluster.profile.host} · {cluster.workdir}" if self.uses_ssh else ""
@@ -137,6 +168,8 @@ class TargetMixin:
 
     def _switch_queue_page(self, *_):
         parallel = self._seg_queue_mode.current() == "parallel"
+        if parallel and self._queue_mode_stack.count()==1:
+            self._build_batch_pages()
         self._queue_mode_stack.setCurrentIndex((2 if self.uses_ssh else 1) if parallel else 0)
         if self.uses_ssh and parallel:
             self._refresh_batch_config()
@@ -229,6 +262,8 @@ class TargetMixin:
         self._append_pending(map(Path, paths))
 
     def _append_pending(self, paths):
+        if not hasattr(self,"pending_list") and hasattr(self,"_build_batch_pages"):
+            self._build_batch_pages()
         for path in paths:
             if path not in self._pending:
                 self._pending.append(path)
@@ -260,6 +295,7 @@ class TargetMixin:
         except SSHError as exc:
             QMessageBox.warning(self, tr("无法启动计算"), str(exc))
             return
+        revisions={p:_revision(p) for p,content in inputs if content is None}
         confirm = QMessageBox(self)
         confirm.setTextFormat(Qt.TextFormat.PlainText)
         confirm.setWindowTitle(tr("确认提交"))
@@ -273,7 +309,7 @@ class TargetMixin:
         confirm.setDefaultButton(QMessageBox.Cancel)
         if confirm.exec() != QMessageBox.Yes:
             return
-        sending = _Sending(self, config, inputs)
+        sending = _Sending(self, config, inputs, revisions)
         sending.exec()
         if batch:
             for _ in sending.jobs:

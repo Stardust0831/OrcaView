@@ -452,13 +452,12 @@ class DialogTests(unittest.TestCase):
         # 3) CustomBasisDialog：按原子序号支持 3D 点选
         bdlg = CustomBasisDialog(syms, [], None, pick_atoms=fake_pick)
         bdlg._add_row({"atom_index": 1, "basis": "def2-TZVP", "ecp": ""})
-        row_w = bdlg.rows_box.itemAt(0).widget()
-        from PySide6.QtWidgets import QPushButton
-        pick_btn = next(b for b in row_w.findChildren(QPushButton) if b.text() == "3D 点选")
+        pick_btn = bdlg.pick
         pick_btn.click()
         bdlg._ok()
         entries = bdlg.entries()
-        self.assertEqual([e["atom_index"] for e in entries], [0, 3])
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["indices"], [0, 3])
         bdlg.close()
 
         # 4) build_dialog 透传 pick_atoms 与 selected_atoms
@@ -710,9 +709,7 @@ class DialogTests(unittest.TestCase):
         cb_dlg = CustomBasisDialog(STRUCT, [], None)
         self.addCleanup(cb_dlg.close)
         cb_dlg._add_row()
-        row_grid = cb_dlg.rows_box.itemAt(0).widget().layout()
-        w_basis = row_grid.itemAtPosition(1, 1).widget()
-        w_ecp = row_grid.itemAtPosition(2, 1).widget()
+        w_basis, w_ecp = cb_dlg.basis, cb_dlg.ecp
         self.assertIsInstance(w_basis, QComboBox)
         self.assertTrue(w_basis.isEditable())
         self.assertGreater(w_basis.findText("def2-TZVP"), 0)
@@ -886,6 +883,8 @@ class DialogTests(unittest.TestCase):
         dlg_big._seg_queue_mode.set_current("parallel", emit=True)
         self.assertEqual(dlg_big._queue_mode_stack.currentIndex(), 1)
 
+        self.assertFalse(hasattr(dlg_big,"kw_table"))
+        dlg_big._tabs.set_current("help",emit=True)
         self.assertGreater(dlg_big.kw_table.rowCount(), 250)
         dlg_big.kw_search_edit.setText("SlowConv")
         self.assertGreaterEqual(dlg_big.kw_table.rowCount(), 1)

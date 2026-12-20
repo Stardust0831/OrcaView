@@ -73,9 +73,9 @@ MOTONG_APPEARANCE = {
 DEFAULT_APPEARANCE = {
     **resolve_preset_appearance("motong", bg=T.VIEW_BG),
     "surface_color": (0.56, 0.75, 0.92),
-    "surface_opacity": 0.58,     # 0.05 ~ 1.0（默认 58% 不透明 = 42% 透明玻璃质感）
-    "surface_quality": "medium", # coarse | medium | fine | ultra
-    "surface_style": "edgy_glass",
+    "surface_opacity": 1.,
+    "surface_quality": "fine", # coarse | medium | fine | ultra
+    "surface_style": "scientific",
     "esp_colormap": "bwr",
 }
 
@@ -169,6 +169,7 @@ def precompute_structure_buffers(
     radii = np.array([atom_radius(s) * float(app["atom_scale"]) for s in symbols], dtype=np.float32)
     if app.get("publication") and len(am["faces"]):
         exposure = ambient_exposure(tv, coords, radii)
+        am["exposure"] = exposure
         am["colors"][:, :3] *= exposure[:, None]
     sphere_n = np.tile(tpl_fv.reshape(-1, 3), (len(symbols), 1)) if len(am["faces"]) else None
     bond_n = None
@@ -322,6 +323,8 @@ class StructureCanvas(
         self.bond_overrides = []
         self._vib_vectors: np.ndarray | None = None
         self._vib_base: np.ndarray | None = None
+        self._bond_neighbors = None
+        self._color_segments = self._atom_exposure = None
         self._attr_colors: np.ndarray | None = None  # 属性着色（每原子 RGB）
 
         # 鼠标状态
@@ -344,10 +347,23 @@ class StructureCanvas(
         self._surface_wire = None
         self._surface_extrema_meshes: list = []
         self._surface_result: dict | None = None
+        self._esp_request = None
+        self._esp_reference = None
+        self._surface_light = {}
+        self._esp_scale_mode = "fixed"
+        self._esp_limits = (-.03, .03)
+        self._esp_unit = "a.u."
+        self._esp_before_atoms = None
+        self._esp_notify = None
+        self._esp_checked = None
+        self._esp_pick = None
+        self._esp_screen = None
+        self._esp_anchor = None
+        self._esp_busy = False
         self._surface_color = tuple(self.appearance.get("surface_color", (0.56, 0.75, 0.92)))
-        self._surface_opacity = float(self.appearance.get("surface_opacity", 0.58))
-        self._surface_quality = str(self.appearance.get("surface_quality", "medium"))
-        self._surface_style: str = str(self.appearance.get("surface_style", "edgy_glass"))
+        self._surface_opacity = float(self.appearance.get("surface_opacity", 1.))
+        self._surface_quality = str(self.appearance.get("surface_quality", "fine"))
+        self._surface_style: str = str(self.appearance.get("surface_style", "scientific"))
         self._esp_colormap: str = str(self.appearance.get("esp_colormap", "bwr"))
         if self._esp_colormap not in ESP_COLORMAPS:
             self._esp_colormap = "bwr"
@@ -377,6 +393,7 @@ class StructureCanvas(
         self._orbital_slots: list = []
         self._hibernated_secondary: bool = False
         self._hibernated_skeleton: bool = False
+        self._export_pixels=None
         self._exporting_high_res: bool = False
         self._last_orbital_surfaces: list = []
         self._orbital_pos_col = (0.96, 0.06, 0.06, 1.0)
@@ -547,6 +564,8 @@ class StructureCanvas(
             swallowed("structure_viewer.dispose")
         self._effects.release()
         self._surface_generation += 1
+        self._esp_notify=None
+        self._esp_checked=None
         self._surface_kind = None
         try:
             self.events.disconnect()
@@ -669,6 +688,7 @@ class StructureCanvas(
     def _rebuild_meshes(self, precomputed: dict | None = None) -> None:
         """（重）建球棍网格，用当前 self.symbols / self.coords / self._hidden。不重置相机。"""
         self._instanced = False
+        self._atom_exposure = self._color_segments = None
         if not len(self.symbols):
             self._clear_overlays()
             for m in (self._mesh_atoms, self._mesh_bonds,
@@ -731,6 +751,8 @@ class StructureCanvas(
             else:
                 self._mesh_atoms, self._mesh_bonds = atoms, sticks
                 self._instanced = True
+                if sticks is not None:
+                    self._color_segments = sticks.color_segments
                 self._anim_tpl_fv = self._anim_radii = None
                 self._anim_ghost_bonds, self._anim_ghost_orders = [], []
                 self._cached_bonds, self._cached_orders = list(bonds), list(orders)
@@ -812,6 +834,8 @@ class StructureCanvas(
                 directions, _ = icosphere(subdiv)
                 exposure = ambient_exposure(directions, vis_coords, self._anim_radii)
                 am["colors"][:, :3] *= exposure[:, None]
+                am["exposure"] = exposure
+            self._atom_exposure = am.get("exposure")
             self._mesh_atoms = visuals.Mesh(
                 vertices=am["vertices"], faces=am["faces"],
                 vertex_colors=am["colors"], shading=None)
@@ -830,6 +854,7 @@ class StructureCanvas(
             self._mesh_atoms = None
 
         if len(bm["faces"]):
+            self._color_segments = bm.get("color_ids")
             self._mesh_bonds = visuals.Mesh(
                 vertices=bm["vertices"], faces=bm["faces"],
                 vertex_colors=bm["colors"], shading=None)
@@ -1007,7 +1032,7 @@ class StructureCanvas(
             for item in (self._mesh_atoms, self._mesh_bonds):
                 if item is not None:
                     item.update_coords(self.coords, motion)
-            if self._labels_on or self._custom_atom_labels is not None or self._labels is not None:
+            if self._labels_on or self._custom_atom_labels is not None:
                 self._rebuild_atom_labels()
             self._follow_vib_arrows()
             self._follow_selection_overlays()
@@ -1068,7 +1093,7 @@ class StructureCanvas(
             if f_gb is not None and hasattr(f_gb, "set_normals_fast"):
                 f_gb.set_normals_fast(gbn)
 
-        if self._labels_on or self._custom_atom_labels is not None or self._labels is not None:
+        if self._labels_on or self._custom_atom_labels is not None:
             self._rebuild_atom_labels()
         self._follow_vib_arrows()
         self._follow_selection_overlays()
@@ -1076,11 +1101,61 @@ class StructureCanvas(
 
     def set_attribute_colors(self, colors) -> None:
         """按每原子 RGB (N,3) 属性着色（电荷/自旋布居等）；传 None 恢复元素配色。"""
-        self._attr_colors = (np.asarray(colors, dtype=np.float64)
-                             if colors is not None else None)
-        self._rebuild_meshes()
+        rgb = None if colors is None else np.asarray(colors, dtype="f4")
+        if rgb is not None and rgb.ndim == 2 and rgb.shape[1] == 4:
+            rgb = rgb[:, :3]
+        if rgb is not None and (rgb.shape != (len(self.symbols), 3) or not np.isfinite(rgb).all()):
+            raise ValueError(tr("电荷与原子编号、元素或数量不匹配。"))
+        if np.array_equal(self._attr_colors, rgb):
+            return
+        self._attr_colors = None if rgb is None else rgb.copy()
+        if self._mesh_bonds is not None and self._color_segments is None:
+            self._rebuild_meshes()
+        else:
+            self._recolor_molecule()
         self._rebuild_atom_labels()
         self.update()
+
+    def _recolor_molecule(self):
+        """Retain geometry, selection, exposure, motion, shader and camera."""
+        app = self.appearance
+        rgb = self._attr_colors
+        if rgb is None:
+            palette = {s: instances.atom_color(s, app["scheme"], tuple(app["mono_color"]),
+                       color_overrides=app.get("color_overrides")) for s in set(self.symbols)}
+            rgb = np.array([palette[s] for s in self.symbols], dtype="f4")
+
+        def apply(mesh, values, exposure=None):
+            if self._instanced:
+                mesh.set_colors(values)
+                return
+            data = mesh.mesh_data
+            colors = np.repeat(values, len(data.get_vertices())//len(values), axis=0)
+            if exposure is not None:
+                colors *= exposure[:,None]
+            data.set_vertex_colors(colors)
+            if not getattr(mesh, "_data_changed", True):
+                try:
+                    buffer = mesh.shared_program.vert["base_color"]
+                    if hasattr(buffer, "set_data"):
+                        rgba = data.get_vertex_colors(indexed="faces")
+                        buffer.set_data(np.ascontiguousarray(rgba, dtype="f4"), convert=False)
+                        mesh.update()
+                        return
+                except (KeyError, AttributeError, ValueError):
+                    pass
+            mesh.mesh_data_changed()
+
+        if self._mesh_atoms is not None:
+            apply(self._mesh_atoms, rgb if self._instanced else rgb[self._anim_vis_idx], self._atom_exposure)
+        if self._mesh_bonds is not None:
+            pairs, second, mixed = self._color_segments
+            sticks = rgb[np.where(second, pairs[:,1], pairs[:,0])]
+            if self._attr_colors is None and app["bond_color"] is not None:
+                sticks[:] = app["bond_color"][:3]
+            elif mixed is not None and mixed.any():
+                sticks[mixed] = rgb[pairs[mixed]].mean(axis=1)
+            apply(self._mesh_bonds, sticks)
 
     def set_dipole(self, vector, *, scale: float = 1.0, origin_mode: str = "geometry"):
         """绘制分子偶极矩箭头（对标 GaussView 6：支持自定义长度倍率与几何/质心/核电荷起点）。"""
@@ -1348,6 +1423,14 @@ class StructureCanvas(
         self._surface_color = tuple(self.appearance["surface_color"])
         self._surface_opacity = float(self.appearance["surface_opacity"])
         self._surface_quality = str(self.appearance["surface_quality"])
+        self._surface_style = str(self.appearance["surface_style"])
+        self._esp_colormap = str(self.appearance["esp_colormap"])
+        self._esp_scale_mode,self._esp_limits,self._esp_unit="fixed",(-.03,.03),"a.u."
+        self._surface_light = {}
+        self._esp_show_extrema=False
+        self._esp_vmax_override=0.
+        if self._surface_kind=="esp":
+            self._esp_pick=False
         settings.update({"appearance": dict(self.appearance), "appearance_rev": APPEARANCE_REV})
         self.bgcolor = self.appearance["bg"]
         if len(self.symbols):
@@ -1365,6 +1448,7 @@ class StructureCanvas(
         transparent: bool = False,
         supersample: int = 2,
         enhance_detail: bool = True,
+        white: bool = False,
     ) -> np.ndarray:
         """固定出版尺寸的高清离屏渲染（不依赖显示器分辨率，支持超采样抗锯齿与原子细节锐化）。"""
         from PySide6.QtCore import Qt as _QtCore
@@ -1375,6 +1459,8 @@ class StructureCanvas(
         ss = max(1, min(2, int(supersample)))
         # 限制离屏 FBO 最大边长至 4096（兼容绝大多数桌面与集成 GPU）
         max_fbo = 4096
+        if max(tw,th)>max_fbo:
+            raise ValueError(tr("高清视图最长边限 4096 px。请选择 CPU 光追或减小尺寸。"))
         scale_cap = min(float(ss), max_fbo / float(max(tw, th)))
         rw = max(tw, int(round(tw * scale_cap)))
         rh = max(th, int(round(th * scale_cap)))
@@ -1389,7 +1475,7 @@ class StructureCanvas(
                 self._rebuild_meshes()
                 upgraded_lod = True
 
-            render_bg = (0.0, 0.0, 0.0, 0.0) if transparent else self.appearance.get("bg", "#FFFFFF")
+            render_bg = (0.0, 0.0, 0.0, 0.0) if transparent else ("white" if white else self.appearance.get("bg", "#FFFFFF"))
             from vispy import gloo
             self.set_current()
             pw, ph = (float(max(1, self.physical_size[0])), float(max(1, self.physical_size[1])))
@@ -1418,9 +1504,11 @@ class StructureCanvas(
                 )
                 if hasattr(self.view, "_update_scene_clipper"):
                     self.view._update_scene_clipper()
+                self._export_pixels=(rw,rh)
                 self._draw_scene(bgcolor=render_bg)
                 arr = fbo.read()
             finally:
+                self._export_pixels=None
                 self.pop_fbo()
                 fbo.delete()
                 if hasattr(self.view, "_update_scene_clipper"):
@@ -1448,9 +1536,13 @@ class StructureCanvas(
                 arr.data, arr.shape[1], arr.shape[0], arr.shape[1] * 4, src_fmt,
             ).copy()
             if arr.shape[1] != tw or arr.shape[0] != th:
-                qimg = qimg.scaled(
-                    tw, th, _QtCore.IgnoreAspectRatio, _QtCore.SmoothTransformation,
-                )
+                from PySide6.QtGui import QColorSpace
+                srgb=QColorSpace(QColorSpace.SRgb)
+                qimg.setColorSpace(srgb)
+                linear=QColorSpace(QColorSpace.SRgbLinear)
+                qimg=qimg.convertedToColorSpace(linear,QImage.Format_RGBA64_Premultiplied)
+                qimg=qimg.scaled(tw,th,_QtCore.IgnoreAspectRatio,_QtCore.SmoothTransformation)
+                qimg=qimg.convertedToColorSpace(srgb)
             straight = qimg.convertToFormat(QImage.Format_RGBA8888)
             ptr = straight.constBits()
             arr = np.frombuffer(ptr, dtype=np.uint8, count=tw * th * 4).reshape((th, tw, 4)).copy()
@@ -1510,11 +1602,13 @@ class StructureCanvas(
         if flt is None:
             return
         center, radius, bg_rgb = self._scene_bounds()
+        surface = flt is getattr(self._surface_mesh, "shading_filter", None)
+        light = self._surface_light if surface else {}
         if hasattr(flt, "set_light_rig"):
             flt.set_light_rig(
                 key_xy=self._studio_key_xy,
-                ambient_scale=self._studio_ambient_scale,
-                spec_gain=self._studio_spec_gain,
+                ambient_scale=self._studio_ambient_scale*light.get("ambient",1.),
+                spec_gain=self._studio_spec_gain*light.get("specular",1.),
                 fill_ratio=self._studio_fill_ratio,
                 rim_ratio=self._studio_rim_ratio,
             )
@@ -1526,10 +1620,11 @@ class StructureCanvas(
                 background=bg_rgb,
             )
         if hasattr(flt, "set_material_overrides"):
+            overrides = light if surface else self._orbital_mat_overrides
             flt.set_material_overrides(
-                shininess=self._orbital_mat_overrides.get("shininess"),
-                transmode=self._orbital_mat_overrides.get("transmode"),
-                outline=self._orbital_mat_overrides.get("outline"),
+                shininess=overrides.get("shininess"),
+                transmode=overrides.get("transmode"),
+                outline=overrides.get("outline"),
             )
         if hasattr(flt, "set_clip_plane"):
             clip_z = (float(self._orbital_clip_pct) / 100.0) * (1.15 * radius)
@@ -1784,6 +1879,8 @@ class StructureCanvas(
         atom_sc = float(self.appearance.get("atom_scale", 1.0))
         raw = base * (px_per_ang / 72.0) * max(0.70, min(1.20, atom_sc))
         clamped = max(2.0, min(14.0, raw))
+        if self._custom_atom_labels is not None:
+            clamped = min(clamped, 8.0 if len(self.coords) <= 40 else 9.0)
         return round(clamped * 2.0) * 0.5
 
     def _sync_label_sizes(self) -> None:
@@ -1836,20 +1933,11 @@ class StructureCanvas(
 
     def _rebuild_atom_labels(self) -> None:
         """以单一文本图层渲染全部原子标签（统一字号、统一高对比字色，多来源标注自动合并）。"""
-        for attr in ("_labels", "_custom_labels_vis"):
-            vis = getattr(self, attr, None)
-            if vis is not None:
-                try:
-                    vis.parent = None
-                except Exception:  # noqa: BLE001
-                    swallowed("structure_viewer._rebuild_atom_labels")
-                setattr(self, attr, None)
-        if not len(self.coords):
-            self.update()
-            return
-        vis_idx, texts = self._compose_atom_label_texts()
+        vis_idx, texts = self._compose_atom_label_texts() if len(self.coords) else ([], [])
         if not vis_idx:
-            self.update()
+            if self._labels is not None and self._labels.visible:
+                self._labels.visible = False
+                self.update()
             return
         # 大体系（>250 个可见标签）按屏幕 36×22 px 逻辑网格桶只保留最近前景标签（选中原子必留）
         if len(vis_idx) > 250:
@@ -1899,13 +1987,13 @@ class StructureCanvas(
             # 深色原子（C/N/O/Br/I 等）用纯白字，浅色原子（H/S 等）用深炭黑字
             label_colors.append((1.0, 1.0, 1.0, 1.0) if lum < 145 else (0.06, 0.09, 0.16, 1.0))
         self._label_font_size = self._adaptive_label_font_size(base=9.0)
-        self._labels = visuals.Text(pos=self.coords[vis_idx], text=texts,
-                                    color=np.array(label_colors, dtype=np.float32),
-                                    font_size=self._label_font_size, bold=True,
-                                    anchor_x="center", anchor_y="center",
-                                    depth_test=False)
-        self._labels.order = 12
-        self.view.add(self._labels)
+        if self._labels is None:
+            from .atom_labels import AtomText
+            self._labels = AtomText()
+            self._labels.order = 12
+            self.view.add(self._labels)
+        self._labels.set_labels(self.coords[vis_idx], texts,
+                                np.asarray(label_colors, dtype=np.float32), self._label_font_size)
         self.update()
 
     def _build_labels(self) -> None:
@@ -1913,7 +2001,10 @@ class StructureCanvas(
 
     def set_custom_atom_labels(self, labels: list[str] | None) -> None:
         """在三维原子上标注自定义数值（电荷/自旋/NMR/HFC）；与元素编号标签同开时以逗号合并显示。"""
-        self._custom_atom_labels = None if labels is None else [str(x) for x in labels]
+        strings = None if labels is None else [str(x) for x in labels]
+        if strings == self._custom_atom_labels:
+            return
+        self._custom_atom_labels = strings
         self._rebuild_atom_labels()
 
     def _build_custom_labels(self) -> None:
@@ -2228,6 +2319,8 @@ class StructureCanvas(
 
     def _on_mouse_move(self, event):
         pos = tuple(event.pos)
+        if self._surface_kind=="esp" and not getattr(event,"buttons",None):
+            self._esp_hit(pos)
         buttons = getattr(event, "buttons", None)
         if self._drag_kind is not None and buttons is not None and not buttons:
             self._end_drag()
@@ -2298,7 +2391,8 @@ class StructureCanvas(
         elif kind == "lasso":
             self._finish_lasso_select(mods)
         elif kind == "left":
-            self._click_select(pos, mods)
+            if self._surface_kind!="esp" or getattr(self,"_ext_pick",None) or not self._esp_hit(pos,mark=True):
+                self._click_select(pos, mods)
         elif kind == "right":
             if getattr(self, "_ext_pick", None) is None:
                 self._context_menu(pos)
@@ -2491,7 +2585,31 @@ class StructureCanvas(
     # ------------------------------------------------------------ 矢量导出
 
     def _current_bonds(self):
-        bonds = set(guess_bonds(self.symbols, self.coords))
+        # Verlet list with a 0.5 Å skin. At most 0.25 Å motion per atom
+        # keeps the candidate superset valid. Always re-test actual distances.
+        if len(self.symbols)<128:
+            bonds=set(guess_bonds(self.symbols,self.coords))
+        else:
+            from vendor.orcaview.molecule import guess_bonds_fast
+            cache=getattr(self,"_bond_neighbors",None)
+            xyz=np.asarray(self.coords,dtype=float)
+            if (cache is None or cache[0]!=tuple(self.symbols) or
+                    np.max(np.sum((xyz-cache[1])**2,axis=1))>=.25**2):
+                pairs=guess_bonds_fast(self.symbols,xyz,tol=.95,min_dist=0.)
+                identical={}
+                for i,row in enumerate(xyz):
+                    group=identical.setdefault(tuple(row),[])
+                    pairs.extend((other,i) for other in group)
+                    group.append(i)
+                ids=np.asarray(pairs,dtype=np.intp).reshape(-1,2)
+                r=np.array([lookup(s)["rcov"] for s in self.symbols])
+                limits=(r[ids[:,0]]+r[ids[:,1]]+.45)**2
+                cache=(tuple(self.symbols),xyz.copy(),ids,limits)
+                self._bond_neighbors=cache
+            ids=cache[2]
+            delta=xyz[ids[:,0]]-xyz[ids[:,1]]
+            d2=np.einsum("ij,ij->i",delta,delta)
+            bonds={tuple(map(int,pair)) for pair in ids[(d2>.4*.4)&(d2<cache[3])]}
         overrides = {(i, j): (1.5 if order == 15 else order)
                      for i, j, order in self.bond_overrides}
         for pair, order in overrides.items():

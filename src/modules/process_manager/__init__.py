@@ -21,7 +21,8 @@ from PySide6.QtWidgets import (
 )
 
 from core import ui_tokens as T
-from core.i18n import tr
+from core.i18n import tr, attach_retranslator
+from core.tasks import run_in_background
 
 __version__ = "0.1.0"
 
@@ -130,11 +131,45 @@ def _parse_job_decl_from_cmdline(cmdline: str) -> tuple[int | None, int | None]:
     return np_val, mc_val
 
 
+def _orca_present():
+    """Fast absence check. A native failure falls through to the filtered CIM query."""
+    import ctypes as c
+    from ctypes import wintypes as w
+    class Entry(c.Structure):
+        _fields_=[("size",w.DWORD),("usage",w.DWORD),("pid",w.DWORD),
+                  ("heap",c.c_size_t),("module",w.DWORD),("threads",w.DWORD),
+                  ("parent",w.DWORD),("priority",w.LONG),("flags",w.DWORD),("name",w.WCHAR*260)]
+    kernel=c.WinDLL("kernel32",use_last_error=True)
+    snapshot=kernel.CreateToolhelp32Snapshot
+    snapshot.argtypes=(w.DWORD,w.DWORD)
+    snapshot.restype=w.HANDLE
+    handle=snapshot(2,0)
+    if handle in (None,c.c_void_p(-1).value):
+        return True
+    try:
+        entry=Entry()
+        entry.size=c.sizeof(entry)
+        for fn in (kernel.Process32FirstW,kernel.Process32NextW):
+            fn.argtypes=(w.HANDLE,c.POINTER(Entry))
+            fn.restype=w.BOOL
+        more=kernel.Process32FirstW(handle,c.byref(entry))
+        while more:
+            name=entry.name.lower()
+            if name.startswith("orca") and not name.startswith("orca-view"):
+                return True
+            more=kernel.Process32NextW(handle,c.byref(entry))
+        return c.get_last_error()!=18
+    finally:
+        kernel.CloseHandle(w.HANDLE(handle))
+
+
 def list_orca_processes() -> list[OrcaProcess]:
     """查询当前本机所有正在运行的 ORCA 进程（过滤掉 ORCA-View 自身）。"""
     if os.name == "nt":
+        if not _orca_present():
+            return []
         ps_cmd = (
-            "Get-CimInstance Win32_Process | "
+            "Get-CimInstance Win32_Process -Filter \"Name LIKE 'orca%'\" -ErrorAction Stop | "
             "Where-Object { $_.Name -match '^orca' -and $_.Name -notmatch 'ORCA-View' } | "
             "Select-Object ProcessId, Name, ThreadCount, WorkingSetSize, KernelModeTime, UserModeTime, "
             "ReadTransferCount, WriteTransferCount, CommandLine | "
@@ -145,6 +180,8 @@ def list_orca_processes() -> list[OrcaProcess]:
                 ["powershell", "-NoProfile", "-Command", ps_cmd],
                 capture_output=True, text=True, timeout=5, creationflags=_NO_WIN,
             )
+            if cp.returncode:
+                raise OSError("Process query failed")
             raw = (cp.stdout or "").strip()
             if not raw:
                 return []
@@ -175,8 +212,8 @@ def list_orca_processes() -> list[OrcaProcess]:
                     disk_write_bytes=w_bytes,
                 ))
             return out
-        except Exception:  # noqa: BLE001
-            return []
+        except Exception as exc:
+            raise RuntimeError(tr("进程查询失败")) from exc
     # POSIX 回退：优先 /proc（Linux，可拿到 CPU 秒数与累计读写），否则退回 ps（macOS 等）
     try:
         from core import procfs
@@ -212,6 +249,8 @@ def list_orca_processes() -> list[OrcaProcess]:
             ["ps", "-eo", "pid,nlwp,rss,cputime,comm,args"],
             capture_output=True, text=True, timeout=5,
         )
+        if cp.returncode:
+            raise OSError("Process query failed")
         out = []
         for line in cp.stdout.splitlines()[1:]:
             parts = line.split(None, 5)
@@ -225,8 +264,8 @@ def list_orca_processes() -> list[OrcaProcess]:
                     command_line=parts[5] if len(parts) > 5 else "",
                 ))
         return out
-    except Exception:  # noqa: BLE001
-        return []
+    except Exception as exc:
+        raise RuntimeError(tr("进程查询失败")) from exc
 
 
 def kill_process(pid: int) -> tuple[bool, str]:
@@ -422,7 +461,7 @@ class ProcessManagerDialog(QDialog):
 
     def __init__(self, parent=None, *, refresh_ms: int = 2000):
         super().__init__(parent)
-        self.setWindowTitle("ORCA 进程监控与任务终止（动态刷新）")
+        self.setWindowTitle(tr("ORCA 进程监控与任务终止（动态刷新）"))
         self.resize(1160, 560)
         self._procs: list[OrcaProcess] = []
         self._prev_cpu: dict[int, tuple[float, float]] = {}  # pid -> (ts, cpu_s)
@@ -433,19 +472,19 @@ class ProcessManagerDialog(QDialog):
 
         lay = QVBoxLayout(self)
         top = QHBoxLayout()
-        self.lbl_stat = QLabel("正在扫描 ORCA 进程…")
+        self.lbl_stat = QLabel(tr("正在扫描 ORCA 进程…"))
         self.lbl_stat.setStyleSheet(f"font-weight: 600; color: {T.TEXT};")
         top.addWidget(self.lbl_stat, 1)
 
-        btn_ref = QPushButton("立即刷新")
+        btn_ref = QPushButton(tr("立即刷新"))
         btn_ref.clicked.connect(self.refresh)
         top.addWidget(btn_ref)
 
-        btn_kill = QPushButton("终止选中进程")
+        btn_kill = QPushButton(tr("终止选中进程"))
         btn_kill.clicked.connect(self._kill_selected)
         top.addWidget(btn_kill)
 
-        btn_kill_all = QPushButton("终止全部 ORCA")
+        btn_kill_all = QPushButton(tr("终止全部 ORCA"))
         btn_kill_all.setStyleSheet(f"color: {T.DANGER};")
         btn_kill_all.clicked.connect(self._kill_all)
         top.addWidget(btn_kill_all)
@@ -464,10 +503,10 @@ class ProcessManagerDialog(QDialog):
 
         self.table = QTableWidget(0, 12)
         self.table.setHorizontalHeaderLabels([
-            "PID", "进程名", "线程 / 分配核", "CPU %", "实际内存 (MB)",
+            "PID", tr("进程名"), tr("线程 / 分配核"), "CPU %", tr("实际内存 (MB)"),
             tr("读速 (MB/s)"), tr("写速 (MB/s)"),
             tr("累计读 (MB)"), tr("累计写 (MB)"),
-            "分配 MaxCore", "CPU 累计 (s)", "命令行 / 作业",
+            tr("分配 MaxCore"), tr("CPU 累计 (s)"), tr("命令行 / 作业"),
         ])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
@@ -477,18 +516,38 @@ class ProcessManagerDialog(QDialog):
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         lay.addWidget(self.table, 1)
 
+        self._sampling = False
+        self._closed = False
+        self.table.setSortingEnabled(True)
+        self.table.sortItems(0,Qt.AscendingOrder)
         self._timer = QTimer(self)
         self._timer.setInterval(max(500, int(refresh_ms)))
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
+        attach_retranslator(self)
         self.refresh()
 
     def refresh(self):
+        if self._closed or self._sampling:
+            return
+        self._sampling=True
+        def ready(rows,error):
+            from shiboken6 import isValid
+            if self._closed or not isValid(self):
+                return
+            self._sampling=False
+            if error is not None:
+                self.lbl_stat.setText(tr("进程查询失败，保留上次结果。"))
+                return
+            self.apply_sample(rows)
+        run_in_background(list_orca_processes,on_done=ready)
+
+    def apply_sample(self,rows,now=None):
         import time as _t
-        now = _t.monotonic()
+        now = _t.monotonic() if now is None else now
         if self._t0 is None:
             self._t0 = now
-        self._procs = list_orca_processes()
+        self._procs = rows
         next_cpu: dict[int, tuple[float, float]] = {}
         next_io: dict[int, tuple[float, int, int]] = {}
         alive_pids: set[int] = set()
@@ -540,10 +599,14 @@ class ProcessManagerDialog(QDialog):
                 r=total_r, w=total_w, rt=_fmt_mb(total_r_mb), wt=_fmt_mb(total_w_mb),
             )
         )
+        selected = {self.table.item(i.row(),0).text() for i in self.table.selectedIndexes()}
+        self.table.setUpdatesEnabled(False)
+        self.table.setSortingEnabled(False)
+        self.table.clearSelection()
         self.table.setRowCount(len(self._procs))
         for r, proc in enumerate(self._procs):
             thr_txt = (
-                f"{proc.threads} / {proc.declared_nprocs}核"
+                tr("{n} / {cores} 核",n=proc.threads,cores=proc.declared_nprocs)
                 if proc.declared_nprocs else str(proc.threads)
             )
             mc_txt = f"{proc.declared_maxcore_mb} MB" if proc.declared_maxcore_mb else "—"
@@ -559,10 +622,20 @@ class ProcessManagerDialog(QDialog):
                 mc_txt, f"{proc.cpu_seconds:.1f}", proc.command_line,
             ]
             for c, txt in enumerate(vals):
-                it = QTableWidgetItem(txt)
-                if c < 11:
-                    it.setTextAlignment(Qt.AlignCenter)
-                self.table.setItem(r, c, it)
+                it=self.table.item(r,c)
+                if it is None:
+                    it=QTableWidgetItem(txt)
+                    if c<11:
+                        it.setTextAlignment(Qt.AlignCenter)
+                    self.table.setItem(r,c,it)
+                elif it.text()!=txt:
+                    it.setText(txt)
+        self.table.setSortingEnabled(True)
+        for r in range(self.table.rowCount()):
+            if self.table.item(r,0).text() in selected:
+                for col in range(self.table.columnCount()):
+                    self.table.item(r,col).setSelected(True)
+        self.table.setUpdatesEnabled(True)
 
     def _kill_selected(self):
         rows = sorted({idx.row() for idx in self.table.selectedIndexes()})
@@ -570,14 +643,14 @@ class ProcessManagerDialog(QDialog):
             return
         for r in rows:
             if 0 <= r < len(self._procs):
-                kill_process(self._procs[r].pid)
+                kill_process(int(self.table.item(r,0).text()))
         self.refresh()
 
     def _kill_all(self):
         if not self._procs:
             return
         ans = QMessageBox.question(
-            self, "确认终止", f"确定强制终止全部 {len(self._procs)} 个 ORCA 进程？",
+            self, tr("确认终止"), tr("确定强制终止全部 {n} 个 ORCA 进程？",n=len(self._procs)),
         )
         if ans != QMessageBox.Yes:
             return
@@ -586,6 +659,7 @@ class ProcessManagerDialog(QDialog):
         self.refresh()
 
     def closeEvent(self, e):
+        self._closed=True
         self._timer.stop()
         super().closeEvent(e)
 
