@@ -9,7 +9,7 @@
 
 <a href="https://github.com/supereigen/OrcaView/releases/download/v1.1.2/ORCA-View-v1.1.2-win64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows-2563EB?style=for-the-badge&logo=windows&logoColor=white"></a>
 &nbsp;
-<a href="https://github.com/supereigen/OrcaView/releases/download/v1.1.0/ORCA-View-v1.1.0-linux64-setup.tar.gz"><img alt="Download for Linux" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Linux-334155?style=for-the-badge&logo=linux&logoColor=white"></a>
+<a href="https://github.com/supereigen/OrcaView/releases/download/v1.1.2/ORCA-View-v1.1.2-linux64-setup.tar.gz"><img alt="Download for Linux" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Linux-334155?style=for-the-badge&logo=linux&logoColor=white"></a>
 <br>
 <a href="https://github.com/supereigen/OrcaView/releases"><img alt="Release" src="https://img.shields.io/github/v/release/supereigen/OrcaView?include_prereleases&label=release&style=flat-square&color=2563EB"></a>
 <a href="https://github.com/supereigen/OrcaView/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/supereigen/OrcaView/ci.yml?branch=main&style=flat-square&label=CI"></a>
@@ -113,15 +113,15 @@
 | :-- | :-- | :-: | :-- |
 | Windows | [`win64-setup.exe`](https://github.com/supereigen/OrcaView/releases/download/v1.1.2/ORCA-View-v1.1.2-win64-setup.exe) | 52 MB | 安装向导，**推荐** |
 | Windows | [`win64-portable.zip`](https://github.com/supereigen/OrcaView/releases/download/v1.1.2/ORCA-View-v1.1.2-win64-portable.zip) | 49 MB | 免安装，解压即用 |
-| Linux | [`linux64-setup.tar.gz`](https://github.com/supereigen/OrcaView/releases/download/v1.1.0/ORCA-View-v1.1.0-linux64-setup.tar.gz) | 69 MB | x86_64 |
+| Linux | [`linux64-setup.tar.gz`](https://github.com/supereigen/OrcaView/releases/download/v1.1.2/ORCA-View-v1.1.2-linux64-setup.tar.gz) | 69 MB | x86_64 |
 
 ```bash
 # Linux
-tar -xzf ORCA-View-v1.1.0-linux64-setup.tar.gz
-cd ORCA-View-v1.1.0-linux64-setup && ./setup.sh
+tar -xzf ORCA-View-v1.1.2-linux64-setup.tar.gz
+cd ORCA-View-v1.1.2-linux64-setup && ./setup.sh
 ```
 
-> **Windows v1.1.2 · Linux v1.1.0**　其他版本见 [Releases](https://github.com/supereigen/OrcaView/releases)。
+> **Windows v1.1.2 · Linux v1.1.2**　其他版本见 [Releases](https://github.com/supereigen/OrcaView/releases)。
 
 <details>
 <summary>系统要求</summary>
