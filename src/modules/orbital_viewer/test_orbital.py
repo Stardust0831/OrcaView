@@ -120,6 +120,54 @@ class EvaluationTests(unittest.TestCase):
         val = self.ev.grid_integral(self.m.homo_index(), grid)
         self.assertAlmostEqual(val, 1.0, delta=0.06)
 
+    def test_orca_f_orbital_norms(self):
+        m = parse_molden(_need("water_def2tzvpp.molden"))
+        ev = MOEvaluator(m)
+        grid = make_grid(m.coords, padding=4.0, step=0.1)
+        for i in (48, 50, 51):
+            with self.subTest(mo=i):
+                self.assertAlmostEqual(ev.grid_integral(i, grid), 1.0, delta=1e-3)
+
+    def test_orca_occupied_density(self):
+        from vendor.orcaview.gaussian_field import GaussianField
+        from vendor.orcaview.iso_native import available
+
+        if not available():
+            self.skipTest("GaussianField requires ov_iso")
+        m = parse_molden(_need("water_def2tzvpp.molden"))
+        ev = MOEvaluator(m)
+        field = GaussianField(m, m.coords / BOHR_TO_ANG, [8, 1, 1])
+        origin = np.array([-1.4, -1.6, -1.8])
+        shape = (9, 9, 9)
+        points = (origin + 0.4 * np.indices(shape).reshape(3, -1).T) * BOHR_TO_ANG
+        rho = sum(o.occupation * ev.values_at_points(i, points)**2
+                  for i, o in enumerate(m.orbitals) if o.occupation)
+        np.testing.assert_allclose(rho.reshape(shape), field.grid(origin, 0.4, shape),
+                                   rtol=1e-6, atol=1e-8)
+
+    def test_non_orca_primitive_norms(self):
+        from modules.orbital_viewer.molden import parse_molden_text
+
+        for shell in ("s", "p", "d", "f"):
+            with self.subTest(shell=shell):
+                m = parse_molden_text(f"""[Molden Format]
+[Atoms] AU
+H 1 1 0 0 0
+[5D7F]
+[GTO]
+1 0
+{shell} 1 1.0
+ 1.0 1.0
+[MO]
+ Sym= A
+ Ene= 0
+ Spin= Alpha
+ Occup= 1
+ 1 1.0
+""")
+                grid = make_grid(m.coords, padding=3.0, step=0.1)
+                self.assertAlmostEqual(MOEvaluator(m).grid_integral(0, grid), 1.0, delta=1e-5)
+
     def test_basis_norm_of_h_1s(self):
         from modules.orbital_viewer.molden import Orbital
         m = parse_molden(_need("water.molden"))

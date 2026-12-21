@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from core.cancellation import checkpoint, capture_checkpoint
 
+from dataclasses import replace
 import math
 
 import numpy as np
@@ -195,6 +196,7 @@ class MOEvaluator:
 
     def __init__(self, molden: Molden):
         self.molden = molden
+        orca = "orca" in molden.title.casefold()
         self._entries: list[tuple[Shell, list, int, float]] = []
         bf = 0
         for shell in molden.shells:
@@ -205,6 +207,15 @@ class MOEvaluator:
             if len(shell.exponents) != len(shell.coeffs):
                 raise MoldenError("基组原函数指数与系数数组长度不一致")
             comps = spherical_components(shell.l)
+            if orca and shell.l == 3:
+                # ORCA 的 f±3 相位相反，不能改动共享的球谐表。
+                comps = comps[:5] + [[(x, y, z, -k) for x, y, z, k in terms]
+                                     for terms in comps[5:]]
+            elif not orca:
+                # 只有 ORCA 已将原函数归一化因子折入收缩系数。
+                a = shell.exponents
+                norm = (2 * a / math.pi)**0.75 * (4 * a)**(shell.l / 2)
+                shell = replace(shell, coeffs=shell.coeffs * norm)
             inv_k = 1.0 / conventional_scale(shell.l)
             self._entries.append((shell, comps, bf, inv_k))
             bf += len(comps)
