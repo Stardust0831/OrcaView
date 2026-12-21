@@ -1,6 +1,7 @@
 package com.orcaview.android.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -12,9 +13,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.res.painterResource
+import com.orcaview.android.R
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -450,14 +454,22 @@ fun ClusterSettingsScreen(
 
         // 关于、隐私声明与开源许可（应用商店合规必备）
         SettingsCard(tr("关于 OrcaView、隐私声明与开源许可", "About, Privacy Policy & Open Source Licenses")) {
-            Text(
-                tr(
-                    "OrcaView Android v1.1.3（安卓首个公开版本）· 纯原生离线解析与超算 SSH 伴侣。所有分子文件与 SSH 凭据仅保存在本机（Android Keystore AES-GCM 加密），无任何云端数据收集或遥测。",
-                    "OrcaView Android v1.1.3 (initial Android release) · Native offline quantum-chemistry viewer & HPC SSH companion. All molecular files and SSH credentials stay on-device (Android Keystore AES-GCM encrypted) with zero telemetry.",
-                ),
-                fontSize = 11.5.sp,
-                color = OrcaColors.TextSecondary,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Image(
+                    painter = painterResource(id = R.drawable.orcaview_logo),
+                    contentDescription = "OrcaView Logo",
+                    modifier = Modifier.size(44.dp),
+                )
+                Text(
+                    tr(
+                        "OrcaView Android v1.1.3（安卓首个公开版本）· 纯原生离线解析与超算 SSH 伴侣。所有分子文件与 SSH 凭据仅保存在本机（Android Keystore AES-GCM 加密），无任何云端数据收集或遥测。",
+                        "OrcaView Android v1.1.3 (initial Android release) · Native offline quantum-chemistry viewer & HPC SSH companion. All molecular files and SSH credentials stay on-device (Android Keystore AES-GCM encrypted) with zero telemetry.",
+                    ),
+                    fontSize = 11.5.sp,
+                    color = OrcaColors.TextSecondary,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             OutlinedButton(onClick = { showLegalDialog = true }) {
                 Text(tr("查看完整隐私声明与第三方许可", "View Privacy Policy & Licenses"), fontSize = 12.sp)
             }

@@ -520,5 +520,11 @@ class AndroidSimulatedDatabaseTest {
         // 7. 中英文语言切换解析
         assertTrue(!LanguageStore.resolveIsEnglish(AppLanguage.ZH))
         assertTrue(LanguageStore.resolveIsEnglish(AppLanguage.EN))
+
+        // 8. 桌面端同款 141 预烘焙片段库读取
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val frags = com.orcaview.android.core.BakedFragmentCatalog.load(ctx)
+        assertTrue("Expected >= 100 baked fragments, got ${frags.size}", frags.size >= 100)
+        assertTrue(frags.any { it.smiles == "c1ccccc1" && it.atoms.size == 12 })
     }
 }

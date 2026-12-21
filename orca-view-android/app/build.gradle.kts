@@ -20,8 +20,10 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // Keep full un-obfuscated bytecode & resources for reliable sideloaded APK
+            // (zero R8 reflection/JSch/Compose stripping risk + readable stack traces)
+            isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

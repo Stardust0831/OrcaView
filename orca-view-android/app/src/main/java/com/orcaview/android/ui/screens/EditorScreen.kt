@@ -47,12 +47,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.orcaview.android.core.Atom
+import com.orcaview.android.core.BakedFragmentCatalog
+import com.orcaview.android.core.BakedFragmentEntry
 import com.orcaview.android.core.BasisValidator
 import com.orcaview.android.core.DocumentExporter
 import com.orcaview.android.core.Elements
@@ -106,9 +109,12 @@ fun EditorScreen(
     onSubmitToCluster: (inpText: String, stem: String, cores: Int, maxcoreMb: Int) -> Unit,
 ) {
     val isEn = LocalIsEnglish.current
+    val context = LocalContext.current
     var showSubmitDialog by remember { mutableStateOf(false) }
     var activeInitialSpec by remember { mutableStateOf<OrcaJobSpec?>(null) }
     var showPeriodicTable by remember { mutableStateOf(false) }
+    var showFragmentLibrary by remember { mutableStateOf(false) }
+    val bakedFragments = remember(context) { BakedFragmentCatalog.load(context) }
     var fitCounter by remember { mutableIntStateOf(0) }
     val bonds = remember(state.atoms, state.bondOrderOverrides) { state.effectiveBonds() }
     val formula = remember(state.atoms) { Elements.hillFormula(state.atoms.map { it.symbol }) }
@@ -366,13 +372,18 @@ fun EditorScreen(
                     }
                 }
 
-                // 14 种常用官能团与环系快捷接入条
+                // 14 种常用官能团 + 桌面同款 141 预烘焙片段库入口
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("基团:", fontSize = 11.5.sp, color = OrcaColors.TextSecondary)
+                    if (bakedFragments.isNotEmpty()) {
+                        OutlinedButton(onClick = { showFragmentLibrary = true }, shape = RoundedCornerShape(16.dp)) {
+                            Text(tr("片段库(${bakedFragments.size})", "Library(${bakedFragments.size})"), fontSize = 11.sp, color = OrcaColors.Cobalt)
+                        }
+                    }
+                    Text(tr("基团:", "Groups:"), fontSize = 11.5.sp, color = OrcaColors.TextSecondary)
                     TouchMoleculeEditor.quickGroups.forEach { grp ->
                         OutlinedButton(onClick = { onAttachGroup(grp) }, shape = RoundedCornerShape(16.dp)) {
                             Text(grp, fontSize = 11.sp)
@@ -442,6 +453,18 @@ fun EditorScreen(
             onSelect = { sym ->
                 onSelectElement(sym)
                 showPeriodicTable = false
+            },
+        )
+    }
+
+    if (showFragmentLibrary) {
+        BakedFragmentLibraryDialog(
+            fragments = bakedFragments,
+            onDismiss = { showFragmentLibrary = false },
+            onLoadFragment = { entry ->
+                onLoadTemplate(entry.displayName, entry.atoms)
+                fitCounter++
+                showFragmentLibrary = false
             },
         )
     }
@@ -538,6 +561,66 @@ private fun PeriodicTableDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
+}
+
+@Composable
+private fun BakedFragmentLibraryDialog(
+    fragments: List<BakedFragmentEntry>,
+    onDismiss: () -> Unit,
+    onLoadFragment: (BakedFragmentEntry) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(query, fragments) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) fragments else fragments.filter {
+            it.displayName.lowercase().contains(q) ||
+                it.formula.lowercase().contains(q) ||
+                it.smiles.lowercase().contains(q)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr("预烘焙 3D 片段库（共 ${fragments.size} 个）", "Baked 3D Fragment Library (${fragments.size})"), fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text(tr("搜索名称 / 分子式 / SMILES（如 吡啶 / C6H6 / indole）", "Search name / formula / SMILES")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    filtered.take(80).forEach { entry ->
+                        Surface(
+                            onClick = { onLoadFragment(entry) },
+                            shape = RoundedCornerShape(8.dp),
+                            color = OrcaColors.SubtleSurface,
+                            border = BorderStroke(1.dp, OrcaColors.Border),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(entry.displayName, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = OrcaColors.TextPrimary)
+                                    Text("${entry.formula} · ${entry.atoms.size} ${tr("原子", "atoms")} · ${entry.smiles}", fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, color = OrcaColors.TextSecondary)
+                                }
+                                Text(tr("载入", "Load"), fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = OrcaColors.Cobalt)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(tr("关闭", "Close")) }
         },
     )
 }
