@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">OrcaView</string>
+    <string name="nav_viewer">结构</string>
+    <string name="nav_editor">编辑</string>
+    <string name="nav_monitor">超算监控</string>
+    <string name="nav_cluster">集群设置</string>
+    <string name="channel_ongoing">超算后台同步状态</string>
+    <string name="channel_alerts">作业完成与异常提醒</string>
+</resources>

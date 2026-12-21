@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">OrcaView</string>
+    <string name="nav_viewer">Viewer</string>
+    <string name="nav_editor">Build</string>
+    <string name="nav_monitor">Monitor</string>
+    <string name="nav_cluster">Settings</string>
+    <string name="channel_ongoing">HPC Sync Status</string>
+    <string name="channel_alerts">Job Alerts</string>
+</resources>
