@@ -116,7 +116,7 @@
 | Windows | [`win64-setup.exe`](https://github.com/supereigen/OrcaView/releases/download/v1.1.3/ORCA-View-v1.1.3-win64-setup.exe) | 53 MB | 安装向导，**推荐** |
 | Windows | [`win64-portable.zip`](https://github.com/supereigen/OrcaView/releases/download/v1.1.3/ORCA-View-v1.1.3-win64-portable.zip) | 49 MB | 免安装，解压即用 |
 | Linux | [`linux64-setup.tar.gz`](https://github.com/supereigen/OrcaView/releases/download/v1.1.3/ORCA-View-v1.1.3-linux64-setup.tar.gz) | 69 MB | x86_64，含三套原生加速库 |
-| Android | [`android.apk`](https://github.com/supereigen/OrcaView/releases/download/v1.1.3/ORCA-View-v1.1.3-android.apk) | 1.6 MB | Android 8.0+，离线查看、编辑与超算 SSH 监控（自 1.1.3 起提供，不含本地计算） |
+| Android | [`android.apk`](https://github.com/supereigen/OrcaView/releases/download/v1.1.3/ORCA-View-v1.1.3-android.apk) | 11.3 MB | Android 8.0+，离线查看、编辑与超算 SSH 监控（自 1.1.3 起提供，不含本地计算） |
 
 ```bash
 # Linux
