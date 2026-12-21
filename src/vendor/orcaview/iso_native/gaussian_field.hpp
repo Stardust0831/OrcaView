@@ -158,14 +158,14 @@ inline void finish_product(Model& m, Vec c, double p, int l, const Moments& h) {
 }
 
 struct Axis {
-    double e[5][5][L+1];
+    double e[5][5][L+1]{};
     Axis(int a,int b,double x,double y,double h) {
         e[0][0][0]=1.;
         for (int i=0;i<=a;++i) for (int j=0;j<=b;++j) {
             if (!i && !j) continue;
             auto& prev = i?e[i-1][j]:e[i][j-1];
             for(int k=0;k<=i+j;++k)
-                e[i][j][k]=(k<i+j?(i?x:y)*prev[k]:0.)+(k?h*prev[k-1]:0.)+(k<i+j?(k+1)*prev[k+1]:0.);
+                e[i][j][k]=(k<i+j?(i?x:y)*prev[k]:0.)+(k?h*prev[k-1]:0.)+(k+1<i+j?(k+1)*prev[k+1]:0.);
         }
     }
 };

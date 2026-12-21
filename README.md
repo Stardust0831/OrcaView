@@ -9,11 +9,13 @@
 
 <a href="https://github.com/supereigen/OrcaView/releases/download/v1.1.3/ORCA-View-v1.1.3-win64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows-2563EB?style=for-the-badge&logo=windows&logoColor=white"></a>
 &nbsp;
-<a href="https://github.com/supereigen/OrcaView/releases/download/v1.1.2/ORCA-View-v1.1.2-linux64-setup.tar.gz"><img alt="Download for Linux" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Linux-334155?style=for-the-badge&logo=linux&logoColor=white"></a>
+<a href="https://github.com/supereigen/OrcaView/releases/download/v1.1.3/ORCA-View-v1.1.3-linux64-setup.tar.gz"><img alt="Download for Linux" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Linux-334155?style=for-the-badge&logo=linux&logoColor=white"></a>
+&nbsp;
+<a href="https://github.com/supereigen/OrcaView/releases/download/v1.1.3/ORCA-View-v1.1.3-android.apk"><img alt="Download for Android" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Android-16A34A?style=for-the-badge&logo=android&logoColor=white"></a>
 <br>
 <a href="https://github.com/supereigen/OrcaView/releases"><img alt="Release" src="https://img.shields.io/github/v/release/supereigen/OrcaView?include_prereleases&label=release&style=flat-square&color=2563EB"></a>
 <a href="https://github.com/supereigen/OrcaView/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/supereigen/OrcaView/ci.yml?branch=main&style=flat-square&label=CI"></a>
-<img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-334155?style=flat-square">
+<img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Android-334155?style=flat-square">
 <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-334155?style=flat-square"></a>
 
 <sub><a href="#功能">功能</a> · <a href="#下载安装">下载安装</a> · <a href="#快速上手">快速上手</a> · <a href="#支持格式">支持格式</a> · <a href="#开发">开发</a> · <a href="CHANGELOG.md">更新日志</a></sub>
@@ -113,21 +115,23 @@
 | :-- | :-- | :-: | :-- |
 | Windows | [`win64-setup.exe`](https://github.com/supereigen/OrcaView/releases/download/v1.1.3/ORCA-View-v1.1.3-win64-setup.exe) | 53 MB | 安装向导，**推荐** |
 | Windows | [`win64-portable.zip`](https://github.com/supereigen/OrcaView/releases/download/v1.1.3/ORCA-View-v1.1.3-win64-portable.zip) | 49 MB | 免安装，解压即用 |
-| Linux | [`linux64-setup.tar.gz`](https://github.com/supereigen/OrcaView/releases/download/v1.1.2/ORCA-View-v1.1.2-linux64-setup.tar.gz) | 69 MB | x86_64 |
+| Linux | [`linux64-setup.tar.gz`](https://github.com/supereigen/OrcaView/releases/download/v1.1.3/ORCA-View-v1.1.3-linux64-setup.tar.gz) | 69 MB | x86_64，含三套原生加速库 |
+| Android | [`android.apk`](https://github.com/supereigen/OrcaView/releases/download/v1.1.3/ORCA-View-v1.1.3-android.apk) | 1.6 MB | Android 8.0+，离线查看、编辑与超算 SSH 监控（自 1.1.3 起提供，不含本地计算） |
 
 ```bash
 # Linux
-tar -xzf ORCA-View-v1.1.2-linux64-setup.tar.gz
-cd ORCA-View-v1.1.2-linux64-setup && ./setup.sh
+tar -xzf ORCA-View-v1.1.3-linux64-setup.tar.gz
+cd ORCA-View-v1.1.3-linux64-setup && ./setup.sh
 ```
 
-> **Windows v1.1.3 · Linux v1.1.2**　其他版本见 [Releases](https://github.com/supereigen/OrcaView/releases)。
+> **Windows v1.1.3 · Linux v1.1.3 · Android v1.1.3**　其他版本见 [Releases](https://github.com/supereigen/OrcaView/releases)。
 
 <details>
 <summary>系统要求</summary>
 
 - **Windows**：Windows 10 / 11 x64，显卡支持 OpenGL 2.1
 - **Linux**：glibc ≥ 2.35，X11 或 Wayland 桌面，OpenGL 2.1（无独立显卡时自动使用软件渲染）
+- **Android**：Android 8.0+（API 26+），支持 OpenGL ES 3.0；不含本地 ORCA 计算，通过 SSH/SFTP 连接超算集群
 - **ORCA**：需自行从官方渠道获取，见文末[声明](#声明)
 - 使用便携版即表示同意包内 `必读-README.txt` 中的条款
 
